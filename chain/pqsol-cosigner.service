@@ -1,0 +1,40 @@
+[Unit]
+Description=PQSOL 2-of-2 custody co-signer (127.0.0.1:3501)
+Documentation=https://pqsol.xyz/docs
+Wants=network-online.target
+After=network-online.target pqsol-validator.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/pqsol/backend
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3501
+Environment=COSIGNER_PORT=3501
+Environment=EDGENET_RPC_URL=http://127.0.0.1:8899
+Environment=DATA_DIR=/var/lib/pqsol/backend-data
+Environment=COSIGNER_KEY_PATH=/var/lib/pqsol/keys/cosigner.json
+EnvironmentFile=-/etc/pqsol/pqsol-cosigner.env
+ExecStartPre=/bin/sh -c 'test -f /opt/pqsol/backend/src/cosigner-server.js && test -s /var/lib/pqsol/keys/cosigner.json'
+ExecStart=/usr/local/bin/node /opt/pqsol/backend/src/cosigner-server.js
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+

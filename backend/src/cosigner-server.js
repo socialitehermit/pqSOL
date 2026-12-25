@@ -1,0 +1,1120 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import express from "express";
+import {
+  ComputeBudgetProgram,
+  Connection,
+  Keypair,
+  PublicKey,
+  SystemProgram,
+  Transaction,
+} from "@solana/web3.js";
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  MULTISIG_SIZE,
+  TOKEN_PROGRAM_ID,
+  getAssociatedTokenAddressSync,
+  getMint,
+} from "@solana/spl-token";
+import {
+  AUTHORITY_KEY_PATH,
+  COSIGNER_DB_PATH,
+  COSIGNER_KEY_PATH,
+  COSIGNER_PORT,
+  COSIGNER_SHARED_SECRET,
+  COSIGNER_URL,
+  EDGE_MAINNET_MINT,
+  EDGENET_RPC_URL,
+  HOST,
+  MAINNET_BRIDGE_MULTISIG,
+  MAINNET_BRIDGE_VAULT,
+  MAINNET_RPC_URL,
+  RPC_TIMEOUT_MS,
+  SIMULATE_MAINNET,
+  resolveAuthorityPubkey,
+  resolveBridgeProgramId,
+  resolveCosignerPubkey,
+} from "./config.js";
+import {
+  BRIDGE_CONFIG_SIZE,
+  LAMPORTS_PER_SPL_RAW,
+  MIN_BRIDGE_LAMPORTS,
+  buildReleaseToEdgenetInstruction,
+  decodeBridgeConfig,
+  deriveBridgeConfigPda,
+  deriveBridgeVaultPda,
+  deriveProcessedDepositPda,
+  depositIdForSignature,
+} from "./programs.js";
+import {
+  U64_MAX,
+  base58Encode,
+  createConnection,
+  httpError,
+  parseU64,
+  toPublicKey,
+  wrap,
+} from "./util.js";
+import {
+  hashTransactionMessage,
+  openSignatureJournal,
+  opKeyFor,
+  proveTransactionNonLanding,
+  transactionId,
+} from "./signature-journal.js";
+import {
+  inspectMainnetLockTransaction,
+  parseDepositMemo,
+  transactionAccountKeys,
+  transactionInstructions,
+} from "./bridge.js";
+
+const ED25519_PKCS8_PREFIX = Buffer.from(
+  "302e020100300506032b657004220420",
+  "hex",
+);
+const TX_SIG_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
+const SIM_PROOF_PATTERN = /^sim_[A-Za-z0-9_]{1,180}$/;
+const U64_MAX_BIGINT = U64_MAX;
+
+function requireBodyPubkey(value, field) {
+  return toPublicKey(value, field);
+}
+
+function requireTxSig(value, field = "returnTxSig") {
+  if (typeof value !== "string" || !TX_SIG_PATTERN.test(value.trim())) {
+    throw httpError(400, `${field} must be a base58 transaction signature`);
+  }
+  return value.trim();
+}
+
+function requireLockProof(value, field = "mainnetLockTxSig", simulate) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw httpError(400, `${field} is required`);
+  }
+  const text = value.trim();
+  if (TX_SIG_PATTERN.test(text)) return text;
+  if (simulate && SIM_PROOF_PATTERN.test(text)) return text;
+  throw httpError(400, `${field} must be a base58 transaction signature`);
+}
+
+function requireAmountLamports(body, simulate) {
+  let lamports;
+  if (body.amountLamports !== undefined) {
+    lamports = parseU64(body.amountLamports, "amountLamports", {
+      allowZero: false,
+    });
+  } else if (body.amountSplRaw !== undefined) {
+    const raw = parseU64(body.amountSplRaw, "amountSplRaw", { allowZero: false });
+    lamports = raw * LAMPORTS_PER_SPL_RAW;
+    if (lamports > U64_MAX_BIGINT) throw httpError(400, "amount exceeds u64");
+  } else {
+    throw httpError(400, "amountLamports is required");
+  }
+  if (body.amountSplRaw !== undefined) {
+    const raw = parseU64(body.amountSplRaw, "amountSplRaw", { allowZero: false });
+    if (raw * LAMPORTS_PER_SPL_RAW !== lamports) {
+      throw httpError(400, "amountLamports and amountSplRaw disagree");
+    }
+  }
+  if (lamports < MIN_BRIDGE_LAMPORTS) {
+    throw httpError(400, "minimum bridge amount is 0.001 PQSOL");
+  }
+  if (lamports % LAMPORTS_PER_SPL_RAW !== 0n) {
+    throw httpError(400, "amountLamports must be divisible by 1000");
+  }
+  return { lamports, splRaw: lamports / LAMPORTS_PER_SPL_RAW };
+}
+
+function requireBase64Tx(value) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw httpError(400, "txBase64 is required");
+  }
+  const buffer = Buffer.from(value.trim(), "base64");
+  if (!buffer.length) throw httpError(400, "txBase64 is not valid base64");
+  let tx;
+  try {
+    tx = Transaction.from(buffer);
+  } catch (err) {
+    throw httpError(400, `txBase64 is not a valid Solana transaction: ${err.message}`);
+  }
+  if (!tx.instructions.length) throw httpError(400, "transaction has no instructions");
+  return tx;
+}
+
+function loadKeypairFile(keyPath, { createIfMissing = false } = {}) {
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(keyPath, "utf8"));
+  } catch (err) {
+    if (err.code !== "ENOENT") {
+      throw new Error(`keypair at ${keyPath} is unreadable: ${err.message}`);
+    }
+    raw = null;
+  }
+  if (raw) {
+    const bytes = Array.isArray(raw) ? raw : raw?.secretKey;
+    if (!Array.isArray(bytes) || bytes.length !== 64) {
+      throw new Error(`keypair at ${keyPath} must hold a 64-byte secretKey`);
+    }
+    return Keypair.fromSecretKey(Uint8Array.from(bytes));
+  }
+  if (!createIfMissing) return null;
+  const keypair = Keypair.generate();
+  fs.mkdirSync(path.dirname(keyPath), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(
+    keyPath,
+    `${JSON.stringify({ pubkey: keypair.publicKey.toBase58(), secretKey: Array.from(keypair.secretKey) }, null, 2)}\n`,
+    { mode: 0o600 },
+  );
+  try {
+    fs.chmodSync(keyPath, 0o600);
+  } catch {
+    /* best effort */
+  }
+  return keypair;
+}
+
+function transactionMessageHash(tx) {
+  return crypto.createHash("sha256").update(tx.serializeMessage()).digest("hex");
+}
+
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function createCosigner(options = {}) {
+  const simulate =
+    options.simulateMainnet !== undefined
+      ? Boolean(options.simulateMainnet)
+      : SIMULATE_MAINNET;
+  const cosigner =
+    options.cosignerKeypair ??
+    loadKeypairFile(options.cosignerKeyPath ?? COSIGNER_KEY_PATH, {
+      createIfMissing: simulate,
+    });
+  if (!cosigner) {
+    throw new Error(`cosigner keypair not found at ${options.cosignerKeyPath ?? COSIGNER_KEY_PATH}`);
+  }
+  const journal =
+    options.journal ??
+    openSignatureJournal({ dbPath: options.cosignerDbPath ?? COSIGNER_DB_PATH });
+  const cosignerDbPath = options.cosignerDbPath ?? COSIGNER_DB_PATH;
+  const cosignerSecret =
+    options.sharedSecret !== undefined
+      ? options.sharedSecret
+      : COSIGNER_SHARED_SECRET;
+  const bridgeProgramText =
+    options.bridgeProgramId ?? resolveBridgeProgramId();
+  let bridgeProgramKey = null;
+  if (bridgeProgramText) {
+    try {
+      bridgeProgramKey = new PublicKey(bridgeProgramText);
+    } catch {
+      bridgeProgramKey = null;
+    }
+  }
+  const configuredMainnetMint = options.mainnetMint ?? EDGE_MAINNET_MINT;
+  const configuredMultisig = options.mainnetMultisig ?? MAINNET_BRIDGE_MULTISIG;
+  const configuredVault = options.mainnetVault ?? MAINNET_BRIDGE_VAULT;
+  const authorityText = options.authorityPubkey ?? resolveAuthorityPubkey();
+  let configuredAuthority = null;
+  if (authorityText) {
+    try {
+      configuredAuthority = new PublicKey(authorityText);
+    } catch {
+      configuredAuthority = null;
+    }
+  }
+  if (!configuredAuthority && simulate) {
+    const authorityFile = options.authorityKeyPath ?? AUTHORITY_KEY_PATH;
+    try {
+      const raw = JSON.parse(fs.readFileSync(authorityFile, "utf8"));
+      if (typeof raw?.pubkey === "string") configuredAuthority = new PublicKey(raw.pubkey);
+      else {
+        const bytes = Array.isArray(raw) ? raw : raw?.secretKey;
+        if (Array.isArray(bytes) && bytes.length === 64) {
+          configuredAuthority = Keypair.fromSecretKey(Uint8Array.from(bytes)).publicKey;
+        }
+      }
+    } catch {
+      /* fall through */
+    }
+  }
+  const rpcTimeoutMs = options.rpcTimeoutMs ?? RPC_TIMEOUT_MS;
+  let edgenetConnection = options.edgenetConnection ?? null;
+  let mainnetConnection = options.mainnetConnection ?? null;
+  function getEdgenetConnection() {
+    if (!edgenetConnection) {
+      edgenetConnection = createConnection(options.edgenetRpcUrl ?? EDGENET_RPC_URL, {
+        commitment: "confirmed",
+        timeoutMs: rpcTimeoutMs,
+      });
+    }
+    return edgenetConnection;
+  }
+  function getMainnetConnection() {
+    if (!mainnetConnection) {
+      mainnetConnection = createConnection(options.mainnetRpcUrl ?? MAINNET_RPC_URL, {
+        commitment: "confirmed",
+        timeoutMs: rpcTimeoutMs,
+      });
+    }
+    return mainnetConnection;
+  }
+  const attestationKey = crypto.createPrivateKey({
+    key: Buffer.concat([
+      ED25519_PKCS8_PREFIX,
+      Buffer.from(cosigner.secretKey.subarray(0, 32)),
+    ]),
+    format: "der",
+    type: "pkcs8",
+  });
+  if (configuredAuthority && configuredAuthority.equals(cosigner.publicKey)) {
+    throw new Error("authority public key must differ from the co-signer key");
+  }
+
+  function requireBridgeProgram() {
+    if (!bridgeProgramKey) {
+      throw httpError(503, "bridge program id is not configured");
+    }
+    return bridgeProgramKey;
+  }
+
+  function resolveMainnetMint(requested) {
+    if (requested !== undefined && requested !== null && requested !== "") {
+      const requestedKey = requireBodyPubkey(requested, "mainnetMint");
+      if (configuredMainnetMint) {
+        const configured = new PublicKey(configuredMainnetMint);
+        if (!requestedKey.equals(configured)) {
+          throw httpError(400, "mainnetMint does not match EDGE_MAINNET_MINT");
+        }
+      }
+      return requestedKey;
+    }
+    if (configuredMainnetMint) return new PublicKey(configuredMainnetMint);
+    if (simulate) {
+      return new PublicKey(
+        crypto
+          .createHash("sha256")
+          .update("edgenet-l1:simulated:mainnet-mint")
+          .digest(),
+      );
+    }
+    throw httpError(503, "EDGE_MAINNET_MINT is required");
+  }
+
+  function assertEdgenetSignOrder(tx, authority) {
+    let message;
+    try {
+      message = tx.compileMessage();
+    } catch {
+      throw httpError(400, "PQSOL release transaction is malformed");
+    }
+    if (message.header.numRequiredSignatures !== 2) {
+      throw httpError(400, "PQSOL release transaction must require exactly 2 signers");
+    }
+    if (!Array.isArray(tx.signatures) || tx.signatures.length !== 2) {
+      throw httpError(400, "PQSOL release transaction must require exactly 2 signatures");
+    }
+    if (!tx.feePayer || !tx.feePayer.equals(authority)) {
+      throw httpError(400, "PQSOL release fee payer must be the authority");
+    }
+    if (
+      !tx.signatures[0]?.publicKey?.equals(authority) ||
+      !tx.signatures[1]?.publicKey?.equals(cosigner.publicKey)
+    ) {
+      throw httpError(400, "PQSOL release signer order must be authority then cosigner");
+    }
+    const authoritySig = tx.signatures[0].signature;
+    if (
+      !authoritySig ||
+      authoritySig.length !== 64 ||
+      Buffer.from(authoritySig).every((byte) => byte === 0)
+    ) {
+      throw httpError(400, "PQSOL release transaction is missing the authority signature");
+    }
+    if (tx.signatures[1].signature !== null && tx.signatures[1].signature !== undefined) {
+      throw httpError(400, "PQSOL release transaction must not include a cosigner signature");
+    }
+    if (!tx.verifySignatures(false)) {
+      throw httpError(400, "PQSOL release transaction contains an invalid signature");
+    }
+  }
+
+  function inspectEdgenetReleaseTx(tx, {
+    programKey,
+    authority,
+    recipient,
+    depositId,
+    amountLamports,
+    mainnetLockTxSig,
+  }) {
+    assertEdgenetSignOrder(tx, authority);
+    const expectedData = buildReleaseToEdgenetInstruction({
+      programId: programKey,
+      authority,
+      cosigner: cosigner.publicKey,
+      recipient,
+      depositId,
+      amountLamports,
+    }).data;
+    const configPda = deriveBridgeConfigPda(programKey);
+    const vaultPda = deriveBridgeVaultPda(programKey);
+    const processedPda = deriveProcessedDepositPda(programKey, depositId);
+    let programCount = 0;
+    for (const ix of tx.instructions) {
+      if (ix.programId.equals(ComputeBudgetProgram.programId)) continue;
+      if (!ix.programId.equals(programKey)) {
+        throw httpError(400, `unsupported instruction program ${ix.programId.toBase58()}`);
+      }
+      programCount += 1;
+      if (programCount > 1) {
+        throw httpError(400, "transaction contains more than one ReleaseToPQSOL instruction");
+      }
+      if (!ix.data.equals(expectedData)) {
+        throw httpError(400, "ReleaseToPQSOL instruction bytes do not match the expected release");
+      }
+      if (ix.keys.length !== 7) {
+        throw httpError(400, "ReleaseToEdgenet accounts are incomplete");
+      }
+      const [kAuthority, kCosigner, kConfig, kVault, kProcessed, kRecipient, kSystem] = ix.keys;
+      if (!kAuthority.pubkey.equals(authority) || !kAuthority.isSigner || !kAuthority.isWritable) {
+        throw httpError(400, "ReleaseToEdgenet authority account mismatch");
+      }
+      if (!kCosigner.pubkey.equals(cosigner.publicKey) || !kCosigner.isSigner) {
+        throw httpError(400, "ReleaseToEdgenet cosigner account mismatch");
+      }
+      if (!kConfig.pubkey.equals(configPda) || !kConfig.isWritable) {
+        throw httpError(400, "ReleaseToEdgenet config PDA mismatch");
+      }
+      if (!kVault.pubkey.equals(vaultPda) || !kVault.isWritable) {
+        throw httpError(400, "ReleaseToEdgenet vault PDA mismatch");
+      }
+      if (!kProcessed.pubkey.equals(processedPda) || !kProcessed.isWritable) {
+        throw httpError(400, "ReleaseToEdgenet ProcessedDeposit PDA mismatch");
+      }
+      if (!kRecipient.pubkey.equals(recipient) || !kRecipient.isWritable) {
+        throw httpError(400, "ReleaseToPQSOL recipient mismatch");
+      }
+      if (!kSystem.pubkey.equals(SystemProgram.programId)) {
+        throw httpError(400, "ReleaseToEdgenet system program mismatch");
+      }
+    }
+    if (programCount !== 1) {
+      throw httpError(400, "transaction is missing the ReleaseToPQSOL instruction");
+    }
+    // Deposit id must be sha256(mainnetLockTxSig canonical string).
+    const expectedDepositId = depositIdForSignature(mainnetLockTxSig);
+    if (!depositId.equals(expectedDepositId)) {
+      throw httpError(400, "deposit_id does not match sha256(mainnetLockTxSig)");
+    }
+  }
+
+  async function assertBridgeConfigOnChain(programKey, {
+    authority,
+    mainnetMint,
+    amountLamports,
+  }) {
+    const configPda = deriveBridgeConfigPda(programKey);
+    const info = await getEdgenetConnection().getAccountInfo(configPda, "confirmed");
+    if (!info?.data || Buffer.from(info.data).length < BRIDGE_CONFIG_SIZE) {
+      throw httpError(400, "BridgeConfig account is not initialized");
+    }
+    if (info.owner && !info.owner.equals(programKey)) {
+      throw httpError(400, "BridgeConfig is not owned by the bridge program");
+    }
+    const config = decodeBridgeConfig(Buffer.from(info.data));
+    if (config.authority !== authority.toBase58()) {
+      throw httpError(400, "BridgeConfig authority does not match the authority signer");
+    }
+    if (config.cosigner !== cosigner.publicKey.toBase58()) {
+      throw httpError(400, "BridgeConfig cosigner does not match this co-signer");
+    }
+    if (config.mainnetMint !== mainnetMint.toBase58()) {
+      throw httpError(400, "BridgeConfig mainnet mint mismatch");
+    }
+    if (config.paused !== 0) throw httpError(400, "bridge is paused");
+    if (amountLamports > config.maxReleaseLamports) {
+      throw httpError(400, "release amount exceeds max_release_lamports");
+    }
+    return config;
+  }
+
+  async function fetchConfirmed(connection, signature, label, attempts = 4) {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        const tx = await connection.getTransaction(signature, {
+          commitment: "confirmed",
+          maxSupportedTransactionVersion: 0,
+        });
+        if (tx) return tx;
+      } catch (err) {
+        if (attempt === attempts - 1) {
+          throw httpError(502, `${label} RPC read failed: ${err?.message || "error"}`);
+        }
+      }
+      if (attempt < attempts - 1) await wait(300);
+    }
+    throw httpError(400, `${label} ${signature} was not found on chain`);
+  }
+
+  async function readSigningContext(connection, recentBlockhash) {
+    const context = {
+      signedAtSlot: null,
+      signedAtBlockHeight: null,
+      lastValidBlockHeight: null,
+    };
+    try {
+      const slot = await connection.getSlot("confirmed");
+      if (Number.isSafeInteger(slot) && slot >= 0) context.signedAtSlot = slot;
+    } catch {
+      /* optional coverage metadata */
+    }
+    try {
+      const height = await connection.getBlockHeight("confirmed");
+      if (Number.isSafeInteger(height) && height >= 0) {
+        context.signedAtBlockHeight = height;
+      }
+    } catch {
+      /* optional */
+    }
+    if (typeof recentBlockhash === "string" && recentBlockhash.trim()) {
+      try {
+        const latest = await connection.getLatestBlockhash("confirmed");
+        if (
+          latest?.blockhash === recentBlockhash &&
+          Number.isSafeInteger(latest.lastValidBlockHeight) &&
+          latest.lastValidBlockHeight >= 0
+        ) {
+          context.lastValidBlockHeight = latest.lastValidBlockHeight;
+        }
+      } catch {
+        /* optional */
+      }
+    }
+    return context;
+  }
+
+  async function proveStoredOperationNonLanding({
+    direction,
+    txSignature,
+    recentBlockhash,
+    signedAtSlot,
+    signedAtBlockHeight,
+    lastValidBlockHeight,
+    response,
+  }) {
+    if (response?.simulated === true) return true;
+    if (!txSignature) return false;
+    const connection =
+      direction === "mainnet-unlock"
+        ? getMainnetConnection()
+        : getEdgenetConnection();
+    return proveTransactionNonLanding(connection, {
+      txSignature,
+      recentBlockhash,
+      signedAtSlot,
+      signedAtBlockHeight,
+      lastValidBlockHeight,
+    });
+  }
+
+  /* ---------------- cosign/edgenet-release ---------------- */
+
+  async function cosignEdgenetRelease(body = {}) {
+    const programKey = requireBridgeProgram();
+    const txBase64 = body.txBase64;
+    const tx = requireBase64Tx(txBase64);
+    const mainnetLockTxSig = requireLockProof(
+      body.mainnetLockTxSig ?? body.lockTxSig,
+      "mainnetLockTxSig",
+      simulate,
+    );
+    const recipient = requireBodyPubkey(
+      body.edgenetRecipient ?? body.recipient,
+      "edgenetRecipient",
+    );
+    const { lamports, splRaw } = requireAmountLamports(body, simulate);
+    const mainnetMint = resolveMainnetMint(body.mainnetMint);
+    const feePayer = tx.feePayer;
+    if (!feePayer) throw httpError(400, "transaction has no fee payer");
+    let authority = configuredAuthority;
+    if (!authority) {
+      if (!simulate) {
+        throw httpError(503, "EDGENET_AUTHORITY_PUBKEY is required for live co-signing");
+      }
+      authority = feePayer;
+    }
+    if (authority.equals(cosigner.publicKey)) {
+      throw httpError(503, "authority must differ from the co-signer key");
+    }
+    const direction = "edgenet-release";
+    const depositId = depositIdForSignature(mainnetLockTxSig);
+    const bindings = {
+      direction,
+      proofTxSig: mainnetLockTxSig,
+      owner: authority.toBase58(),
+      destination: recipient.toBase58(),
+      amountRaw: splRaw.toString(),
+      amountLamports: lamports.toString(),
+      price: null,
+      mainnetMint: mainnetMint.toBase58(),
+      programId: programKey.toBase58(),
+      vaultPda: deriveBridgeVaultPda(programKey).toBase58(),
+      depositId: depositId.toString("hex"),
+    };
+    delete bindings.price;
+    const messageHash = transactionMessageHash(tx);
+    const recentBlockhash = tx.recentBlockhash ?? null;
+    const opKey = opKeyFor(direction, mainnetLockTxSig);
+
+    return journal.sign({
+      direction,
+      lockTxSig: mainnetLockTxSig,
+      bindings,
+      txMessageHash: messageHash,
+      recentBlockhash,
+      proveNonLanded: proveStoredOperationNonLanding,
+      sign: async () => {
+        inspectEdgenetReleaseTx(tx, {
+          programKey,
+          authority,
+          recipient,
+          depositId,
+          amountLamports: lamports,
+          mainnetLockTxSig,
+        });
+        if (!simulate) {
+          await assertBridgeConfigOnChain(programKey, {
+            authority,
+            mainnetMint,
+            amountLamports: lamports,
+          });
+          const multisigText = (configuredMultisig || "").trim();
+          if (!multisigText) {
+            throw httpError(503, "MAINNET_BRIDGE_MULTISIG is required for live deposits");
+          }
+          const multisigKey = new PublicKey(multisigText);
+          const vaultAta = configuredVault
+            ? toPublicKey(configuredVault, "MAINNET_BRIDGE_VAULT")
+            : getAssociatedTokenAddressSync(mainnetMint, multisigKey, true);
+          const lockTx = await fetchConfirmed(
+            getMainnetConnection(),
+            mainnetLockTxSig,
+            "mainnet lock transaction",
+          );
+          inspectMainnetLockTransaction(lockTx, {
+            mainnetMint,
+            vaultOwner: multisigKey,
+            vaultAta,
+            recipient: recipient.toBase58(),
+            amountSplRaw: splRaw,
+          });
+        }
+        const signingContext = await readSigningContext(
+          getEdgenetConnection(),
+          tx.recentBlockhash,
+        );
+        tx.partialSign(cosigner);
+        const signedTxBase64 = tx
+          .serialize({ requireAllSignatures: false, verifySignatures: false })
+          .toString("base64");
+        return {
+          response: {
+            ok: true,
+            cosignerPubkey: cosigner.publicKey.toBase58(),
+            signedTxBase64,
+            opKey,
+            simulated: simulate,
+          },
+          txSignature: transactionId(tx),
+          recentBlockhash: tx.recentBlockhash,
+          ...signingContext,
+        };
+      },
+    });
+  }
+
+  /* ---------------- cosign/mainnet-unlock ---------------- */
+
+  function inspectMainnetUnlockTx(tx, {
+    operator,
+    multisigKey,
+    mainnetMint,
+    vaultAta,
+    mainnetRecipient,
+    splRaw,
+  }) {
+    let message;
+    try {
+      message = tx.compileMessage();
+    } catch {
+      throw httpError(400, "Mainnet unlock transaction is malformed");
+    }
+    if (message.header.numRequiredSignatures !== 2) {
+      throw httpError(400, "Mainnet unlock transaction must require exactly 2 signers");
+    }
+    if (!Array.isArray(tx.signatures) || tx.signatures.length !== 2) {
+      throw httpError(400, "Mainnet unlock transaction must require exactly 2 signatures");
+    }
+    if (!tx.feePayer || !tx.feePayer.equals(operator)) {
+      throw httpError(400, "Mainnet unlock fee payer must be the operator");
+    }
+    if (
+      !tx.signatures[0]?.publicKey?.equals(operator) ||
+      !tx.signatures[1]?.publicKey?.equals(cosigner.publicKey)
+    ) {
+      throw httpError(400, "Mainnet unlock signer order must be operator then cosigner");
+    }
+    const operatorSig = tx.signatures[0].signature;
+    if (
+      !operatorSig ||
+      operatorSig.length !== 64 ||
+      Buffer.from(operatorSig).every((byte) => byte === 0)
+    ) {
+      throw httpError(400, "Mainnet unlock transaction is missing the operator signature");
+    }
+    if (tx.signatures[1].signature !== null && tx.signatures[1].signature !== undefined) {
+      throw httpError(400, "Mainnet unlock transaction must not include a cosigner signature");
+    }
+    if (!tx.verifySignatures(false)) {
+      throw httpError(400, "Mainnet unlock transaction contains an invalid signature");
+    }
+    const destAta = getAssociatedTokenAddressSync(mainnetMint, mainnetRecipient, true);
+    let transferCount = 0;
+    let ataCount = 0;
+    for (const ix of tx.instructions) {
+      if (ix.programId.equals(ComputeBudgetProgram.programId)) continue;
+      if (ix.programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID)) {
+        if (!(ix.data.length === 1 && (ix.data[0] === 0 || ix.data[0] === 1))) {
+          throw httpError(400, "unsupported associated-token-program instruction");
+        }
+        if (ix.keys.length !== 6) {
+          throw httpError(400, "associated token account instruction is incomplete");
+        }
+        ataCount += 1;
+        if (ataCount > 1) throw httpError(400, "more than one ATA create instruction");
+        const [payer, ata, owner, mint, systemProgram, tokenProgram] = ix.keys;
+        if (!payer.pubkey.equals(operator) || !payer.isSigner) {
+          throw httpError(400, "ATA payer must be the operator");
+        }
+        if (!ata.pubkey.equals(destAta)) throw httpError(400, "ATA address mismatch");
+        if (!owner.pubkey.equals(mainnetRecipient)) {
+          throw httpError(400, "ATA owner mismatch");
+        }
+        if (!mint.pubkey.equals(mainnetMint)) throw httpError(400, "ATA mint mismatch");
+        if (!systemProgram.pubkey.equals(SystemProgram.programId)) {
+          throw httpError(400, "ATA system program mismatch");
+        }
+        if (!tokenProgram.pubkey.equals(TOKEN_PROGRAM_ID)) {
+          throw httpError(400, "ATA token program mismatch");
+        }
+        continue;
+      }
+      if (ix.programId.equals(TOKEN_PROGRAM_ID)) {
+        if (ix.data.length !== 10 || ix.data[0] !== 12) {
+          throw httpError(400, "token instruction must be SPL TransferChecked");
+        }
+        transferCount += 1;
+        if (transferCount > 1) throw httpError(400, "more than one TransferChecked instruction");
+        if (ix.data.readBigUInt64LE(1) !== splRaw) {
+          throw httpError(400, "TransferChecked amount mismatch");
+        }
+        if (ix.data[9] !== 6) throw httpError(400, "TransferChecked decimals must be 6");
+        if (ix.keys.length !== 6) {
+          throw httpError(400, "TransferChecked accounts are incomplete");
+        }
+        const [source, mint, destination, authority, opSigner, cosignerSigner] = ix.keys;
+        if (!source.pubkey.equals(vaultAta)) {
+          throw httpError(400, "TransferChecked source is not the bridge vault");
+        }
+        if (!mint.pubkey.equals(mainnetMint)) {
+          throw httpError(400, "TransferChecked mint mismatch");
+        }
+        if (!destination.pubkey.equals(destAta)) {
+          throw httpError(400, "TransferChecked destination mismatch");
+        }
+        if (!authority.pubkey.equals(multisigKey)) {
+          throw httpError(400, "TransferChecked authority is not the 2-of-2 multisig");
+        }
+        if (!opSigner.pubkey.equals(operator) || !opSigner.isSigner) {
+          throw httpError(400, "TransferChecked operator signer mismatch");
+        }
+        if (
+          !cosignerSigner.pubkey.equals(cosigner.publicKey) ||
+          !cosignerSigner.isSigner
+        ) {
+          throw httpError(400, "TransferChecked cosigner signer mismatch");
+        }
+        continue;
+      }
+      throw httpError(400, `unsupported instruction program ${ix.programId.toBase58()}`);
+    }
+    if (transferCount !== 1) {
+      throw httpError(400, "transaction is missing the SPL TransferChecked instruction");
+    }
+  }
+
+  async function assertEdgenetReturn(returnTxSig, {
+    programKey,
+    mainnetRecipient,
+    amountLamports,
+    splRaw,
+  }) {
+    let tx = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        tx = await getEdgenetConnection().getTransaction(returnTxSig, {
+          commitment: "finalized",
+          maxSupportedTransactionVersion: 0,
+        });
+      } catch (err) {
+        throw httpError(502, `PQSOL RPC read failed: ${err?.message || "error"}`);
+      }
+      if (tx) break;
+      if (attempt < 2) await wait(200);
+    }
+    if (!tx) {
+      throw httpError(400, `PQSOL return transaction ${returnTxSig} was not found or is not finalized`);
+    }
+    // Local structural verification (mirrors bridge.inspectReturn...).
+    if (!tx.meta || tx.meta.err) {
+      throw httpError(400, "PQSOL return transaction failed on chain");
+    }
+    const keys = transactionAccountKeys(tx);
+    const instructions = transactionInstructions(tx);
+    const programIxs = instructions.filter((ix) => ix.programId?.equals(programKey));
+    if (programIxs.length !== 1) {
+      throw httpError(400, "return transaction must contain exactly one ReturnToMainnet instruction");
+    }
+    const ix = programIxs[0];
+    if (ix.data.length !== 41 || ix.data[0] !== 2) {
+      throw httpError(400, "PQSOL instruction is not ReturnToMainnet");
+    }
+    const amount = ix.data.readBigUInt64LE(1);
+    const recipient = new PublicKey(ix.data.subarray(9, 41)).toBase58();
+    if (amount < MIN_BRIDGE_LAMPORTS || amount % LAMPORTS_PER_SPL_RAW !== 0n) {
+      throw httpError(400, "ReturnToMainnet amount is invalid");
+    }
+    if (amount !== amountLamports || recipient !== mainnetRecipient.toBase58()) {
+      throw httpError(400, "ReturnToMainnet instruction does not match the unlock request");
+    }
+    if (ix.keys.length !== 4) throw httpError(400, "ReturnToMainnet accounts are incomplete");
+    const [user, configPda, vaultPda, system] = ix.keys;
+    if (!user.isSigner || !user.isWritable) throw httpError(400, "ReturnToMainnet user must sign");
+    if (!configPda.pubkey.equals(deriveBridgeConfigPda(programKey)) || !configPda.isWritable) {
+      throw httpError(400, "ReturnToMainnet config PDA mismatch");
+    }
+    if (!vaultPda.pubkey.equals(deriveBridgeVaultPda(programKey)) || !vaultPda.isWritable) {
+      throw httpError(400, "ReturnToMainnet vault PDA mismatch");
+    }
+    if (!system.pubkey.equals(SystemProgram.programId)) {
+      throw httpError(400, "ReturnToMainnet system program mismatch");
+    }
+    const logs = (tx.meta.logMessages ?? [])
+      .map((line) =>
+        /^EDGE_RETURN:([1-9A-HJ-NP-Za-km-z]{32,44}):([1-9A-HJ-NP-Za-km-z]{32,44}):(\d+):(\d+)$/.exec(
+          String(line).replace(/^Program log:\s*/, "").trim(),
+        ),
+      )
+      .filter(Boolean);
+    if (logs.length !== 1) {
+      throw httpError(400, "PQSOL return transaction is missing exactly one EDGE_RETURN log");
+    }
+    const [, logUser, logRecipient, logAmount, logSpl] = logs[0];
+    if (
+      logUser !== user.pubkey.toBase58() ||
+      logRecipient !== recipient ||
+      BigInt(logAmount) !== amount ||
+      BigInt(logSpl) !== splRaw
+    ) {
+      throw httpError(400, "EDGE_RETURN log does not match the ReturnToMainnet instruction");
+    }
+    return { user: user.pubkey, mainnetRecipient: recipient, amountLamports: amount, splRaw };
+  }
+
+  async function resolveMultisigCustody() {
+    const multisigText = (configuredMultisig || "").trim();
+    if (!multisigText) {
+      throw httpError(503, "MAINNET_BRIDGE_MULTISIG is required for live Mainnet unlocks");
+    }
+    const multisigKey = new PublicKey(multisigText);
+    const info = await getMainnetConnection().getAccountInfo(multisigKey, "confirmed");
+    if (
+      !info?.data ||
+      !info.owner?.equals(TOKEN_PROGRAM_ID) ||
+      Buffer.from(info.data).length < MULTISIG_SIZE
+    ) {
+      throw httpError(400, "MAINNET_BRIDGE_MULTISIG is not an initialized SPL multisig");
+    }
+    const data = Buffer.from(info.data);
+    if (data[2] !== 1) throw httpError(400, "MAINNET_BRIDGE_MULTISIG is not initialized");
+    if (data[0] !== 2 || data[1] !== 2) {
+      throw httpError(400, `MAINNET_BRIDGE_MULTISIG must be 2-of-2, found ${data[0]}-of-${data[1]}`);
+    }
+    const members = [
+      new PublicKey(data.subarray(3, 35)),
+      new PublicKey(data.subarray(35, 67)),
+    ];
+    if (!members.some((member) => member.equals(cosigner.publicKey))) {
+      throw httpError(400, "cosigner is not a member of MAINNET_BRIDGE_MULTISIG");
+    }
+    const operator = members.find((member) => !member.equals(cosigner.publicKey));
+    if (!operator) throw httpError(400, "MAINNET_BRIDGE_MULTISIG members must be distinct");
+    return { multisigKey, operator };
+  }
+
+  async function cosignMainnetUnlock(body = {}) {
+    const programKey = requireBridgeProgram();
+    const returnTxSig = requireTxSig(
+      body.returnTxSig ?? body.edgenetReturnTxSig ?? body.lockTxSig,
+      "returnTxSig",
+    );
+    const mainnetRecipient = requireBodyPubkey(
+      body.mainnetRecipient ?? body.recipient,
+      "mainnetRecipient",
+    );
+    const { lamports, splRaw } = requireAmountLamports(body, simulate);
+    const mainnetMint = resolveMainnetMint(body.mainnetMint);
+    const parsed = await assertEdgenetReturn(returnTxSig, {
+      programKey,
+      mainnetRecipient,
+      amountLamports: lamports,
+      splRaw,
+    });
+
+    let tx = null;
+    let operator = null;
+    let multisigKey = null;
+    let messageHash;
+    let recentBlockhash = null;
+    if (simulate) {
+      messageHash = crypto
+        .createHash("sha256")
+        .update(
+          `simulated-mainnet-unlock|${returnTxSig}|${mainnetMint.toBase58()}|${splRaw}|${mainnetRecipient.toBase58()}`,
+        )
+        .digest("hex");
+    } else {
+      tx = requireBase64Tx(body.txBase64);
+      const custody = await resolveMultisigCustody();
+      multisigKey = custody.multisigKey;
+      operator = custody.operator;
+      if (!tx.feePayer || !tx.feePayer.equals(operator)) {
+        throw httpError(400, "Mainnet unlock fee payer must be the multisig operator member");
+      }
+      messageHash = transactionMessageHash(tx);
+      recentBlockhash = tx.recentBlockhash ?? null;
+    }
+    const direction = "mainnet-unlock";
+    const bindings = {
+      direction,
+      proofTxSig: returnTxSig,
+      owner: parsed.user.toBase58(),
+      destination: mainnetRecipient.toBase58(),
+      amountRaw: splRaw.toString(),
+      amountLamports: lamports.toString(),
+      mainnetMint: mainnetMint.toBase58(),
+      programId: programKey.toBase58(),
+      multisig: multisigKey ? multisigKey.toBase58() : null,
+      operator: operator ? operator.toBase58() : null,
+    };
+    const opKey = opKeyFor(direction, returnTxSig);
+
+    return journal.sign({
+      direction,
+      lockTxSig: returnTxSig,
+      bindings,
+      txMessageHash: messageHash,
+      recentBlockhash,
+      proveNonLanded: proveStoredOperationNonLanding,
+      sign: async () => {
+        if (simulate) {
+          const message = Buffer.from(
+            `simulated-mainnet-unlock|${returnTxSig}|${mainnetMint.toBase58()}|${splRaw}|${mainnetRecipient.toBase58()}`,
+          );
+          const attestation = crypto.sign(null, message, attestationKey);
+          return {
+            response: {
+              ok: true,
+              cosignerPubkey: cosigner.publicKey.toBase58(),
+              attestationSigBase64: attestation.toString("base64"),
+              opKey,
+              simulated: true,
+            },
+            txSignature: null,
+            recentBlockhash: null,
+          };
+        }
+        let mintInfo;
+        try {
+          mintInfo = await getMint(getMainnetConnection(), mainnetMint, "confirmed");
+        } catch (err) {
+          throw httpError(400, `mainnet mint read failed: ${err?.message || "error"}`);
+        }
+        if (!mintInfo.isInitialized || mintInfo.decimals !== 6) {
+          throw httpError(400, "mainnet $PQSOL mint must be an initialized 6-decimal SPL mint");
+        }
+        const vaultAta = configuredVault
+          ? toPublicKey(configuredVault, "MAINNET_BRIDGE_VAULT")
+          : getAssociatedTokenAddressSync(mainnetMint, multisigKey, true);
+        inspectMainnetUnlockTx(tx, {
+          operator,
+          multisigKey,
+          mainnetMint,
+          vaultAta,
+          mainnetRecipient,
+          splRaw,
+        });
+        const vaultInfo = await getMainnetConnection().getAccountInfo(vaultAta, "confirmed");
+        const vaultData = vaultInfo?.data ? Buffer.from(vaultInfo.data) : null;
+        if (
+          !vaultInfo ||
+          !vaultInfo.owner?.equals(TOKEN_PROGRAM_ID) ||
+          !vaultData ||
+          vaultData.length < 72 ||
+          !new PublicKey(vaultData.subarray(0, 32)).equals(mainnetMint) ||
+          !new PublicKey(vaultData.subarray(32, 64)).equals(multisigKey) ||
+          vaultData.readBigUInt64LE(64) < splRaw
+        ) {
+          throw httpError(400, "mainnet bridge vault account is invalid or underfunded");
+        }
+        const signingContext = await readSigningContext(
+          getMainnetConnection(),
+          tx.recentBlockhash,
+        );
+        tx.partialSign(cosigner);
+        const signedTxBase64 = tx
+          .serialize({ requireAllSignatures: false, verifySignatures: false })
+          .toString("base64");
+        return {
+          response: {
+            ok: true,
+            cosignerPubkey: cosigner.publicKey.toBase58(),
+            signedTxBase64,
+            opKey,
+            simulated: false,
+          },
+          txSignature: transactionId(tx),
+          recentBlockhash: tx.recentBlockhash,
+          ...signingContext,
+        };
+      },
+    });
+  }
+
+  /* ---------------- HTTP app ---------------- */
+
+  const app = express();
+  app.disable("x-powered-by");
+  app.use(express.json({ limit: "256kb" }));
+
+  function secretMatches(provided) {
+    const given = Buffer.from(String(provided ?? ""));
+    const expected = Buffer.from(cosignerSecret);
+    return (
+      given.length === expected.length &&
+      crypto.timingSafeEqual(given, expected)
+    );
+  }
+
+  function requireSecret(req, _res, next) {
+    if (!cosignerSecret) {
+      if (!simulate) {
+        return next(
+          httpError(503, "COSIGNER_SHARED_SECRET is required for live co-signer requests"),
+        );
+      }
+      return next();
+    }
+    if (!secretMatches(req.header("x-cosigner-secret"))) {
+      return next(httpError(401, "invalid cosigner secret"));
+    }
+    return next();
+  }
+
+  app.get("/health", (_req, res) => {
+    res.json({
+      ok: true,
+      custodyModel: "2-of-2",
+      cosignerPubkey: cosigner.publicKey.toBase58(),
+      simulateMainnet: simulate,
+      bridgeProgramId: bridgeProgramKey ? bridgeProgramKey.toBase58() : null,
+      signedCount: journal.countSignedOps(),
+    });
+  });
+
+  app.post(
+    "/cosign/edgenet-release",
+    requireSecret,
+    wrap(async (req, res) => {
+      const response = await cosignEdgenetRelease(req.body ?? {});
+      res.json(response);
+    }),
+  );
+
+  app.post(
+    "/cosign/mainnet-unlock",
+    requireSecret,
+    wrap(async (req, res) => {
+      const response = await cosignMainnetUnlock(req.body ?? {});
+      res.json(response);
+    }),
+  );
+
+  app.use((_req, res) => {
+    res.status(404).json({ error: "unknown cosigner endpoint" });
+  });
+
+  app.use((err, _req, res, _next) => {
+    const status = Number.isInteger(err.status) ? err.status : 500;
+    const message = status >= 500 ? "internal server error" : err.message || "request failed";
+    if (status >= 500) console.error(`[cosigner:error] status=${status} ${err.message}`);
+    if (res.headersSent) return;
+    res.status(status).json({ error: message });
+  });
+
+  return {
+    app,
+    journal,
+    cosignerKeypair: cosigner,
+    simulateMainnet: simulate,
+    bridgeProgramId: bridgeProgramKey ? bridgeProgramKey.toBase58() : null,
+    close() {
+      try {
+        journal.close();
+      } catch {
+        /* already closed */
+      }
+    },
+  };
+}
+
+/* Auto-start only when executed directly. */
+const isMain =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMain) {
+  const instance = createCosigner();
+  const server = instance.app.listen(COSIGNER_PORT, HOST, () => {
+    console.log(`2-of-2 co-signer listening on http://${HOST}:${COSIGNER_PORT}`);
+    console.log(
+      `cosigner ${instance.cosignerKeypair.publicKey.toBase58()} | mainnet mode: ${
+        instance.simulateMainnet ? "SIMULATE" : "LIVE"
+      }`,
+    );
+  });
+  const shutdown = (signal) => {
+    console.log(`received ${signal}, shutting down`);
+    server.close(() => {
+      instance.close();
+      process.exit(0);
+    });
+  };
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+}
+

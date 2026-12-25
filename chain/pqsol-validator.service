@@ -1,0 +1,54 @@
+[Unit]
+Description=PQSOL Slot-0 Agave 5 validator
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/var/lib/pqsol
+ExecStartPre=/bin/sh -c 'test -x /var/lib/pqsol/bin/agave-validator && test -s /var/lib/pqsol/ledger/genesis.bin && test -s /var/lib/pqsol/keys/identity.json && test -s /var/lib/pqsol/keys/vote.json'
+ExecStart=/var/lib/pqsol/bin/agave-validator \
+    --identity /var/lib/pqsol/keys/identity.json \
+    --vote-account /var/lib/pqsol/keys/vote.json \
+    --ledger /var/lib/pqsol/ledger \
+    --log - \
+    --bind-address 0.0.0.0 \
+    --rpc-bind-address 127.0.0.1 \
+    --rpc-port 8899 \
+    --gossip-port 8201 \
+    --dynamic-port-range 8202-8300 \
+    --limit-ledger-size 50000000 \
+    --full-rpc-api \
+    --enable-rpc-transaction-history \
+    --enable-extended-tx-metadata-storage \
+    --full-snapshot-interval-slots 10000 \
+    --snapshot-interval-slots 200 \
+    --maximum-full-snapshots-to-retain 2 \
+    --maximum-incremental-snapshots-to-retain 4 \
+    --no-os-network-limits-test \
+    --no-genesis-fetch \
+    --no-snapshot-fetch \
+    --no-xdp
+LimitNOFILE=1000000
+LimitMEMLOCK=infinity
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+

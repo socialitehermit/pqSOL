@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Explorer · PQSOL</title>
+    <meta name="description" content="Built-in PQSOL explorer for blocks, transactions, addresses, $PQSOL balances and SPL tokens." />
+    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/fonts.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/shared.js"></script>
+    <script defer src="/pq-bundle.js"></script>
+    <script defer src="/wallet-core.js"></script>
+    <script defer src="/explorer.js"></script>
+  </head>
+  <body class="page-explorer">
+    <div class="site">
+      <header class="wrap"></header>
+      <div id="mintStrip" class="solc-strip"></div>
+      <main class="page">
+        <div class="wrap inner">
+          <div class="page-head">
+            <div>
+              <h1>Explorer</h1>
+              <p class="lead">Follow 200ms slots, check an address for $PQSOL and SPL balances, or inspect a transaction’s instructions and logs. Transaction V2 IDs (ML-DSA-44 · SIMD-0759) are 64-character hex hashes.</p>
+            </div>
+          </div>
+
+          <form id="explorerSearchForm" class="search-bar" role="search" style="margin-bottom:24px">
+            <input id="explorerSearchInput" autocomplete="off" spellcheck="false" placeholder="Search signature, ML-DSA-44 tx ID or address" aria-label="Search transaction signature, ML-DSA-44 transaction ID or address" />
+            <button type="submit" class="button button-primary">Search</button>
+          </form>
+          <p class="error-text" id="explorerSearchError" role="alert" hidden></p>
+
+          <p>Inspect the <a href="/network#reserves">bridge vault</a>, <a href="/network#fees">burn sink</a> or <a href="/network#programs">program registry</a>.</p>
+
+          <div id="explorerContent">
+            <div class="panel-card"><div class="loading">Loading latest blocks and transactions…</div></div>
+          </div>
+        </div>
+      </main>
+      <footer class="wrap"></footer>
+    </div>
+  </body>
+</html>

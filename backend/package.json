@@ -1,0 +1,24 @@
+{
+  "name": "edgenet-l1-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PQSOL ($PQSOL) backend API, public RPC proxy, ML-DSA-44 V2 codec, 2-of-2 bridge relayer & co-signer, AMM/escrow indexers, explorer",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "cosigner": "node src/cosigner-server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.1",
+    "@noble/post-quantum": "^0.8.1",
+    "@solana/spl-token": "^0.4.13",
+    "@solana/web3.js": "^1.98.0",
+    "express": "^4.21.2"
+  }
+}

@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Docs · PQSOL ($PQSOL)</title>
+    <meta name="description" content="PQSOL documentation: getting started, self-custody wallet recovery, 1:1 $PQSOL bridge, native AMM launchpad, public RPC for bots, Validator #2, and live network reference." />
+    <link rel="icon" type="image/svg+xml" href="/assets/edge-mark.svg" />
+    <link rel="stylesheet" href="/fonts.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/shared.js"></script>
+    <script defer src="/pq-bundle.js"></script>
+    <script defer src="/wallet-core.js"></script>
+    <script defer src="/docs.js"></script>
+  </head>
+  <body data-page="docs">
+    <header class="site-header" id="siteHeader"></header>
+    <div id="mintStrip"></div>
+
+    <main class="page">
+      <div class="wrap guide-wrap">
+        <div class="guide">
+          <nav aria-label="Documentation sections">
+            <strong>Guide</strong>
+            <a href="#start">Getting started</a>
+            <a href="#wallet">Wallet recovery</a>
+            <a href="#bridge">Bridge $PQSOL</a>
+            <a href="#markets">Launch and trade</a>
+            <a href="#monetary">Fees and burn</a>
+            <a href="#rpc">Public JSON-RPC</a>
+            <a href="#starter">Download pqsol.mjs</a>
+            <a href="#consensus">Consensus &amp; finality</a>
+            <a href="#validators">Validator #2</a>
+            <a href="#programs">Programs and PDAs</a>
+          </nav>
+
+          <article>
+            <section id="start">
+              <h1>Getting started</h1>
+              <p class="intro">
+                PQSOL is an independent Agave 5 network launched from Slot 0 with 200ms slots, SBPFv3 programs, zero inflation, and no faucet. Your Solana address works here. Each network has its own balance.
+              </p>
+              <ol>
+                <li>
+                  <a href="/wallet">Create an encrypted self-custody wallet</a> in your browser or connect a Wallet Standard wallet (Phantom, Solflare) that supports <code>solana:signTransaction</code>. Keep the same account selected on both networks.
+                </li>
+                <li>
+                  <a href="/bridge">Bridge $PQSOL from Solana Mainnet</a>. Keep some SOL for network fees. Once your deposit confirms, you receive one native $PQSOL on PQSOL for each SPL $PQSOL you deposit.
+                </li>
+                <li>
+                  Check your native $PQSOL balance in <a href="/wallet">Wallet</a>. From there you can send native $PQSOL, <a href="/launchpad">launch a native market</a>, trade on <a href="/markets">Markets</a>, or inspect every transaction in the <a href="/explorer">Explorer</a>.
+                </li>
+              </ol>
+            </section>
+
+            <section id="wallet">
+              <h2>Wallet recovery</h2>
+              <p>
+                Already use a Solana wallet? Connect it directly via Wallet Standard. PQSOL uses <code>solana:signTransaction</code> only, verifies that the signed message bytes match the original transaction, and broadcasts directly to the PQSOL RPC. No network switch is required in your extension.
+              </p>
+              <p>
+                If you <a href="/wallet">create a browser wallet</a>, Web Crypto encrypts your Ed25519 key locally with PBKDF2 (600,000 SHA-256 iterations) and AES-256-GCM before saving it to <code>localStorage</code>. No server receives your private key.
+              </p>
+              <aside>
+                <strong>Keep your backup offline.</strong> Clearing browser storage deletes the local encrypted record. Export your encrypted backup JSON or raw secret keypair from <a href="/wallet">Wallet</a> before bridging real $PQSOL.
+              </aside>
+            </section>
+
+            <section id="bridge">
+              <h2>Bridge $PQSOL</h2>
+              <p>The bridge moves $PQSOL 1:1 in both directions. Check the <a href="/network#reserves">vault reserves</a> and verify the recipient address before you sign.</p>
+              <p>
+                Native $PQSOL on PQSOL uses <strong>9 decimals</strong> (<code>1 PQSOL = 1,000,000,000 lamports</code>). SPL $PQSOL on Solana Mainnet uses <strong>6 decimals</strong> (<code>1 SPL raw unit = 1,000 native lamports</code>). At slot 0, the System-owned <code>edge-bridge</code> vault PDA held the entire supply of 1,000,000,000 native $PQSOL.
+              </p>
+              <dl class="guide-dl">
+                <div>
+                  <dt>Deposit to PQSOL</dt>
+                  <dd>Send SPL $PQSOL to the 2-of-2 Solana Mainnet vault with memo <code>edge:1:&lt;solana_edge_recipient&gt;</code>. Once confirmed, the operator and isolated co-signer co-sign <code>edge-bridge::ReleaseToEdgenet</code> to release native $PQSOL 1:1 from the genesis vault.</dd>
+                </div>
+                <div>
+                  <dt>Return to Solana Mainnet</dt>
+                  <dd>Sign <code>edge-bridge::ReturnToMainnet</code> on PQSOL with your Solana Mainnet recipient address. Amounts must be at least <code>0.001 PQSOL</code> and divisible by <code>1,000 lamports</code> (6-decimal precision). Once finalized, the 2-of-2 Mainnet multisig unlocks SPL $PQSOL 1:1.</dd>
+                </div>
+                <div>
+                  <dt>Replay protection</dt>
+                  <dd>Every release creates an on-chain <code>ProcessedDeposit</code> PDA derived from <code>sha256(mainnetLockTxSig)</code>. The co-signer also maintains an independent SQLite replay ledger. Neither chain can double-release a lock.</dd>
+                </div>
+                <div>
+                  <dt>No faucet &amp; zero inflation</dt>
+                  <dd>The chain launched with <code>--inflation none</code>. The public RPC blocks <code>requestAirdrop</code>. Deposits release existing $PQSOL from the genesis vault.</dd>
+                </div>
+              </dl>
+              <div class="kit-links">
+                <a class="btn btn-primary" href="/bridge">Open bridge</a>
+                <a href="/bridge-programs.json">Deployment manifest (JSON)</a>
+              </div>
+            </section>
+
+            <section id="markets">
+              <h2>Launch and trade</h2>
+              <p>
+                The native <code>edge-amm</code> program on the <a href="/launchpad">launchpad</a> creates a fixed supply of one billion tokens (6 decimals), mints the entire supply into the pool's token vault, and permanently revokes the mint authority in the same transaction. Launching costs <strong>1,000 PQSOL</strong> plus standard account rent.
+              </p>
+              <dl class="guide-dl">
+                <div>
+                  <dt>Bonding curve</dt>
+                  <dd>New markets open on a constant-product bonding curve priced and settled directly in native $PQSOL (virtual reserves <code>150,000 PQSOL</code> / <code>1.073B tokens</code>). Every trade routes through native $PQSOL liquidity.</dd>
+                </div>
+                <div>
+                  <dt>Auto-graduation</dt>
+                  <dd>When real reserves reach <code>500,000 PQSOL</code>, the pool automatically flips from bonding curve to a permanent on-chain constant-product AMM in the same program. Liquidity stays locked on-chain permanently.</dd>
+                </div>
+              </dl>
+              <p>PQSOL hosts square WebP artwork and metadata. Open any <a href="/markets">market</a> for live prices, market cap, graduation progress and indexed trades.</p>
+            </section>
+
+            <section id="monetary">
+              <h2>Fees and permanent burn</h2>
+              <p>Each launch costs 1,000 $PQSOL in protocol fees. Each swap costs 1%. The program sends 80% of both fees to the unwithdrawable <code>BurnSink</code> PDA and 20% to the <code>Treasury</code> PDA. For example, a launch locks 800 $PQSOL permanently and sends 200 $PQSOL to Treasury.</p>
+              <p>Only the protocol authority can withdraw from Treasury. There’s no withdrawal instruction for BurnSink. Compare the <a href="/network#fees">on-chain balance and cumulative fees</a> with the <a href="#programs">program addresses and instructions</a>.</p>
+            </section>
+
+            <section id="rpc">
+              <h2>Public JSON-RPC</h2>
+              <p>
+                Point a Solana client at <code>/rpc</code> or POST JSON-RPC 2.0 requests directly. No API key is required. Verify the genesis hash before signing transactions or moving funds.
+              </p>
+              <div class="kit-code">
+                <div>
+                  <strong id="docsRpcUrl">&lt;RPC_URL&gt;</strong>
+                  <button type="button" class="text-action" id="docsCurlCopy" data-copy="">Copy curl</button>
+                </div>
+                <pre id="docsCurlPre"></pre>
+              </div>
+
+              <div class="guide-id">
+                <strong>Expected genesis</strong>
+                <button type="button" class="text-action" id="docsRpcGenesisCopy" data-copy="">Copy</button>
+                <code id="docsRpcGenesis">loading…</code>
+              </div>
+              <div class="guide-id">
+                <strong>Bridge vault PDA (1,000,000,000 PQSOL)</strong>
+                <button type="button" class="text-action" id="docsRpcVaultCopy" data-copy="">Copy</button>
+                <code id="docsRpcVault">loading…</code>
+              </div>
+
+              <h3 id="starter">Node.js quickstart</h3>
+              <p>
+                Run the starter with Node 20 or later to verify the genesis hash and read the latest finalized slot. Pass a transaction signature to inspect its confirmation status.
+              </p>
+              <div class="kit-code">
+                <div>
+                  <button type="button" class="text-action" id="docsDownloadStarter">Download pqsol.mjs</button>
+                  <button type="button" class="text-action" id="docsCopyStarter" data-copy="">Copy starter</button>
+                </div>
+                <pre>node pqsol.mjs
+node pqsol.mjs status SIGNATURE</pre>
+              </div>
+              <details class="kit-extra">
+                <summary>View starter source</summary>
+                <pre id="docsStarterSource"></pre>
+              </details>
+
+              <h3>Supported RPC methods</h3>
+              <p>
+                The public gateway accepts JSON-RPC requests up to 256 KiB (batches up to 10 requests), rate-limited per IP. Admin methods and <code>requestAirdrop</code> are strictly blocked. Agave 5 does not expose secondary-index scans (<code>getProgramAccounts</code> / <code>getTokenAccountsByOwner</code>); use <a href="/api/markets">/api/markets</a> and <a href="/api/explorer/recent">/api/explorer/*</a> or derive PDAs/ATAs directly with <code>getMultipleAccounts</code>.
+              </p>
+              <ul class="rpc-methods">
+                <li>getHealth, getVersion, getGenesisHash, getSlot, getBlockHeight, getEpochInfo, getLatestBlockhash, isBlockhashValid</li>
+                <li>getBalance, getAccountInfo, getMultipleAccounts, getMinimumBalanceForRentExemption, getTokenAccountBalance, getTokenSupply, getTokenLargestAccounts</li>
+                <li>getSignaturesForAddress, getSignatureStatuses, getTransaction, getBlock, getBlocks, getRecentPerformanceSamples</li>
+                <li>getFeeForMessage, simulateTransaction, sendTransaction</li>
+              </ul>
+
+              <h3>Solana CLI &amp; SBPFv3 deployment</h3>
+              <p>
+                PQSOL activates SIMD-0500 at Slot 0, requiring programs to compile to SBPFv3 (<code>--arch v3</code>).
+              </p>
+              <div class="kit-code">
+                <div>
+                  <span>CLI setup &amp; build</span>
+                  <button type="button" class="text-action" id="docsCliCopy" data-copy="">Copy</button>
+                </div>
+                <pre id="docsCliPre"></pre>
+              </div>
+            </section>
+
+            <section id="consensus">
+              <h2>Consensus &amp; finality</h2>
+              <p>
+                PQSOL runs Agave <code>5.0.0-alpha.2</code> with Alpenglow/Votor consensus and 200ms target slots from slot 0. A slot is a chance to produce a block, not a guarantee of finality. Use <code>finalized</code> commitment when you need a settled result.
+              </p>
+              <p>
+                PQSOL currently runs a single bootstrap validator. Every slot, blockhash, and program log is inspectable live in the explorer.
+              </p>
+              <div class="kit-links">
+                <a class="btn btn-outline" id="docsInspectSlotBtn" href="/explorer">Open explorer</a>
+                <a href="/network">Live network status</a>
+              </div>
+            </section>
+
+            <section id="validators">
+              <h2>Validator #2</h2>
+              <p class="intro">
+                Independent operators can replay the PQSOL ledger from genesis or snapshots, verify every finalized block, and join the validator set.
+              </p>
+              <aside>
+                <strong>Hardware &amp; client requirements:</strong> 12+ CPU cores, 32+ GiB RAM, 200+ GiB NVMe SSD, and Agave <code>5.0.0-alpha.2</code> built from pinned commit <code>4a6dd2f873daba301e5e67733742a0cde7295a42</code>.
+              </aside>
+              <div class="kit-code">
+                <div>
+                  <span>agave-validator join command</span>
+                  <button type="button" class="text-action" id="docsValidatorCopy" data-copy="">Copy</button>
+                </div>
+                <pre id="docsValidatorCmd"></pre>
+              </div>
+              <ol>
+                <li>Generate durable identity, vote, stake, and withdrawer keypairs with <code>solana-keygen new</code> (keep backups offline).</li>
+                <li>Start <code>agave-validator</code> pinned to the expected genesis hash and shred version above, wait for snapshot download and catch-up.</li>
+                <li>Verify sync against the public RPC before requesting stake delegation.</li>
+              </ol>
+            </section>
+
+            <section id="programs">
+              <h2>Programs and PDAs</h2>
+              <p>
+                Native $PQSOL uses 9 decimals on PQSOL and 6 decimals as an SPL token on Solana Mainnet. Always verify the genesis hash and program IDs below before signing transactions.
+              </p>
+              <p>Use the SBPFv3 program ID below with <code>findProgramAddressSync</code>. Encode literal seeds as UTF-8. Pass each additional seed separately: the mint’s 32 public key bytes or the 32-byte deposit ID.</p>
+              <dl class="guide-dl">
+                <div><dt>edge-bridge</dt><dd>Config: <code>edge-bridge-config</code>. Native vault: <code>edge-bridge-vault</code>. ProcessedDeposit: <code>deposit</code> plus the deposit ID described in <a href="#bridge">replay protection</a>.</dd></div>
+                <div><dt>edge-amm</dt><dd>Config: <code>amm-config</code>. BurnSink: <code>amm-burn-sink</code>. Treasury: <code>amm-treasury</code>.</dd></div>
+                <div><dt>Per mint (edge-amm)</dt><dd>Append the mint to each seed: <code>pool</code> for pool state, <code>edge-vault</code> for $PQSOL, <code>token-vault</code> for the paired token.</dd></div>
+              </dl>
+              <details class="kit-extra">
+                <summary>Instruction tags and payloads</summary>
+                <p>The first byte is the tag. Integers are little-endian. Amounts use native lamports or raw token units. Each string starts with a one-byte length in bytes.</p>
+                <pre>edge-bridge
+0 InitBridge        mint:32 maxRelease:u64 maxReturn:u64
+1 ReleaseToEdgenet  depositId:32 amount:u64
+2 ReturnToMainnet   amount:u64 recipient:32
+3 UpdateConfig      paused:u8 maxRelease:u64 maxReturn:u64 mint:32
+
+edge-amm
+0 InitMarketConfig  launchFee:u64 tradeFeeBps:u16 burnShareBps:u16 graduation:u64 virtualEdge:u64
+1 CreateMarket      name symbol uri initialBuy:u64 minTokensOut:u64
+2 Buy               edgeIn:u64 minTokensOut:u64
+3 Sell              tokensIn:u64 minEdgeOut:u64
+4 WithdrawTreasury  amount:u64
+5 UpdateMarketConfig launchFee:u64 tradeFeeBps:u16 burnShareBps:u16 graduation:u64 virtualEdge:u64 paused:u8</pre>
+              </details>
+              <h3>Deployment addresses</h3>
+              <div id="docsRefList"></div>
+              <div class="kit-links">
+                <a href="/bridge-programs.json">Deployment manifest (bridge-programs.json)</a>
+                <a href="/api/network">Live network JSON</a>
+                <a href="/api/markets">Markets feed JSON</a>
+              </div>
+            </section>
+          </article>
+        </div>
+      </div>
+    </main>
+
+    <footer class="site-footer" id="siteFooter"></footer>
+  </body>
+</html>

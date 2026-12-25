@@ -1,0 +1,61 @@
+# PQSOL public site block template.
+# Replace {$EDGENET_DOMAIN} with your chosen domain (e.g. edgenet.example.com)
+# and splice into /etc/caddy/Caddyfile alongside the existing global options.
+# Backend: 127.0.0.1:3500; validator HTTP RPC: 127.0.0.1:8899; validator WS: 127.0.0.1:8900.
+
+www.{$EDGENET_DOMAIN} {
+	redir https://{$EDGENET_DOMAIN}{uri} permanent
+}
+
+{$EDGENET_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "frame-ancestors 'none'"
+		X-Frame-Options DENY
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# WebSocket /rpc -> validator RPC websocket port (rpc-port + 1).
+	@rpc_ws {
+		path /rpc
+		header_regexp Upgrade ^(?i:websocket)$
+	}
+	handle @rpc_ws {
+		reverse_proxy 127.0.0.1:8900
+	}
+
+	# HTTP JSON-RPC proxy -> backend (method allowlist + rate limiting live there).
+	@rpc_http {
+		method POST OPTIONS
+		path /rpc
+	}
+	handle @rpc_http {
+		reverse_proxy 127.0.0.1:3500
+	}
+
+	handle /api/* {
+		reverse_proxy 127.0.0.1:3500
+	}
+
+	handle /bridge-programs.json {
+		reverse_proxy 127.0.0.1:3500
+	}
+
+	# Clean frontend routes and static assets served by the backend.
+	@frontend {
+		method GET HEAD
+		path / /wallet /bridge /schedules /launchpad /markets /coin /coin/* /explorer /explorer/* /network /docs /assets/* /*.css /*.js /*.html /favicon.ico /favicon.svg /robots.txt
+	}
+	handle @frontend {
+		reverse_proxy 127.0.0.1:3500
+	}
+
+	handle {
+		respond 404
+	}
+}
+

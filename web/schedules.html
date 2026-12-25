@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Cadence · Scheduled $PQSOL Payments · PQSOL</title>
+    <meta name="description" content="Scheduled and conditional $PQSOL payments on PQSOL. Lock native $PQSOL in edge-escrow and release it when a date, slot, or recipient balance condition is met." />
+    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/fonts.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/pq-bundle.js"></script>
+    <script defer src="/shared.js"></script>
+    <script defer src="/wallet-core.js"></script>
+    <script defer src="/schedules.js"></script>
+  </head>
+  <body class="page-schedules">
+    <div class="site">
+      <header class="wrap"></header>
+      <div id="mintStrip" class="solc-strip"></div>
+      <main class="page">
+        <div class="wrap inner">
+          <div class="page-head">
+            <div>
+              <h1>Cadence</h1>
+              <p class="lead">Scheduled &amp; conditional <strong>$PQSOL</strong> payments. Lock native $PQSOL in <code>edge-escrow</code> and release it when a date, slot, or recipient balance condition is met. Claims are permissionless once every condition holds.</p>
+            </div>
+            <div class="head-actions">
+              <img src="/assets/ecosystem/cadence.svg" width="48" height="48" alt="Cadence emblem" />
+              <a class="button btn-sm" href="/docs#programs">Program docs</a>
+            </div>
+          </div>
+
+          <div class="split-layout">
+            <form id="scheduleForm" class="panel-card" novalidate>
+              <div class="card-head">
+                <h2>Create scheduled payment</h2>
+                <span class="badge badge-soft-mint">edge-escrow</span>
+              </div>
+              <div class="stack">
+                <label class="field">Recipient address<input id="schedRecipient" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address" /></label>
+                <div class="field-row">
+                  <label class="field">Amount
+                    <div class="input-wrap"><input id="schedAmount" inputmode="decimal" autocomplete="off" placeholder="0" /><span class="field-suffix">PQSOL</span></div>
+                  </label>
+                  <label class="field">Memo (optional)
+                    <input id="schedMemo" maxlength="55" autocomplete="off" placeholder="e.g. Q1 vesting" />
+                    <small id="memoBytes">0 / 55 bytes</small>
+                  </label>
+                </div>
+
+                <div class="panel">
+                  <div class="label">Release conditions (choose 1–3)</div>
+                  <div class="stack mt">
+                    <div class="between">
+                      <label class="row"><input type="checkbox" id="condTimeEnabled" /><span>Date / time arrives</span></label>
+                      <span class="hint">Unlocks at a Unix timestamp</span>
+                    </div>
+                    <div class="field-row">
+                      <label class="field">Unlock date &amp; time<input type="datetime-local" id="schedUnlockTime" disabled /></label>
+                      <div class="field">Quick presets
+                        <div class="segmented mt" role="group" aria-label="Quick time presets">
+                          <button type="button" data-preset-minutes="1">+1 min</button>
+                          <button type="button" data-preset-minutes="60">+1 hour</button>
+                          <button type="button" data-preset-minutes="1440">+24 hours</button>
+                          <button type="button" data-preset-minutes="43200">+30 days</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="between">
+                      <label class="row"><input type="checkbox" id="condSlotEnabled" /><span>Slot is reached</span></label>
+                      <span class="hint">Current slot <b id="schedCurrentSlot" data-slot-current class="mono">—</b></span>
+                    </div>
+                    <div class="field-row">
+                      <label class="field">Target slot<input type="number" id="schedUnlockSlot" min="1" step="1" placeholder="e.g. 5000" disabled /></label>
+                      <div class="field">Quick preset
+                        <button type="button" class="button btn-sm mt" id="slotPlus50">+50 slots (~10s)</button>
+                      </div>
+                    </div>
+
+                    <div class="between">
+                      <label class="row"><input type="checkbox" id="condBalanceEnabled" /><span>Recipient balance reaches</span></label>
+                      <span class="hint">Checked on-chain at claim time</span>
+                    </div>
+                    <label class="field">Minimum recipient balance
+                      <div class="input-wrap"><input id="schedMinBalance" inputmode="decimal" placeholder="e.g. 100" disabled /><span class="field-suffix">PQSOL</span></div>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="panel">
+                  <div class="between">
+                    <div>
+                      <div class="label">Revocability</div>
+                      <p class="hint" id="revocableHint">Irrevocable escrow — recipient is guaranteed once conditions hold.</p>
+                    </div>
+                    <div class="segmented" role="group" aria-label="Revocability">
+                      <button type="button" data-revocable="0" aria-pressed="true">Irrevocable</button>
+                      <button type="button" data-revocable="1" aria-pressed="false">Cancellable</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="panel">
+                  <div class="between">
+                    <div>
+                      <div class="label">Signing wallet</div>
+                      <div id="schedWallet" class="mono tiny">No wallet connected — create or connect on the Wallet page</div>
+                    </div>
+                    <a class="button btn-sm" href="/wallet">Manage wallet</a>
+                  </div>
+                </div>
+
+                <div class="panel">
+                  <div class="between">
+                    <h3>Live summary</h3>
+                    <span class="badge">Local preview</span>
+                  </div>
+                  <div class="facts">
+                    <div>Amount locked <b id="sumAmount">—</b></div>
+                    <div>Conditions <b id="sumConditions">No conditions selected</b></div>
+                    <div>Revocability <b id="sumRevocable">Irrevocable</b></div>
+                    <div>Schedule ID <b id="sumScheduleId" class="mono">—</b></div>
+                    <div>Escrow PDA <b id="sumEscrow">Connect wallet to preview</b></div>
+                    <div>Vault PDA <b id="sumVault">—</b></div>
+                  </div>
+                  <p class="hint">The escrow PDA is derived from your wallet, the schedule ID, and the <span class="mono">edge-escrow</span> program. Rent (~0.0022 $PQSOL) is paid by the sender when the escrow account is created.</p>
+                </div>
+
+                <p class="error-text" id="scheduleError" role="alert" hidden></p>
+                <div id="scheduleResult" class="result-box" hidden></div>
+                <div class="actions">
+                  <button class="button button-primary full" type="submit" id="scheduleSubmit">Lock &amp; schedule $PQSOL</button>
+                </div>
+              </div>
+            </form>
+
+            <aside class="side-stack">
+              <section class="panel-card">
+                <div class="between">
+                  <p class="label">Live escrow vault</p>
+                  <span class="badge badge-soft-mint">On-chain</span>
+                </div>
+                <div class="balance-value" id="sideLockedEdge">—</div>
+                <p class="pane-note">Native $PQSOL locked across all Cadence schedules</p>
+                <div class="facts">
+                  <div>Ready to claim <b id="sideClaimable">—</b></div>
+                  <div>Current slot <b id="liveSlot" class="mono">—</b></div>
+                  <div>Escrow program <b id="sideProgram">—</b></div>
+                  <div>PDA seeds <b>escrow / escrow-vault</b></div>
+                  <div>Claim policy <b>Permissionless when conditions hold</b></div>
+                </div>
+                <div class="actions">
+                  <button type="button" class="button btn-sm" id="refreshSide">Refresh</button>
+                  <a class="button btn-sm" href="/explorer/address/6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS">Explore program</a>
+                </div>
+              </section>
+              <section class="panel-card">
+                <div class="between"><h2>How Cadence settles</h2></div>
+                <p class="body">Each schedule is a 188-byte <code>EscrowAccount</code> PDA owned by <code>edge-escrow</code>. Locked lamports sit in a separate system-owned vault PDA, so the recorded amount stays exact.</p>
+                <div class="facts">
+                  <div>Account discriminator <b class="mono">EDGESC01</b></div>
+                  <div>Conditions <b>Timestamp · Slot · Recipient balance</b></div>
+                  <div>Claim <b>Any signer can crank once all conditions hold</b></div>
+                  <div>Cancel <b>Sender only, before claim, if cancellable</b></div>
+                  <div>Signing <b>Ed25519 or ML-DSA-44 wallets</b></div>
+                </div>
+              </section>
+            </aside>
+          </div>
+
+          <section class="metrics-strip facts-wall mt-lg" aria-label="Cadence schedule metrics">
+            <div class="metric fact">
+              <p class="n" id="statTotal">—</p>
+              <p class="fact-label">Total schedules</p>
+              <p class="fact-sub">All on-chain escrow PDAs</p>
+            </div>
+            <div class="metric fact">
+              <p class="n" id="statLockedEdge">—</p>
+              <p class="fact-label">Locked $PQSOL</p>
+              <p class="fact-sub">Still held in escrow vaults</p>
+            </div>
+            <div class="metric fact">
+              <p class="n" id="statClaimable">—</p>
+              <p class="fact-label">Ready to claim</p>
+              <p class="fact-sub">All release conditions met</p>
+            </div>
+            <div class="metric fact">
+              <p class="n" id="statSettled">—</p>
+              <p class="fact-label">Settled</p>
+              <p class="fact-sub">Claimed or cancelled</p>
+            </div>
+          </section>
+
+          <div class="markets-toolbar">
+            <div class="segmented" id="schedFilters" role="group" aria-label="Filter schedules">
+              <button type="button" data-filter="all" aria-pressed="true">All</button>
+              <button type="button" data-filter="mine" aria-pressed="false">My schedules</button>
+              <button type="button" data-filter="claimable" aria-pressed="false">Ready to claim</button>
+              <button type="button" data-filter="locked" aria-pressed="false">Locked</button>
+              <button type="button" data-filter="settled" aria-pressed="false">Settled</button>
+            </div>
+            <div class="row">
+              <button type="button" class="button btn-sm" id="refreshSchedules">Refresh</button>
+            </div>
+          </div>
+
+          <p class="error-text" id="directoryError" role="alert" hidden></p>
+          <div id="schedulesGrid" class="wall" aria-live="polite">
+            <div class="loading">Loading on-chain schedules…</div>
+          </div>
+
+          <section class="explain-card">
+            <h2>Verify before you sign</h2>
+            <p class="body">Schedules are created directly by your wallet with the <a href="/docs#programs"><code>edge-escrow</code></a> program <code>6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS</code>. Release conditions and the cancellability flag are written into the account at creation and cannot be changed afterward. If you choose Cancellable, only the sender can cancel, and only before the schedule is claimed.</p>
+          </section>
+        </div>
+      </main>
+      <footer class="wrap"></footer>
+    </div>
+  </body>
+</html>

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Launchpad · PQSOL</title>
+    <meta name="description" content="Launch a native bonding-curve token paired with $PQSOL on PQSOL. Fixed 1B supply, graduated AMM, 80% of fees burned forever." />
+    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/fonts.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/shared.js"></script>
+    <script defer src="/pq-bundle.js"></script>
+    <script defer src="/wallet-core.js"></script>
+    <script defer src="/launchpad.js"></script>
+  </head>
+  <body class="page-launchpad">
+    <div class="site">
+      <header class="wrap"></header>
+      <div id="mintStrip" class="solc-strip"></div>
+      <main class="page">
+        <div class="wrap inner">
+          <div class="page-head">
+            <div>
+              <h1>Launch a token</h1>
+              <p class="lead">For 1,000 $PQSOL plus rent and network fees, open a market that trades from the first block. Supply is fixed at 1 billion. Nobody can mint more.</p>
+            </div>
+          </div>
+
+          <div class="split-layout">
+            <form id="launchForm" class="panel-card" novalidate>
+              <div class="card-head">
+                <h2>Token details</h2>
+              </div>
+              <div class="field-row">
+                <label class="field">Name<input id="tokenName" maxlength="32" required placeholder="e.g. Quantum Bodega" autocomplete="off" /></label>
+                <label class="field">Symbol<input id="tokenSymbol" maxlength="10" required placeholder="QBOD" autocomplete="off" style="text-transform:uppercase" /></label>
+              </div>
+              <label class="field" style="margin-top:14px">Description<textarea id="tokenDescription" maxlength="500" rows="3" placeholder="Short description stored with token metadata"></textarea></label>
+
+              <fieldset style="border:0;padding:0;margin:16px 0 0;min-width:0">
+                <legend style="font-size:12.5px;font-weight:500;padding:0">Artwork (square WebP, ≤ 75 KiB)</legend>
+                <label class="upload-drop" for="artInput">
+                  <input id="artInput" type="file" accept="image/*" />
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M3 15v5h18v-5"/></svg>
+                  <span id="artLabel">Upload an image to crop it to a square and save as WebP</span>
+                </label>
+                <div id="artPreview" class="upload-preview" hidden>
+                  <img id="artPreviewImg" alt="Token artwork preview" />
+                  <div>
+                    <b id="artMeta" class="mono tiny">—</b>
+                    <p class="hint" style="margin:4px 0 0">Square WebP, compressed under 75 KiB before upload.</p>
+                  </div>
+                </div>
+                <p class="error-text" id="artError" role="alert" hidden></p>
+              </fieldset>
+
+              <div class="field-row" style="margin-top:16px">
+                <label class="field">Initial buy (optional, $PQSOL)
+                  <div class="input-wrap">
+                    <input id="initialBuy" inputmode="decimal" autocomplete="off" placeholder="0" />
+                    <span class="field-suffix">PQSOL</span>
+                  </div>
+                </label>
+                <label class="field">Initial buy slippage
+                  <select id="slippageBps">
+                    <option value="100">1% (100 bps)</option>
+                    <option value="300" selected>3% (300 bps)</option>
+                    <option value="500">5% (500 bps)</option>
+                  </select>
+                </label>
+              </div>
+              <p class="hint" id="initialBuyHint">No initial buy. You can still buy on the token page right after launch.</p>
+
+              <div class="panel mt">
+                <div class="between">
+                  <h3>Fee breakdown</h3>
+                  <span class="badge badge-soft-mint" id="burnShareBadge">80% burned</span>
+                </div>
+                <div class="facts" id="feeBreakdown">
+                  <div>Launch fee <b id="feeLaunch">—</b></div>
+                  <div>Burned share (forever) <b id="feeLaunchBurn">—</b></div>
+                  <div>Treasury share <b id="feeLaunchTreasury">—</b></div>
+                  <div>Initial buy <b id="feeInitialBuy">—</b></div>
+                  <div>Trade fee <b id="feeTrade">—</b></div>
+                  <div>Trade fee burned <b id="feeTradeBurn">—</b></div>
+                  <div>Est. tokens received <b id="feeTokensOut">—</b></div>
+                  <div>Min tokens out <b id="feeMinOut">—</b></div>
+                </div>
+                <p class="hint" style="margin:0">Paid in native <span class="mono">$PQSOL</span>. The launch fee is split between the burn sink and treasury using the on-chain burn share. Additional <span class="mono">$PQSOL</span> covers mint/pool rent and transaction fees.</p>
+              </div>
+
+              <div class="panel mt">
+                <div class="between">
+                  <div>
+                    <div class="label">Signing wallet</div>
+                    <div id="launchWallet" class="mono tiny" style="margin-top:6px">No wallet connected</div>
+                  </div>
+                  <a class="button btn-sm" href="/wallet">Manage wallet</a>
+                </div>
+              </div>
+
+              <p class="error-text" id="launchError" role="alert" hidden></p>
+              <div id="launchResult" class="result-box" style="margin-top:14px" hidden></div>
+              <div class="actions">
+                <button class="button button-primary full" type="submit" id="launchSubmit">Launch token on PQSOL</button>
+              </div>
+            </form>
+
+            <aside class="side-stack">
+              <section class="panel-card">
+                <div class="between">
+                  <h2>From launch to locked liquidity</h2>
+                </div>
+                <p class="body">Trading starts on a constant-product bonding curve. At 500,000 $PQSOL in real reserves, it becomes a locked AMM pool automatically. You never have to migrate liquidity, and nobody can pull it.</p>
+                <div class="facts">
+                  <div>Total supply <b>1,000,000,000</b></div>
+                  <div>Token decimals <b>6</b></div>
+                  <div>Mint authority <b>Revoked at creation</b></div>
+                  <div>Quote asset <b>Native $PQSOL</b></div>
+                  <div>Curve virtual $PQSOL <b id="ruleVirtualEdge">—</b></div>
+                  <div>Graduation threshold <b id="ruleGraduation">—</b></div>
+                  <div>Trade fee <b id="ruleTradeFee">—</b></div>
+                  <div>Burn share <b id="ruleBurnShare">—</b></div>
+                </div>
+                <p class="body">Half of each launch and swap fee goes to the <a href="/network#fees">permanent burn sink</a>. The other half goes to the protocol treasury. <a href="/docs#monetary">Check the split</a>.</p>
+              </section>
+
+              <section class="panel-card">
+                <div class="poster">
+                  <div class="poster-art" id="posterArt"><span class="monogram" style="--tone:270">?</span></div>
+                  <h3 id="posterName">Your token</h3>
+                  <span id="posterSymbol">$SYMBOL</span>
+                </div>
+                <p class="hint">PQSOL hosts the square WebP and metadata for your token page.</p>
+              </section>
+            </aside>
+          </div>
+
+          <section class="explain-card">
+            <h2>What happens when you launch</h2>
+            <p class="body">In one transaction, <a href="/docs#programs">edge-amm</a> puts the full supply in the pool, permanently revokes mint authority and makes your optional first purchase. Your <a href="/markets">market</a> shows live price, market cap, graduation progress and an indexed trade history.</p>
+          </section>
+        </div>
+      </main>
+      <footer class="wrap"></footer>
+    </div>
+  </body>
+</html>

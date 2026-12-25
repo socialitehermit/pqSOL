@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Network · PQSOL</title>
+    <meta name="description" content="Live PQSOL telemetry: slot, block height, epoch, TPS, genesis hash, validator count, bridge reserve, $PQSOL burn sink and program IDs." />
+    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/fonts.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/shared.js"></script>
+    <script defer src="/pq-bundle.js"></script>
+    <script defer src="/wallet-core.js"></script>
+    <script defer src="/network.js"></script>
+  </head>
+  <body class="page-network">
+    <div class="site">
+      <header class="wrap"></header>
+      <div id="mintStrip" class="solc-strip"></div>
+      <main class="page">
+        <div class="wrap inner">
+          <div class="page-head">
+            <div>
+              <h1>Network</h1>
+              <p class="lead">Check the chain identity, compare bridge reserves and follow fees on-chain. <a href="/explorer">Inspect blocks</a> or <a href="/docs#validators">run a validator</a>.</p>
+            </div>
+            <div class="head-actions">
+              <span class="live-dot warn" id="networkLiveDot"></span>
+              <span class="badge" id="networkStatus">Connecting…</span>
+              <button type="button" class="button btn-sm" id="refreshNetwork">Refresh</button>
+            </div>
+          </div>
+
+          <section class="metrics-strip facts-wall" aria-label="Live network metrics">
+            <div class="metric fact">
+              <p class="n" id="netSlot">—</p>
+              <p class="fact-label">Slot</p>
+              <p class="fact-sub" id="netSlotSub">Latest processed slot</p>
+            </div>
+            <div class="metric fact">
+              <p class="n" id="netBlockHeight">—</p>
+              <p class="fact-label">Block height</p>
+              <p class="fact-sub">Confirmed blocks</p>
+            </div>
+            <div class="metric fact">
+              <p class="n" id="netEpoch">—</p>
+              <p class="fact-label">Epoch</p>
+              <p class="fact-sub" id="netEpochSub">—</p>
+            </div>
+            <div class="metric fact">
+              <p class="n" id="netTps">—</p>
+              <p class="fact-label">TPS</p>
+              <p class="fact-sub" id="netValidators">Validators: —</p>
+            </div>
+          </section>
+
+          <div class="wall is-part">
+            <section class="pane col-1-13">
+              <div class="between">
+                <h3>Epoch progress</h3>
+                <span class="mono tiny muted" id="netEpochPct">—</span>
+              </div>
+              <div class="progress mint" id="netEpochBar"><span style="width:0%"></span></div>
+              <div class="progress-meta"><span id="netEpochLeft">—</span><span id="netEpochRight">—</span></div>
+            </section>
+          </div>
+
+          <div class="wall is-part">
+            <section class="pane col-1-7">
+              <h3>Chain identity</h3>
+              <div class="facts">
+                <div>Network <b>PQSOL</b></div>
+                <div>Client <b>Agave 5.0.0-alpha.2</b></div>
+                <div>Consensus <b>Alpenglow/Votor · 200ms slots</b></div>
+                <div>Programs <b>SBPFv3</b></div>
+                <div>Inflation <b>None (zero)</b></div>
+                <div>Faucet <b>No faucet</b></div>
+                <div>Shred version <b id="netShred">—</b></div>
+                <div>Status <b id="netStatusText">—</b></div>
+              </div>
+              <div class="label" style="margin-top:14px">Genesis hash</div>
+              <div style="margin-top:8px" id="netGenesis">—</div>
+              <div class="label" style="margin-top:16px">Public RPC</div>
+              <div style="margin-top:8px" id="netRpc">—</div>
+            </section>
+
+            <section class="pane col-7-13">
+              <h3 id="reserves">Bridge reserves</h3>
+              <p class="body">The vault held all 1 billion native $PQSOL at slot 0. Each deposit releases $PQSOL 1:1 and each return puts it back.</p>
+              <div class="facts">
+                <div>Native bridge reserve <b id="netBridgeReserve">—</b></div>
+                <div>Mainnet SPL reserve <b id="netMainnetReserve">—</b></div>
+                <div>Total released <b id="netTotalReleased">—</b></div>
+                <div>Total returned <b id="netTotalReturned">—</b></div>
+                <div>Bridge mode <b id="netBridgeMode">—</b></div>
+                <div>Mainnet $PQSOL mint <b id="netMainnetMint">—</b></div>
+              </div>
+              <div class="label" style="margin-top:14px">Bridge vault PDA</div>
+              <div style="margin-top:8px" id="netBridgeVault">—</div>
+              <p class="hint"><a class="pane-link" href="/bridge">Open bridge</a></p>
+            </section>
+          </div>
+
+          <div class="wall is-part">
+            <section class="pane col-1-7">
+              <h3 id="fees">Launch and swap fees</h3>
+              <div class="facts">
+                <div>Burn sink balance <b id="netBurnSinkBalance">—</b></div>
+                <div>Total fees burned <b id="netFeesBurned">—</b></div>
+                <div>Total fees collected <b id="netFeesCollected">—</b></div>
+                <div>Burn share <b id="netBurnShare">80%</b></div>
+                <div>Total markets <b id="netMarkets">—</b></div>
+                <div>Total volume <b id="netVolume">—</b></div>
+              </div>
+              <div class="label" style="margin-top:14px">$PQSOL burn sink PDA</div>
+              <div style="margin-top:8px" id="netBurnSink">—</div>
+              <p class="hint">The 1,000 $PQSOL launch fee and 1% swap fee split 80/20 between BurnSink (permanently burned) and Treasury. Only Treasury has a withdrawal instruction. <a href="/docs#monetary">Verify the fee rules</a>.</p>
+            </section>
+
+            <section class="pane col-7-13">
+              <h3 id="programs">Programs and accounts</h3>
+              <div id="netPrograms"><div class="loading">Loading program IDs…</div></div>
+              <p class="hint">All program IDs and PDAs also appear in <a href="/bridge-programs.json" target="_blank" rel="noopener">bridge-programs.json</a>.</p>
+            </section>
+          </div>
+        </div>
+      </main>
+      <footer class="wrap"></footer>
+    </div>
+  </body>
+</html>

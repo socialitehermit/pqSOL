@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Markets · PQSOL</title>
+    <meta name="description" content="Native DEX and bonding-curve markets on PQSOL, priced and settled in $PQSOL." />
+    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/fonts.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/shared.js"></script>
+    <script defer src="/pq-bundle.js"></script>
+    <script defer src="/wallet-core.js"></script>
+    <script defer src="/markets.js"></script>
+  </head>
+  <body class="page-markets">
+    <div class="site">
+      <header class="wrap"></header>
+      <div id="mintStrip" class="solc-strip"></div>
+      <main class="page">
+        <div class="wrap inner">
+          <div class="page-head">
+            <div>
+              <h1>Markets</h1>
+              <p class="lead">Buy and sell with native <a href="/bridge">$PQSOL</a>. Open a market to see its price, market cap, progress toward graduation and latest trades.</p>
+            </div>
+            <div class="head-actions">
+              <a class="button button-primary" href="/launchpad">Launch a token</a>
+            </div>
+          </div>
+
+          <section class="metrics-strip facts-wall" aria-label="Market metrics">
+            <div class="metric fact">
+              <p class="n" id="mktCount">—</p>
+              <p class="fact-label">Markets</p>
+              <p class="fact-sub">Native bonding curves &amp; AMM</p>
+            </div>
+            <div class="metric fact">
+              <p class="n" id="mktVolume">—</p>
+              <p class="fact-label">Total volume</p>
+              <p class="fact-sub">All-time native $PQSOL volume</p>
+            </div>
+            <div class="metric fact">
+              <p class="n" id="mktBurned">—</p>
+              <p class="fact-label">Fees burned</p>
+              <p class="fact-sub"><a href="/network#fees">Inspect the burn sink</a></p>
+            </div>
+            <div class="metric fact">
+              <p class="n" id="mktFee">—</p>
+              <p class="fact-label">Trade fee</p>
+              <p class="fact-sub" id="mktBurnShare">80% of fees burned</p>
+            </div>
+          </section>
+
+          <div class="markets-toolbar">
+            <div class="segmented" role="group" aria-label="Filter markets">
+              <button type="button" data-filter="all" aria-pressed="true">All</button>
+              <button type="button" data-filter="curve" aria-pressed="false">Bonding Curve</button>
+              <button type="button" data-filter="graduated" aria-pressed="false">Graduated AMM</button>
+            </div>
+            <div class="row">
+              <input id="marketSearch" type="search" placeholder="Search name, symbol or mint" aria-label="Search markets" autocomplete="off" />
+              <select id="marketSort" aria-label="Sort markets">
+                <option value="volume">Sort: Volume</option>
+                <option value="mcap">Sort: Market Cap</option>
+                <option value="newest">Sort: Newest</option>
+                <option value="trades">Sort: Trades</option>
+              </select>
+              <button type="button" class="button btn-sm" id="refreshMarkets">Refresh</button>
+            </div>
+          </div>
+
+          <div id="marketsGrid" class="markets-grid">
+            <div class="loading">Loading markets…</div>
+          </div>
+          <section class="explain-card">
+            <h2>What changes at graduation?</h2>
+            <p class="body">Each token starts with a fixed supply of 1 billion on a constant-product bonding curve. At 500,000 $PQSOL in real reserves, the same market becomes a locked AMM pool. You keep your tokens and trade on the same page. The creator can’t withdraw the liquidity.</p>
+            <p class="body">The 1% swap fee splits equally between the <a href="/network#fees">permanent burn sink</a> and the <a href="/network#programs">protocol treasury</a>.</p>
+          </section>
+        </div>
+      </main>
+      <footer class="wrap"></footer>
+    </div>
+  </body>
+</html>

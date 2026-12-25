@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Token · PQSOL</title>
+    <meta name="description" content="Trade a native PQSOL token on its bonding curve or graduated AMM pool with $PQSOL." />
+    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/fonts.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/shared.js"></script>
+    <script defer src="/pq-bundle.js"></script>
+    <script defer src="/wallet-core.js"></script>
+    <script defer src="/coin.js"></script>
+  </head>
+  <body class="page-coin">
+    <div class="site">
+      <header class="wrap"></header>
+      <div id="mintStrip" class="solc-strip"></div>
+      <main class="page">
+        <div class="wrap inner">
+          <div id="coinLoading" class="panel-card"><div class="loading">Loading token market…</div></div>
+          <div id="coinError" class="alert error" hidden></div>
+
+          <div id="coinView" hidden>
+            <div class="wall" style="margin-top:0">
+              <section class="pane col-1-9">
+                <div class="coin-head">
+                  <div class="coin-art" id="coinArt"></div>
+                  <div class="coin-title">
+                    <div class="coin-badges" id="coinBadges"></div>
+                    <h1 id="coinName">—</h1>
+                    <div class="row" style="margin-top:8px">
+                      <span class="mono tiny muted" id="coinSymbol">$—</span>
+                      <div id="coinMint"></div>
+                      <a class="tiny" id="coinPoolLink" href="/explorer">Pool</a>
+                    </div>
+                    <p id="coinDescription" class="hint" hidden></p>
+                  </div>
+                </div>
+              </section>
+              <section class="pane col-9-13" id="graduationCard">
+                <div class="between">
+                  <h3 id="graduationTitle">Bonding curve progress</h3>
+                  <span class="badge badge-neutral" id="graduationBadge">—</span>
+                </div>
+                <div class="progress mint" id="graduationBar"><span style="width:0%"></span></div>
+                <div class="progress-meta"><span id="graduationLeft">—</span><span id="graduationRight">—</span></div>
+                <p class="hint">At 500,000 $PQSOL in real reserves, trading continues in the same pool with permanently locked liquidity. <a href="/docs#markets">How graduation works</a></p>
+              </section>
+            </div>
+
+            <div id="coinStats" class="wall is-part coin-stats-wall"></div>
+
+            <div class="wall is-part">
+              <section class="pane col-1-9">
+                <div class="card-head">
+                  <h2>Recent trades</h2>
+                  <button type="button" class="button btn-sm" id="refreshCoin">Refresh</button>
+                </div>
+                <div id="tradesWrap" class="table-wrap"><div class="loading">Loading trades…</div></div>
+              </section>
+
+              <section class="pane col-9-13 swap-card" id="swapCard">
+                <div class="card-head">
+                  <h2>Trade</h2>
+                  <span class="badge badge-neutral" id="swapBadge">Bonding Curve</span>
+                </div>
+                <div class="tabs" role="group" aria-label="Trade side">
+                  <button type="button" class="buy" id="tabBuy" aria-pressed="true">Buy</button>
+                  <button type="button" class="sell" id="tabSell" aria-pressed="false">Sell</button>
+                </div>
+                <form id="swapForm" class="swap-box" novalidate>
+                  <div class="swap-field">
+                    <input id="swapAmount" inputmode="decimal" autocomplete="off" placeholder="0.0" aria-label="Amount to trade" />
+                    <span class="swap-suffix" id="swapSuffix">PQSOL</span>
+                  </div>
+                  <div class="swap-balance">
+                    <span id="swapBalance">Balance: —</span>
+                    <button type="button" id="swapMax">Max</button>
+                  </div>
+                  <label class="field">Slippage tolerance
+                    <select id="slippageBps">
+                      <option value="50">0.5% (50 bps)</option>
+                      <option value="100" selected>1% (100 bps)</option>
+                      <option value="300">3% (300 bps)</option>
+                      <option value="500">5% (500 bps)</option>
+                      <option value="1000">10% (1000 bps)</option>
+                    </select>
+                  </label>
+                  <div class="quote-rows" id="quoteRows">
+                    <div class="quote-row"><span>You pay</span><b id="qPay">—</b></div>
+                    <div class="quote-row"><span>You receive</span><b id="qReceive">—</b></div>
+                    <div class="quote-row"><span>Trade fee</span><b id="qFee">—</b></div>
+                    <div class="quote-row"><span>Fee burned (80%)</span><b id="qBurn">—</b></div>
+                    <div class="quote-row"><span>Min received</span><b id="qMin">—</b></div>
+                  </div>
+                  <p class="error-text" id="swapError" role="alert" hidden></p>
+                  <div id="swapWalletNote" class="hint" style="margin:0"></div>
+                  <button type="submit" class="button button-primary swap-submit" id="swapSubmit">Buy —</button>
+                  <div id="swapResult" class="result-box" hidden></div>
+                </form>
+              </section>
+            </div>
+
+            <div class="wall is-part">
+              <section class="pane col-1-13">
+                <h2 class="pane-title">Market details</h2>
+                <div class="facts" id="coinFacts"></div>
+                <p class="body">Mint authority was permanently revoked at launch. Half of each 1% swap fee goes to the <a href="/network#fees">burn sink</a>, half to the protocol treasury. <a href="/bridge">Bridge $PQSOL</a> to trade.</p>
+              </section>
+            </div>
+          </div>
+        </div>
+      </main>
+      <footer class="wrap"></footer>
+    </div>
+  </body>
+</html>

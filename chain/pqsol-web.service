@@ -1,0 +1,40 @@
+[Unit]
+Description=PQSOL web API, frontend, and public RPC proxy (127.0.0.1:3500)
+Documentation=https://pqsol.xyz/docs
+Wants=network-online.target
+After=network-online.target pqsol-validator.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/pqsol/backend
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3500
+Environment=EDGENET_RPC_URL=http://127.0.0.1:8899
+Environment=DATA_DIR=/var/lib/pqsol/backend-data
+Environment=AUTHORITY_KEY_PATH=/var/lib/pqsol/keys/authority.json
+Environment=COSIGNER_KEY_PATH=/var/lib/pqsol/keys/cosigner.json
+EnvironmentFile=-/etc/pqsol/pqsol-web.env
+ExecStartPre=/bin/sh -c 'test -f /opt/pqsol/backend/src/server.js && test -s /var/lib/pqsol/keys/authority.json'
+ExecStart=/usr/local/bin/node /opt/pqsol/backend/src/server.js
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+

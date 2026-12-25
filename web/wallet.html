@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Wallet · PQSOL</title>
+    <meta name="description" content="Self-custody PQSOL wallet: encrypted browser keypair, Wallet Standard Phantom/Solflare support, native $PQSOL balance, SPL tokens, and sends." />
+    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/fonts.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/shared.js"></script>
+    <script defer src="/pq-bundle.js"></script>
+    <script defer src="/wallet-core.js"></script>
+    <script defer src="/pq-lab.js"></script>
+    <script defer src="/wallet.js"></script>
+  </head>
+  <body class="page-wallet">
+    <div class="site">
+      <header class="wrap"></header>
+      <div id="mintStrip" class="solc-strip"></div>
+      <main class="page">
+        <div class="wrap cw">
+          <div id="walletAlert" class="alert" role="status" hidden></div>
+
+          <!-- Logged-out / start state -->
+          <section id="selfEmpty" class="cw-start">
+            <div class="cw-start-copy">
+              <h1>Wallet</h1>
+              <p>Manage native $PQSOL and SPL tokens, <a href="/bridge">bridge from Mainnet</a> or <a href="/markets">trade on PQSOL</a>. Create a wallet here or sign with Wallet Standard. Phantom and Solflare also work on the Mainnet side of the bridge.</p>
+              <div class="cw-start-actions">
+                <button class="button button-primary cw-fill" id="showCreateBtn" type="button">Create new wallet</button>
+                <button class="button cw-fill" id="showImportBtn" type="button">Import secret key</button>
+              </div>
+
+              <div class="cw-start-standard">
+                <p class="label">Wallet Standard</p>
+                <div id="walletListStart" class="wallet-list" data-wallet-list></div>
+                <p class="hint" id="walletListNoteStart" data-wallet-note></p>
+              </div>
+
+              <p class="cw-fine">Your browser encrypts your ML-DSA-44 seed or Ed25519 key with PBKDF2 (600,000 iterations) and AES-256-GCM. No server holds your key. <a href="/docs#wallet">Keep a backup</a> before clearing browser data.</p>
+
+              <div id="createPanel" class="panel mt" hidden>
+                <h3>Create wallet</h3>
+                <p class="hint">Your passphrase unlocks signing. It is never stored. You will back up the seed or secret key immediately after creation.</p>
+                <form id="createForm" class="stack">
+                  <div class="field">
+                    <span style="display:block;margin-bottom:6px">Signature scheme</span>
+                    <div class="scheme-toggle" role="group" aria-label="Wallet signature scheme">
+                      <button type="button" class="scheme-btn is-selected" id="createSchemePq" data-scheme="ml-dsa-44" aria-pressed="true">Post-Quantum · ML-DSA-44<small>SIMD-0759 · Agave 5 Transaction V2 · default</small></button>
+                      <button type="button" class="scheme-btn" id="createSchemeEd" data-scheme="ed25519" aria-pressed="false">Standard · Ed25519<small>Classic Solana compatibility</small></button>
+                    </div>
+                    <p class="scheme-note" id="createSchemeNote">ML-DSA-44 post-quantum signatures (FIPS-204, 2,420 B) — default.</p>
+                  </div>
+                  <div class="field-row">
+                    <label class="field">Passphrase<input id="createPass" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters" /></label>
+                    <label class="field">Confirm passphrase<input id="createPass2" type="password" autocomplete="new-password" minlength="8" required /></label>
+                  </div>
+                  <p class="error-text" id="createError" role="alert" hidden></p>
+                  <div class="actions tight">
+                    <button class="button button-primary" type="submit" id="createSubmit">Create encrypted wallet</button>
+                    <button class="button btn-ghost" type="button" id="cancelCreate">Cancel</button>
+                  </div>
+                </form>
+              </div>
+
+              <div id="importPanel" class="panel mt" hidden>
+                <h3>Import seed or secret key</h3>
+                <p class="hint">Paste an ML-DSA-44 seed as <span class="mono">ml-dsa-44:&lt;64-char hex&gt;</span> or JSON, a base58 secret key, a 64-byte JSON keypair array, a 32-byte seed, or an encrypted PQSOL backup JSON.</p>
+                <form id="importForm" class="stack">
+                  <label class="field">Wallet scheme
+                    <select id="importScheme">
+                      <option value="auto" selected>Auto-detect (ML-DSA-44 or Ed25519)</option>
+                      <option value="ml-dsa-44">Post-Quantum · ML-DSA-44</option>
+                      <option value="ed25519">Standard · Ed25519</option>
+                    </select>
+                  </label>
+                  <label class="field">Seed or secret key<textarea id="importSecret" rows="3" autocomplete="off" spellcheck="false" required placeholder="ml-dsa-44:<hex> or [1,2,3,...]"></textarea></label>
+                  <label class="field">Set passphrase<input id="importPass" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters" /></label>
+                  <p class="error-text" id="importError" role="alert" hidden></p>
+                  <div class="actions tight">
+                    <button class="button button-primary" type="submit" id="importSubmit">Encrypt &amp; import</button>
+                    <button class="button btn-ghost" type="button" id="cancelImport">Cancel</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <aside class="cw-start-art" aria-hidden="true">
+              <div class="cw-print">
+                <img src="/assets/edge-mark.svg" alt="" />
+                <span>PQSOL</span>
+                <small>Native $PQSOL · Self-custody</small>
+              </div>
+            </aside>
+          </section>
+
+          <!-- Active wallet state -->
+          <div id="selfSection" class="cw-columns">
+                <div class="cw-heading">
+                  <div>
+                    <h1>Wallet</h1>
+                  </div>
+                  <span id="selfBadge" class="badge badge-neutral">Not created</span>
+                </div>
+            <div class="cw-col-left">
+
+              <div class="cw-bank">
+                <p class="label">Native balance</p>
+                <div class="cw-value balance-value" id="balanceValue">—</div>
+                <div class="balance-sub">$PQSOL · PQSOL</div>
+                <div class="wallet-address-row">
+                  <div style="min-width:0">
+                    <div class="label">Active address</div>
+                    <div id="bankAddress" style="margin-top:8px"><span class="muted">Connect a wallet</span></div>
+                  </div>
+                </div>
+                <div class="cw-actions">
+                  <a class="button primary" href="#sendSection">Send $PQSOL</a>
+                  <a class="button primary" href="/bridge">Bridge $PQSOL</a>
+                  <button type="button" class="button" id="refreshWallet">Refresh</button>
+                </div>
+              </div>
+
+              <section class="cw-holdings">
+                <div class="cw-between">
+                  <h2>Holdings</h2>
+                  <span class="badge badge-neutral" id="tokenCount">0</span>
+                </div>
+                <div id="tokenHoldings" class="table-wrap plain"><div class="empty">Connect or create a wallet to view SPL tokens.</div></div>
+              </section>
+
+              <section class="cw-access">
+                <div class="cw-between">
+                  <h2>Wallet access</h2>
+                </div>
+                <p class="hint">Create an encrypted browser wallet or sign PQSOL transactions with Phantom or Solflare. Secrets never leave your device.</p>
+
+                <div id="selfExists" hidden>
+                  <div class="wallet-address-row">
+                    <div style="min-width:0">
+                      <div class="label">PQSOL address</div>
+                      <div id="selfAddress" style="margin-top:8px"></div>
+                    </div>
+                    <a class="button btn-sm" id="selfExplorerLink" href="/explorer">Explorer</a>
+                  </div>
+                  <div class="facts" id="selfFacts"></div>
+
+                  <div id="unlockPanel" class="panel" hidden>
+                    <form id="unlockForm" class="field-row" style="align-items:end">
+                      <label class="field">Passphrase<input id="unlockPass" type="password" autocomplete="current-password" required placeholder="Unlock to sign transactions" /></label>
+                      <div class="actions tight"><button class="button button-primary" type="submit" id="unlockSubmit">Unlock</button></div>
+                    </form>
+                    <p class="error-text" id="unlockError" role="alert" hidden></p>
+                  </div>
+
+                  <div id="backupPanel" class="backup-panel" hidden>
+                    <h3 id="backupTitle">Back up your secret key now</h3>
+                    <p class="hint" id="backupHint">This raw keypair is shown only when created or imported. Store it offline. Anyone with it controls your funds. PQSOL never receives it.</p>
+                    <div class="secret-box"><code id="backupBase58"></code><button class="button btn-sm" id="copyBackupBase58" type="button">Copy</button></div>
+                    <div class="actions tight">
+                      <button class="button btn-sm button-primary" id="downloadKeypairJson" type="button">Download keypair JSON</button>
+                      <button class="button btn-sm" id="copyBackupJson" type="button">Copy JSON</button>
+                      <button class="button btn-sm btn-ghost" id="dismissBackup" type="button">I saved my backup</button>
+                    </div>
+                  </div>
+
+                  <div id="rawKeyPanel" class="backup-panel" hidden>
+                    <h3 id="rawTitle">Raw secret key</h3>
+                    <p class="hint" id="rawHint">Keep this private. Never share it with anyone.</p>
+                    <div class="secret-box"><code id="rawBase58"></code><button class="button btn-sm" id="copyRawBase58" type="button">Copy</button></div>
+                    <div class="actions tight">
+                      <button class="button btn-sm" id="copyRawJson" type="button">Copy JSON</button>
+                      <button class="button btn-sm" id="downloadRawJson" type="button">Download keypair JSON</button>
+                      <button class="button btn-sm btn-ghost" id="hideRaw" type="button">Hide</button>
+                    </div>
+                  </div>
+
+                  <div class="actions cw-self-actions">
+                    <button id="useSelfBtn" class="button button-primary" type="button">Use for signing</button>
+                    <button id="lockSelfBtn" class="button" type="button">Lock</button>
+                    <button id="exportEncryptedBtn" class="button" type="button">Download encrypted backup</button>
+                    <button id="revealRawBtn" class="button" type="button">Reveal raw key</button>
+                    <button id="deleteSelfBtn" class="button btn-danger" type="button">Delete wallet</button>
+                  </div>
+                </div>
+
+                <div id="externalSection" style="margin-top:20px;padding-top:20px;border-top:1px solid var(--edge)">
+                  <div class="card-head">
+                    <h2>Wallet Standard wallets</h2>
+                  </div>
+                  <p class="hint">External wallets sign PQSOL transactions with <span class="mono">solana:signTransaction</span>. We verify the signed message matches the original, then broadcast the signed bytes directly to the PQSOL RPC. No network switch needed.</p>
+                  <div id="externalConnected" hidden>
+                    <div class="wallet-address-row">
+                      <div style="min-width:0">
+                        <div class="label" id="externalName">External wallet</div>
+                        <div id="externalAddress" style="margin-top:8px"></div>
+                      </div>
+                      <button class="button btn-sm" id="disconnectExternal" type="button">Disconnect</button>
+                    </div>
+                  </div>
+                  <div id="walletList" class="wallet-list" data-wallet-list></div>
+                  <p class="hint" id="walletListNote" data-wallet-note></p>
+                </div>
+              </section>
+            </div>
+
+            <div class="cw-col-right">
+              <section id="sendSection" class="panel-card cw-send">
+                <div class="card-head">
+                  <h2>Send native $PQSOL</h2>
+                  <span class="badge badge-neutral">PQSOL</span>
+                </div>
+                <form id="sendForm" class="stack">
+                  <label class="field">Recipient address<input id="sendTo" autocomplete="off" spellcheck="false" required placeholder="Base58 PQSOL address" /></label>
+                  <label class="field">Amount (PQSOL)
+                    <div class="input-wrap">
+                      <input id="sendAmount" inputmode="decimal" autocomplete="off" required placeholder="0.000000000" />
+                      <button type="button" class="input-action" id="sendMax">Max</button>
+                    </div>
+                  </label>
+                  <div class="facts" id="sendPreview">
+                    <div>Available <b id="sendAvailable">—</b></div>
+                    <div>Network fee <b>~0.000005 PQSOL</b></div>
+                  </div>
+                  <p class="error-text" id="sendError" role="alert" hidden></p>
+                  <div id="sendResult" class="result-box" hidden></div>
+                  <div class="actions tight">
+                    <button class="button button-primary" type="submit" id="sendSubmit">Send $PQSOL</button>
+                    <span class="hint" style="margin:0">Signed by your active wallet and submitted to the PQSOL RPC. No faucet — bridge $PQSOL from Solana Mainnet to get more.</span>
+                  </div>
+                </form>
+              </section>
+
+              <section class="cw-history">
+                <div class="cw-between">
+                  <h2>Recent activity</h2>
+                  <a class="tiny" id="activityExplorer" href="/explorer">All</a>
+                </div>
+                <div id="walletActivity" class="activity-list"></div>
+              </section>
+            </div>
+          </div>
+
+          <section class="pq-lab-section" id="pq-lab" aria-label="Post-Quantum Signature Inspector">
+            <div id="pqLab" data-pq-lab></div>
+          </section>
+        </div>
+      </main>
+      <footer class="wrap"></footer>
+    </div>
+  </body>
+</html>

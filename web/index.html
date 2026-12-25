@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>PQSOL · Native $PQSOL</title>
+    <meta name="description" content="PQSOL is an independent Solana L1 running Agave 5 with 200ms slots and zero inflation. Bridge $PQSOL from Solana Mainnet, launch a token or trade on native markets." />
+    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/fonts.css" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/shared.js"></script>
+    <script defer src="/pq-bundle.js"></script>
+    <script defer src="/wallet-core.js"></script>
+    <script defer src="/pq-lab.js"></script>
+    <script defer src="/home.js"></script>
+  </head>
+  <body class="page-home">
+    <div class="site">
+      <header class="wrap"></header>
+      <main class="page">
+        <section class="hero" aria-labelledby="hero-title">
+          <div class="wrap hero-inner">
+            <div class="hero-copy">
+              <h1 id="hero-title">PQSOL</h1>
+              <p class="hero-lede">PQSOL is an independent Agave 5 L1 with 200ms slots, zero inflation, and native ML-DSA-44 post-quantum transactions. Bridge $PQSOL 1:1 from Solana Mainnet to launch, trade, or schedule conditional payments.</p>
+              <div id="mintStrip" class="mint-line"></div>
+            </div>
+            <div class="hero-actions">
+              <a class="button button-primary" href="/bridge">Bridge $PQSOL <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18l-4-4M21 16H3l4 4"/></svg></a>
+              <a class="button" href="/launchpad">Launch a token <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18"/></svg></a>
+              <a class="button" href="/markets">Browse markets <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v3m0 9v5m7-16v8m0 6v3m7-18v4m0 6v5"/><rect x="3" y="6" width="4" height="9" rx="1"/><rect x="10" y="12" width="4" height="6" rx="1"/><rect x="17" y="7" width="4" height="6" rx="1"/></svg></a>
+            </div>
+          </div>
+        </section>
+
+        <section class="wrap home-section" id="ecosystem" aria-labelledby="ecosystem-title">
+          <div class="section-head">
+            <h2 id="ecosystem-title">Ecosystem projects</h2>
+            <a href="/docs#programs">Programs and PDAs <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+          </div>
+          <ul class="project-grid">
+            <li>
+              <img class="project-logo" src="/assets/ecosystem/span.svg" width="48" height="48" alt="" decoding="async" />
+              <div class="project-body">
+                <div class="project-head">
+                  <h3><a href="/bridge">Span</a></h3>
+                  <span class="project-kind">1:1 Bridge</span>
+                </div>
+                <p>Move $PQSOL 1:1 between Solana Mainnet and PQSOL through a 2-of-2 multisig vault with on-chain replay protection.</p>
+                <div class="project-actions">
+                  <a href="/bridge">Open bridge ↗</a>
+                  <a href="/network#reserves">Verify vault</a>
+                </div>
+              </div>
+            </li>
+            <li>
+              <img class="project-logo" src="/assets/ecosystem/flint.svg" width="48" height="48" alt="" decoding="async" />
+              <div class="project-body">
+                <div class="project-head">
+                  <h3><a href="/launchpad">Flint</a></h3>
+                  <span class="project-kind">Launchpad</span>
+                </div>
+                <p>Permissionless 1B fixed-supply launches in one transaction — mint authority revoked forever and instant $PQSOL bonding curves from block one.</p>
+                <div class="project-actions">
+                  <a href="/launchpad">Launch token ↗</a>
+                  <a href="/network#fees">Burn sink</a>
+                </div>
+              </div>
+            </li>
+            <li>
+              <img class="project-logo" src="/assets/ecosystem/verge.svg" width="48" height="48" alt="" decoding="async" />
+              <div class="project-body">
+                <div class="project-head">
+                  <h3><a href="/markets">Verge</a></h3>
+                  <span class="project-kind">Native DEX</span>
+                </div>
+                <p>Native $PQSOL curves that auto-graduate into permanently locked AMM liquidity at 500,000 $PQSOL — burning 80% of every 1% swap fee.</p>
+                <div class="project-actions">
+                  <a href="/markets">Trade markets ↗</a>
+                  <a href="/docs#markets">AMM rules</a>
+                </div>
+              </div>
+            </li>
+            <li>
+              <img class="project-logo" src="/assets/ecosystem/cadence.svg" width="48" height="48" alt="" decoding="async" />
+              <div class="project-body">
+                <div class="project-head">
+                  <h3><a href="/schedules">Cadence</a></h3>
+                  <span class="project-kind">Escrow</span>
+                </div>
+                <p>Trustless on-chain scheduled and conditional $PQSOL payments — unlock by date, slot height, or recipient balance via <code>edge-escrow</code>.</p>
+                <div class="project-actions">
+                  <a href="/schedules">Schedule payment ↗</a>
+                </div>
+              </div>
+            </li>
+            <li>
+              <img class="project-logo" src="/assets/ecosystem/signet.svg" width="48" height="48" alt="" decoding="async" />
+              <div class="project-body">
+                <div class="project-head">
+                  <h3><a href="/wallet">Signet</a></h3>
+                  <span class="project-kind">PQ Wallet</span>
+                </div>
+                <p>Self-custody browser wallet defaulting to FIPS-204 ML-DSA-44 post-quantum keys (SIMD-0759 V2) with Ed25519 support and local PBKDF2 + AES-256-GCM encryption.</p>
+                <div class="project-actions">
+                  <a href="/wallet">Open wallet ↗</a>
+                  <a href="#pq-lab">Inspect PQ sig</a>
+                </div>
+              </div>
+            </li>
+            <li>
+              <img class="project-logo" src="/assets/ecosystem/edgescan.svg" width="48" height="48" alt="" decoding="async" />
+              <div class="project-body">
+                <div class="project-head">
+                  <h3><a href="/explorer">PQScan</a></h3>
+                  <span class="project-kind">Explorer</span>
+                </div>
+                <p>Live 200ms block stream, V2 ML-DSA-44 &amp; SBPFv3 instruction inspection, and instant $PQSOL or SPL balance lookup.</p>
+                <div class="project-actions">
+                  <a href="/explorer">Open explorer ↗</a>
+                </div>
+              </div>
+            </li>
+            <li class="project-wide">
+              <img class="project-logo" src="/assets/ecosystem/edgenode.svg" width="48" height="48" alt="" decoding="async" />
+              <div class="project-body">
+                <div class="project-head">
+                  <h3><a href="/docs">PQNode</a></h3>
+                  <span class="project-kind">RPC &amp; Validators</span>
+                </div>
+                <p>Keyless public Solana JSON-RPC on Agave 5 (Alpenglow/Votor + SIMD-0759 V2), downloadable pqsol.mjs starter, and Validator #2 onboarding.</p>
+                <div class="project-actions">
+                  <a href="/docs#rpc">RPC &amp; docs ↗</a>
+                  <a href="/network">Network</a>
+                </div>
+              </div>
+            </li>
+          </ul>
+        </section>
+
+        <section class="wrap fee-flow" aria-labelledby="fee-title">
+          <div class="fee-source">
+            <h2 id="fee-title">Where the fees go</h2>
+            <p>The 1,000 $PQSOL launch fee and 1% swap fee follow the same split.</p>
+          </div>
+          <div class="fee-split">
+            <div>
+              <h3>80% permanent burn</h3>
+              <p>The <a id="homeBurn" href="/network#fees">BurnSink PDA</a> has no withdrawal path.</p>
+            </div>
+            <div>
+              <h3>20% protocol treasury</h3>
+              <p>Track receipts in the <a id="homeTreasury" href="/network#programs">Treasury PDA</a>.</p>
+            </div>
+          </div>
+          <div class="fee-total">
+            <span>Total $PQSOL burned</span>
+            <strong id="statBurned">—</strong>
+            <a href="/network#fees">Check the on-chain balance</a>
+          </div>
+        </section>
+
+        <section class="wrap home-section pq-lab-section" id="pq-lab" aria-label="Post-Quantum Signature Inspector">
+          <div id="pqLab" data-pq-lab></div>
+        </section>
+
+        <section class="wrap home-section" aria-labelledby="markets-title">
+          <div class="section-head">
+            <h2 id="markets-title">Native markets</h2>
+            <a href="/markets">All markets <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+          </div>
+          <div class="market-summary">
+            <p><span id="statMarkets">—</span> <span id="statVolume"></span></p>
+            <a href="/docs#markets">How trading works</a>
+          </div>
+          <div id="featuredMarkets" class="home-markets"><div class="loading">Loading markets…</div></div>
+        </section>
+
+        <div class="wrap home-data">
+          <section aria-labelledby="network-title">
+            <div class="section-head">
+              <h2 id="network-title">Network overview</h2>
+              <a href="/network">Network details <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+            </div>
+            <dl class="ledger">
+              <div>
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>Current slot</dt>
+                <dd id="statSlot">—</dd>
+              </div>
+              <div>
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 0 1 15-6l3 3M21 3v5h-5M21 13a9 9 0 0 1-15 6l-3-3M3 21v-5h5"/></svg>Epoch</dt>
+                <dd><span id="statValidators"></span> <span id="statEpoch">—</span></dd>
+              </div>
+              <div>
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h20M5 20V5m14 15V5M2 10l3-4q7 10 14 0l3 4M9 10v2m6-2v2"/></svg>Bridge reserve</dt>
+                <dd id="statReserve">—</dd>
+              </div>
+              <div>
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>Slot target</dt>
+                <dd>200ms</dd>
+              </div>
+              <div>
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3 6 21M18 3l-4 18M3 9h19M2 15h19"/></svg>Genesis hash</dt>
+                <dd id="ledgerGenesis">—</dd>
+              </div>
+            </dl>
+          </section>
+          <section aria-labelledby="chain-title">
+            <div class="section-head">
+              <h2 id="chain-title">Latest blocks</h2>
+              <a href="/explorer">Open explorer <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+            </div>
+            <div id="homeBlocks"><div class="loading">Loading blocks…</div></div>
+            <p id="chainSummary"></p>
+          </section>
+        </div>
+
+        <section class="wrap home-section guide-links" aria-labelledby="how-title">
+          <h2 id="how-title">One supply across two chains</h2>
+          <div>
+            <p>At slot 0, the <a id="homeVault" href="/network#reserves">Bridge Vault PDA</a> held all 1 billion native $PQSOL. Each circulating $PQSOL is backed by one SPL $PQSOL locked on Mainnet. There’s no faucet.</p>
+            <p><a href="/docs#consensus">How Alpenglow/Votor consensus works on Agave 5.0.0-alpha.2</a></p>
+          </div>
+        </section>
+      </main>
+      <footer class="wrap"></footer>
+    </div>
+  </body>
+</html>
