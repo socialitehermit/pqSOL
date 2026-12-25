@@ -32,6 +32,7 @@ import {
   RPC_STATUS_TIMEOUT_MS,
   RPC_TIMEOUT_MS,
   SIMULATE_MAINNET,
+  STAKING_RATE_LIMIT_MAX,
   WEB_DIR,
   resolveAmmProgramId,
   resolveBridgeProgramId,
@@ -49,6 +50,7 @@ import { createMarketsService } from "./markets.js";
 import { createExplorerService } from "./explorer.js";
 import { createSchedulesService } from "./schedules.js";
 import { createNamesService } from "./names.js";
+import { createStakingService } from "./staking.js";
 import { createRpcProxyRouter } from "./rpc-proxy.js";
 import { createRateLimit } from "./rate-limit.js";
 import { createConnection, httpError, readTextCapped, wrap } from "./util.js";
@@ -156,6 +158,14 @@ export function createApp(options = {}) {
       db: options.namesDb,
       rpcTimeoutMs,
     });
+  const staking =
+    options.stakingService ??
+    createStakingService({
+      rpcUrl,
+      db: options.stakingDb ?? options.db,
+      deployInfo: options.deployInfo,
+      rpcTimeoutMs,
+    });
 
   const app = express();
   app.disable("x-powered-by");
@@ -196,12 +206,16 @@ export function createApp(options = {}) {
     windowMs: RATE_LIMIT_WINDOW_MS,
     max: NAMES_RATE_LIMIT_MAX,
   });
+  const stakingIndexLimiter = createRateLimit({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    max: STAKING_RATE_LIMIT_MAX,
+  });
   let lastForcedSchedulesRefreshAt = 0;
 
   /* ---------------- transparency ---------------- */
 
   app.get("/bridge-programs.json", (_req, res) => {
-    res.json(bridgeProgramsInfo());
+    res.json({ ...bridgeProgramsInfo(), ecosystemFeeLoop: staking.ecosystemFeeLoop });
   });
 
   /* ---------------- network ---------------- */
@@ -348,6 +362,7 @@ export function createApp(options = {}) {
         escrowProgramId: schedules.escrowProgramId ?? null,
         namesProgramId:
           names.programId ?? (resolveNamesProgramId() || null),
+        ecosystemFeeLoop: staking.ecosystemFeeLoop,
       });
     }),
   );
@@ -719,6 +734,38 @@ export function createApp(options = {}) {
 
   app.locals.names = names;
 
+  /* ---------------- staking + ecosystem fee loop ---------------- */
+
+  app.get(
+    "/api/staking",
+    apiReadLimiter,
+    wrap(async (_req, res) => {
+      res.json(await staking.getOverview());
+    }),
+  );
+
+  app.get(
+    "/api/staking/accounts/:address",
+    apiReadLimiter,
+    wrap(async (req, res) => {
+      res.json(await staking.listStakesForWallet(req.params.address));
+    }),
+  );
+
+  app.post(
+    "/api/staking/index",
+    stakingIndexLimiter,
+    wrap(async (req, res) => {
+      const body = req.body ?? {};
+      const stakeAccount =
+        typeof body.stakeAccount === "string" ? body.stakeAccount.trim() : "";
+      if (!stakeAccount) throw httpError(400, "stakeAccount is required");
+      res.json(await staking.indexStakeAccount(stakeAccount));
+    }),
+  );
+
+  app.locals.staking = staking;
+
   /* ---------------- browser SDK ---------------- */
 
   const web3Bundle = solanaWeb3BundlePath();
@@ -816,6 +863,7 @@ const isMain =
 
 if (isMain) {
   const app = createApp();
+  const txArchiver = app.locals.explorer?.startTxArchiver?.();
   const server = app.listen(PORT, HOST, () => {
     console.log(`PQSOL L1 backend listening on http://${HOST}:${PORT}`);
     console.log(`mainnet mode: ${SIMULATE_MAINNET ? "SIMULATE" : "LIVE"} | RPC proxy -> ${EDGENET_RPC_URL}`);
@@ -827,6 +875,7 @@ if (isMain) {
   archiveTimer.unref?.();
   const shutdown = (signal) => {
     console.log(`received ${signal}, shutting down`);
+    txArchiver?.stop?.();
     clearInterval(archiveTimer);
     server.close(() => {
       closeDb();

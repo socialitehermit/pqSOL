@@ -2,9 +2,9 @@
 (() => {
   const Edge = window.Edge;
   const W = window.EdgeWallet;
-  const { fmt, escapeHtml, copyPill, apiGet, parseUnits, unitsToDecimalString, isValidAddress, addressLink, txLink } = Edge;
+  const { fmt, escapeHtml, copyPill, apiGet, apiPost, parseUnits, unitsToDecimalString, isValidAddress, addressLink, txLink } = Edge;
   const $ = (id) => document.getElementById(id);
-  const state = { busy: false, address: '', balanceLamports: null, tokens: [], signatures: [], pendingBackup: null, rawVisible: false, createScheme: 'ml-dsa-44', nameResolve: { input: '', seq: 0, result: null, error: '' } };
+  const state = { busy: false, address: '', balanceLamports: null, tokens: [], signatures: [], pendingBackup: null, rawVisible: false, createScheme: 'ml-dsa-44', nameResolve: { input: '', seq: 0, result: null, error: '' }, stake: { data: null, accounts: [], loaded: false, busy: false } };
   let nameResolveTimer = null;
   const SCHEME_NOTES = {
     'ml-dsa-44': 'ML-DSA-44 post-quantum signatures (FIPS-204, 2,420 B). Default.',
@@ -663,9 +663,275 @@
     }
   });
 
+  /* ---------- native staking ---------- */
+  const STAKE_MIN_LAMPORTS = 1_000_000_000n;
+  const STAKE_RENT_FALLBACK = 2_282_880n;
+
+  function stakeRentLamports() {
+    const fromApi = Edge.toBigIntInteger(state.stake.data?.stakeRentLamports);
+    return fromApi !== null && fromApi > 0n ? fromApi : STAKE_RENT_FALLBACK;
+  }
+
+  function stakeStatusKind(raw) {
+    const value = String(raw ?? '').toLowerCase();
+    if (value.includes('deactiv')) return { label: 'Deactivating', cls: 'badge-warn', kind: 'deactivating' };
+    if (value.includes('activat')) return { label: 'Activating', cls: 'badge-neutral', kind: 'activating' };
+    if (value.includes('active')) return { label: 'Active', cls: 'badge-soft-mint', kind: 'active' };
+    if (value.includes('inactive') || value.includes('inactive')) return { label: 'Inactive', cls: 'badge-neutral', kind: 'inactive' };
+    return { label: raw ? String(raw) : 'Inactive', cls: 'badge-neutral', kind: 'inactive' };
+  }
+
+  function renderStakeValidatorOptions() {
+    const select = $('stakeValidator');
+    if (!select) return;
+    const validators = Array.isArray(state.stake.data?.validators) ? state.stake.data.validators : [];
+    if (!validators.length) {
+      select.innerHTML = '<option value="">No validators available</option>';
+      return;
+    }
+    const current = select.value;
+    select.innerHTML = validators
+      .map((v) => {
+        const vote = v.votePubkey || '';
+        const node = v.nodePubkey || '';
+        const staked = v.activatedStakeEdge !== undefined && v.activatedStakeEdge !== null ? `${fmt.edge(v.activatedStakeEdge)} PQSOL` : '—';
+        const shortVote = vote ? Edge.shortAddr(vote, 6, 6) : '—';
+        const shortNode = node ? Edge.shortAddr(node, 4, 4) : '';
+        const flags = [v.isBootstrap ? 'Bootstrap' : '', v.delinquent ? 'Delinquent' : ''].filter(Boolean).join(' · ');
+        return `<option value="${escapeHtml(vote)}">${escapeHtml(shortVote)}${shortNode ? ` · node ${escapeHtml(shortNode)}` : ''} · ${escapeHtml(staked)}${flags ? ` · ${escapeHtml(flags)}` : ''}</option>`;
+      })
+      .join('');
+    if (current && validators.some((v) => v.votePubkey === current)) select.value = current;
+    const selected = validators.find((v) => v.votePubkey === select.value) || validators[0];
+    if (selected && !select.value) select.value = selected.votePubkey;
+  }
+
+  function updateStakeFacts() {
+    const rent = stakeRentLamports();
+    const minEl = $('stakeMin');
+    const rentEl = $('stakeRent');
+    if (minEl) minEl.textContent = `${fmt.units(STAKE_MIN_LAMPORTS, 9, { maxFrac: 9 })} PQSOL`;
+    if (rentEl) rentEl.textContent = `${fmt.units(rent, 9, { maxFrac: 9 })} PQSOL`;
+    const amount = parseUnits($('stakeAmount')?.value || '', 9);
+    const totalEl = $('stakeTotal');
+    if (totalEl) {
+      if (amount === null || amount <= 0n) totalEl.textContent = '—';
+      else totalEl.textContent = `${fmt.units(amount + rent, 9, { maxFrac: 9 })} PQSOL`;
+    }
+    const availableEl = $('stakeAvailable');
+    if (availableEl) {
+      availableEl.textContent = state.balanceLamports === null || state.balanceLamports === undefined
+        ? '—'
+        : `${fmt.units(state.balanceLamports, 9, { maxFrac: 9 })} PQSOL`;
+    }
+  }
+
+  function renderStakeAccounts() {
+    const host = $('stakeAccounts');
+    if (!host) return;
+    const active = W.getActive();
+    if (!active || !active.address) {
+      host.innerHTML = '<div class="empty">Connect or create a wallet to view stake accounts.</div>';
+      return;
+    }
+    const rows = state.stake.accounts;
+    if (!state.stake.loaded) {
+      host.innerHTML = '<div class="loading">Loading stake accounts…</div>';
+      return;
+    }
+    if (!rows.length) {
+      host.innerHTML = '<div class="empty">No stake accounts for this wallet yet. Delegate $PQSOL above to start earning the 70% fee share.</div>';
+      return;
+    }
+    host.innerHTML = rows
+      .map((a) => {
+        const status = stakeStatusKind(a.state);
+        const stakeAccount = a.stakeAccount || '';
+        const delegated = a.delegatedEdge !== undefined && a.delegatedEdge !== null
+          ? `${fmt.edge(a.delegatedEdge)} PQSOL`
+          : a.delegatedLamports !== undefined
+            ? `${fmt.units(a.delegatedLamports, 9, { maxFrac: 6 })} PQSOL`
+            : '—';
+        const lamports = Edge.toBigIntInteger(a.lamports) ?? 0n;
+        const canDeactivate = status.kind === 'active' || status.kind === 'activating';
+        const canWithdraw = status.kind === 'inactive' || status.kind === 'deactivating';
+        const actions = [
+          canDeactivate ? `<button type="button" class="button btn-sm" data-stake-deactivate="${escapeHtml(stakeAccount)}">Deactivate</button>` : '',
+          canWithdraw ? `<button type="button" class="button btn-sm" data-stake-withdraw="${escapeHtml(stakeAccount)}" data-stake-lamports="${escapeHtml(lamports.toString())}">Withdraw</button>` : '',
+        ].filter(Boolean).join('');
+        return `<div class="stake-row">
+          <div class="stake-row-main">
+            <div class="row">${copyPill(stakeAccount, { short: true, mono: true, title: 'Copy stake account' })}<a class="tiny" href="${addressLink(stakeAccount)}">Explorer ↗</a><span class="badge ${status.cls}">${escapeHtml(status.label)}</span></div>
+            <div class="facts" style="margin-top:8px">
+              <div>Delegated <b>${escapeHtml(delegated)}</b></div>
+              <div>Validator vote <b>${a.voter ? copyPill(a.voter, { short: true, mono: true, title: 'Copy vote account' }) : '—'}</b></div>
+              <div>Stake account lamports <b>${escapeHtml(fmt.units(lamports, 9, { maxFrac: 9 }))} PQSOL</b></div>
+            </div>
+          </div>
+          ${actions ? `<div class="actions tight">${actions}</div>` : ''}
+        </div>`;
+      })
+      .join('');
+    host.querySelectorAll('[data-stake-deactivate]').forEach((btn) => {
+      btn.addEventListener('click', () => handleDeactivate(btn.dataset.stakeDeactivate, btn));
+    });
+    host.querySelectorAll('[data-stake-withdraw]').forEach((btn) => {
+      btn.addEventListener('click', () => handleWithdraw(btn.dataset.stakeWithdraw, btn.dataset.stakeLamports, btn));
+    });
+  }
+
+  async function refreshStake() {
+    const active = W.getActive();
+    try {
+      const data = await apiGet('/api/staking');
+      state.stake.data = data;
+      renderStakeValidatorOptions();
+      updateStakeFacts();
+    } catch {
+      const select = $('stakeValidator');
+      if (select && !select.value) select.innerHTML = '<option value="">Staking telemetry unavailable</option>';
+    }
+    if (!active || !active.address) {
+      state.stake.accounts = [];
+      state.stake.loaded = true;
+      renderStakeAccounts();
+      return;
+    }
+    try {
+      const accountsData = await apiGet(`/api/staking/accounts/${encodeURIComponent(active.address)}`);
+      state.stake.accounts = Array.isArray(accountsData?.accounts) ? accountsData.accounts : [];
+    } catch {
+      state.stake.accounts = [];
+    }
+    state.stake.loaded = true;
+    renderStakeAccounts();
+  }
+
+  function setStakeError(message) {
+    showError('stakeError', message);
+  }
+
+  function showStakeResult(html) {
+    const box = $('stakeResult');
+    if (!box) return;
+    box.hidden = false;
+    box.className = 'result-box success';
+    box.innerHTML = html;
+  }
+
+  async function handleDeactivate(stakeAccount, btn) {
+    const active = W.getActive();
+    if (!active) return setStakeError('Connect or create a wallet first.');
+    if (state.stake.busy) return;
+    state.stake.busy = true;
+    if (btn) btn.disabled = true;
+    setStakeError('');
+    try {
+      const { tx } = await Edge.buildDeactivateStakeTx({ payer: active.address, stakeAccount });
+      const sent = await W.signAndSendEdgenet(tx, { waitFor: 'confirmed', timeoutMs: 35000 });
+      Edge.toast('Stake deactivated', 'success');
+      showStakeResult(`<b>Deactivation submitted</b><br>Stake account ${copyPill(stakeAccount, { mono: true })}<br>Transaction ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Open in explorer ↗</a>`);
+      await refreshStake();
+    } catch (err) {
+      setStakeError(err?.code === 'CANCELLED' ? 'Unlock cancelled.' : err?.message || 'Deactivation failed.');
+    } finally {
+      state.stake.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleWithdraw(stakeAccount, lamportsRaw, btn) {
+    const active = W.getActive();
+    if (!active) return setStakeError('Connect or create a wallet first.');
+    if (state.stake.busy) return;
+    const lamports = Edge.toBigIntInteger(lamportsRaw);
+    if (lamports === null || lamports <= 0n) return setStakeError('Stake account has no withdrawable balance yet.');
+    state.stake.busy = true;
+    if (btn) btn.disabled = true;
+    setStakeError('');
+    try {
+      const { tx } = await Edge.buildWithdrawStakeTx({ payer: active.address, stakeAccount, toPubkey: active.address, lamports });
+      const sent = await W.signAndSendEdgenet(tx, { waitFor: 'confirmed', timeoutMs: 35000 });
+      Edge.toast('Stake withdrawn', 'success');
+      showStakeResult(`<b>Withdrew ${escapeHtml(fmt.units(lamports, 9, { maxFrac: 9 }))} PQSOL</b><br>From ${copyPill(stakeAccount, { mono: true })}<br>Transaction ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Open in explorer ↗</a>`);
+      await refreshAccount();
+      await refreshStake();
+    } catch (err) {
+      setStakeError(err?.code === 'CANCELLED' ? 'Unlock cancelled.' : err?.message || 'Withdrawal failed.');
+    } finally {
+      state.stake.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  $('stakeAmount')?.addEventListener('input', updateStakeFacts);
+  $('stakeValidator')?.addEventListener('change', () => {
+    const select = $('stakeValidator');
+    const note = $('stakeValidatorNote');
+    if (!select || !note) return;
+    const v = (state.stake.data?.validators || []).find((x) => x.votePubkey === select.value);
+    if (!v) return;
+    note.textContent = `Vote ${Edge.shortAddr(v.votePubkey, 6, 6)} · commission ${Number(v.commission ?? 0)}%${v.isBootstrap ? ' · bootstrap validator' : ''}${v.delinquent ? ' · delinquent' : ''}`;
+  });
+  $('refreshStake')?.addEventListener('click', () => refreshStake());
+  $('stakeForm')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    setStakeError('');
+    const resultBox = $('stakeResult');
+    if (resultBox) resultBox.hidden = true;
+    const active = W.getActive();
+    if (!active) return setStakeError('Connect or create a wallet first.');
+    const votePubkey = $('stakeValidator')?.value || '';
+    if (!isValidAddress(votePubkey)) return setStakeError('Select a validator vote account.');
+    const lamports = parseUnits($('stakeAmount').value, 9);
+    if (lamports === null) return setStakeError('Enter a valid amount with up to 9 decimals.');
+    if (lamports < STAKE_MIN_LAMPORTS) return setStakeError('Minimum delegation is 1 PQSOL.');
+    const rent = stakeRentLamports();
+    if (state.balanceLamports !== null && state.balanceLamports < lamports + rent + 5000n) {
+      return setStakeError(`Insufficient balance. Need ${fmt.units(lamports + rent + 5000n, 9, { maxFrac: 9 })} PQSOL including rent and fee.`);
+    }
+    const btn = $('stakeSubmit');
+    state.stake.busy = true;
+    btn.disabled = true;
+    btn.textContent = 'Building stake transaction…';
+    try {
+      const { tx, stakeKeypair, stakeAccount } = await Edge.buildDelegateStakeTx({
+        payer: active.address,
+        votePubkey,
+        lamports,
+        rentLamports: rent,
+      });
+      btn.textContent = 'Waiting for signature…';
+      const sent = await W.signAndSendEdgenet(tx, {
+        extraSigners: [stakeKeypair],
+        waitFor: 'confirmed',
+        timeoutMs: 35000,
+      });
+      btn.textContent = 'Indexing stake account…';
+      try {
+        await apiPost('/api/staking/index', { stakeAccount });
+      } catch {}
+      showStakeResult(`<b>Delegated ${escapeHtml(fmt.units(lamports, 9, { maxFrac: 9 }))} PQSOL</b><br>Stake account ${copyPill(stakeAccount, { mono: true })}<br>Validator ${copyPill(votePubkey, { short: true, mono: true })}<br>Transaction ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Open in explorer ↗</a>`);
+      $('stakeAmount').value = '';
+      updateStakeFacts();
+      Edge.toast('Stake delegated', 'success');
+      Edge.refreshHeaderBalance();
+      await refreshAccount();
+      await refreshStake();
+    } catch (err) {
+      if (err?.code === 'CANCELLED') setStakeError('Unlock cancelled.');
+      else setStakeError(err?.message || 'Stake delegation failed.');
+    } finally {
+      state.stake.busy = false;
+      btn.disabled = false;
+      btn.textContent = 'Delegate Stake';
+    }
+  });
+
   /* ---------- boot ---------- */
   window.addEventListener('edgewallet:change', () => {
     render();
+    refreshStake();
   });
 
   (async () => {
@@ -674,5 +940,6 @@
     } catch {}
     render();
     refreshAccount();
+    refreshStake();
   })();
 })();

@@ -11,7 +11,18 @@ import {
 } from "./config.js";
 import { createConnection, httpError, toPublicKey } from "./util.js";
 import { base58Decode } from "./pq.js";
-import { getDb, getPqTxArchive, listPqTxArchive, upsertPqTxArchive } from "./db.js";
+import {
+  getArchiveCursor,
+  getDb,
+  getPqTxArchive,
+  getTxArchive,
+  listAddressTxArchive,
+  listPqTxArchive,
+  listRecentTxArchive,
+  setArchiveCursor,
+  upsertPqTxArchive,
+  upsertTxArchive,
+} from "./db.js";
 
 /*
  * Explorer service backed by the local PQSOL L1 validator RPC with short
@@ -147,6 +158,67 @@ export function createExplorerService(options = {}) {
   let connection = options.connection ?? null;
   const cache = new Map();
   const inFlight = new Map();
+  const dbHandle = () => options.db ?? getDb();
+
+  function archivedRecentTransactions(limit = 25) {
+    try {
+      return listRecentTxArchive(limit, dbHandle()).map((row) => ({
+        signature: row.signature,
+        slot: row.slot,
+        blockTime: row.blockTime,
+        err: row.summary?.err ?? null,
+        archived: true,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  function mergeRecentTransactions(live, limit = 25) {
+    const merged = [];
+    const seen = new Set();
+    for (const entry of [...(live ?? []), ...archivedRecentTransactions(limit)]) {
+      if (!entry?.signature || seen.has(entry.signature)) continue;
+      seen.add(entry.signature);
+      merged.push(entry);
+    }
+    merged.sort((a, b) => (b.slot ?? -1) - (a.slot ?? -1));
+    return merged.slice(0, limit);
+  }
+
+  function archivedAddressSignatures(address, limit = 25) {
+    try {
+      return listAddressTxArchive(address, limit, dbHandle()).map((row) => {
+        const isPostQuantum =
+          Boolean(row.isPostQuantum) ||
+          TX_HEX_ID_PATTERN.test(row.signature ?? "");
+        return {
+          signature: row.signature,
+          slot: row.slot ?? null,
+          blockTime: row.blockTime ?? null,
+          err: row.err ?? row.summary?.err ?? null,
+          confirmationStatus: "finalized",
+          version: isPostQuantum ? 2 : "legacy",
+          isPostQuantum,
+          archived: true,
+        };
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  function mergeAddressSignatures(live, archived, limit = 25) {
+    const merged = [];
+    const seen = new Set();
+    for (const entry of [...(live ?? []), ...(archived ?? [])]) {
+      if (!entry?.signature || seen.has(entry.signature)) continue;
+      seen.add(entry.signature);
+      merged.push(entry);
+    }
+    merged.sort((a, b) => (b.slot ?? -1) - (a.slot ?? -1));
+    return merged.slice(0, limit);
+  }
 
   function cacheSet(key, value, ttlMs) {
     if (cache.has(key)) cache.delete(key);
@@ -214,7 +286,7 @@ export function createExplorerService(options = {}) {
           slot: null,
           blockHeight: null,
           recentBlocks: [],
-          recentTransactions: [],
+          recentTransactions: archivedRecentTransactions(25),
         };
       }
       const recentBlocks = [];
@@ -297,7 +369,7 @@ export function createExplorerService(options = {}) {
         slot: Number.isSafeInteger(slot) ? slot : null,
         blockHeight: Number.isSafeInteger(blockHeight) ? blockHeight : null,
         recentBlocks,
-        recentTransactions,
+        recentTransactions: mergeRecentTransactions(recentTransactions, 25),
       };
     }, Math.min(ttl, 3000));
   }
@@ -326,26 +398,68 @@ export function createExplorerService(options = {}) {
       }
 
       if (!tx) {
+        const db = dbHandle();
+        let archived = null;
+        let pqArchived = null;
+        try {
+          archived = getTxArchive(lookup, db);
+        } catch {
+          archived = null;
+        }
         if (TX_HEX_ID_PATTERN.test(lookup)) {
           try {
-            const archived = getPqTxArchive(lookup, options.db ?? getDb());
-            if (archived) {
-              return {
-                ...archived.summary,
-                signature: archived.txid,
-                slot: archived.slot,
-                blockTime: archived.blockTime,
-                version: 2,
-                isPostQuantum: true,
-                signatureScheme: "ml-dsa-44",
-                wireBytes: archived.wireBytes,
-                wireBase64: archived.wireBase64,
-                archived: true,
-              };
-            }
+            pqArchived = getPqTxArchive(lookup, db);
           } catch {
-            /* archive unavailable */
+            pqArchived = null;
           }
+        }
+        if (archived) {
+          const summary = archived.summary ?? {};
+          const isPostQuantum = Boolean(
+            archived.isPostQuantum ?? summary.isPostQuantum,
+          );
+          let version = summary.version;
+          if (version === undefined || version === null) {
+            version = isPostQuantum
+              ? 2
+              : archived.version === "legacy"
+                ? "legacy"
+                : /^\d+$/.test(String(archived.version ?? ""))
+                  ? Number(archived.version)
+                  : (archived.version ?? null);
+          }
+          return {
+            ...summary,
+            signature: archived.signature,
+            slot: archived.slot,
+            blockTime: archived.blockTime,
+            status: archived.status ?? summary.status,
+            fee: summary.fee ?? archived.fee ?? 0,
+            version,
+            isPostQuantum,
+            signatureScheme: isPostQuantum ? "ml-dsa-44" : "ed25519",
+            ...(pqArchived
+              ? {
+                  wireBytes: pqArchived.wireBytes,
+                  wireBase64: pqArchived.wireBase64,
+                }
+              : {}),
+            archived: true,
+          };
+        }
+        if (pqArchived) {
+          return {
+            ...pqArchived.summary,
+            signature: pqArchived.txid,
+            slot: pqArchived.slot,
+            blockTime: pqArchived.blockTime,
+            version: 2,
+            isPostQuantum: true,
+            signatureScheme: "ml-dsa-44",
+            wireBytes: pqArchived.wireBytes,
+            wireBase64: pqArchived.wireBase64,
+            archived: true,
+          };
         }
         if (rpcErr) throw httpError(503, `RPC unavailable: ${rpcErr?.message || "error"}`);
         throw httpError(404, "transaction not found");
@@ -418,6 +532,7 @@ export function createExplorerService(options = {}) {
         archived: false,
       };
 
+      const db = dbHandle();
       if (isPostQuantum && wireBase64 && wireBytes > 2420 && !tx.meta?.err) {
         try {
           const toStore = { ...summary };
@@ -432,11 +547,33 @@ export function createExplorerService(options = {}) {
               wireBase64,
               summary: toStore,
             },
-            options.db ?? getDb(),
+            db,
           );
         } catch {
           /* best effort archival */
         }
+      }
+
+      try {
+        const archivedSummary = { ...summary };
+        delete archivedSummary.wireBase64;
+        delete archivedSummary.archived;
+        upsertTxArchive(
+          {
+            signature: lookup,
+            slot: summary.slot ?? 0,
+            blockTime: summary.blockTime,
+            version: version === null || version === undefined ? null : String(version),
+            isPostQuantum,
+            status: summary.status,
+            fee: tx.meta?.fee ?? summary.fee ?? 0,
+            summary: archivedSummary,
+            accounts,
+          },
+          db,
+        );
+      } catch {
+        /* best effort archival */
       }
 
       return summary;
@@ -468,7 +605,7 @@ export function createExplorerService(options = {}) {
           isExecutable: null,
           owner: null,
           tokens: [],
-          signatures: [],
+          signatures: archivedAddressSignatures(canonical, 25),
         };
       }
       let isExecutable = false;
@@ -562,6 +699,11 @@ export function createExplorerService(options = {}) {
       } catch {
         signatures = [];
       }
+      signatures = mergeAddressSignatures(
+        signatures,
+        archivedAddressSignatures(canonical, 25),
+        25,
+      );
       const lamports = balanceLamports ?? 0;
       return {
         address: canonical,
@@ -616,12 +758,198 @@ export function createExplorerService(options = {}) {
     return archived;
   }
 
+  const ARCHIVE_CURSOR_KEY = "last_archived_slot";
+  const ARCHIVE_MAX_SLOTS_PER_TICK = 60;
+  const ARCHIVE_CONCURRENCY = 8;
+
+  function isSkippableSlotError(err) {
+    const message = String(err?.message ?? "").toLowerCase();
+    return /skipped|not found|not available|missing|does not exist|not rooted|blockstore/.test(
+      message,
+    );
+  }
+
+  async function syncArchiveOnce() {
+    const db = dbHandle();
+    let parsed = null;
+    try {
+      const raw = getArchiveCursor(ARCHIVE_CURSOR_KEY, db);
+      if (raw !== null && /^-?\d+$/.test(String(raw))) {
+        parsed = Number(raw);
+      }
+    } catch {
+      parsed = null;
+    }
+
+    let finalizedSlot;
+    try {
+      finalizedSlot = await rpcRaw("getSlot", [{ commitment: "finalized" }]);
+    } catch {
+      return {
+        scanned: 0,
+        archived: 0,
+        nonEmptyBlocks: 0,
+        cursor: parsed,
+        initialized: false,
+        offline: true,
+      };
+    }
+    if (!Number.isSafeInteger(finalizedSlot) || finalizedSlot < 0) {
+      return {
+        scanned: 0,
+        archived: 0,
+        nonEmptyBlocks: 0,
+        cursor: parsed,
+        initialized: false,
+      };
+    }
+
+    if (parsed === null || !Number.isSafeInteger(parsed)) {
+      const start = Math.max(0, finalizedSlot - 50);
+      try {
+        setArchiveCursor(ARCHIVE_CURSOR_KEY, String(start), db);
+      } catch {
+        /* best effort */
+      }
+      return {
+        scanned: 0,
+        archived: 0,
+        nonEmptyBlocks: 0,
+        cursor: start,
+        initialized: true,
+      };
+    }
+
+    const from = parsed + 1;
+    const to = Math.min(finalizedSlot, parsed + ARCHIVE_MAX_SLOTS_PER_TICK);
+    if (to < from) {
+      return {
+        scanned: 0,
+        archived: 0,
+        nonEmptyBlocks: 0,
+        cursor: parsed,
+        initialized: false,
+      };
+    }
+
+    const slots = [];
+    for (let slot = from; slot <= to; slot += 1) slots.push(slot);
+    const outcomes = new Array(slots.length).fill(false);
+    let nextIndex = 0;
+    let scanned = 0;
+    let archivedCount = 0;
+    let nonEmptyBlocks = 0;
+
+    async function worker() {
+      while (nextIndex < slots.length) {
+        const index = nextIndex++;
+        const slot = slots[index];
+        let block = null;
+        let canAdvance = false;
+        try {
+          block = await rpcRaw("getBlock", [
+            slot,
+            {
+              encoding: "json",
+              transactionDetails: "signatures",
+              rewards: false,
+              maxSupportedTransactionVersion: MAX_SUPPORTED_TX_VERSION,
+              commitment: "finalized",
+            },
+          ]);
+          canAdvance = true;
+        } catch (err) {
+          if (isSkippableSlotError(err)) canAdvance = true;
+        }
+        if (!canAdvance) continue;
+        outcomes[index] = true;
+        scanned += 1;
+        const signatures = Array.isArray(block?.signatures)
+          ? block.signatures
+          : [];
+        if (!signatures.length) continue; // empty block: 0 bytes written
+        nonEmptyBlocks += 1;
+        for (const signature of signatures) {
+          if (typeof signature !== "string" || !isValidTxLookup(signature)) {
+            continue;
+          }
+          try {
+            const result = await getTransaction(signature);
+            if (result && !result.archived) archivedCount += 1;
+          } catch {
+            /* skip individual tx failures */
+          }
+        }
+      }
+    }
+
+    await Promise.all(
+      Array.from(
+        { length: Math.min(ARCHIVE_CONCURRENCY, slots.length) },
+        () => worker(),
+      ),
+    );
+
+    let nextCursor = parsed;
+    for (let index = 0; index < slots.length; index += 1) {
+      if (!outcomes[index]) break;
+      nextCursor = slots[index];
+    }
+    if (nextCursor !== parsed) {
+      try {
+        setArchiveCursor(ARCHIVE_CURSOR_KEY, String(nextCursor), db);
+      } catch {
+        /* best effort */
+      }
+    }
+    return {
+      scanned,
+      archived: archivedCount,
+      nonEmptyBlocks,
+      cursor: nextCursor,
+      initialized: false,
+    };
+  }
+
+  function startTxArchiver({ intervalMs = 3000 } = {}) {
+    let stopped = false;
+    let inFlight = false;
+    const interval =
+      Number.isFinite(Number(intervalMs)) && Number(intervalMs) > 0
+        ? Number(intervalMs)
+        : 3000;
+    const tick = () => {
+      if (stopped || inFlight) return;
+      inFlight = true;
+      Promise.resolve()
+        .then(() => syncArchiveOnce())
+        .catch(() => {
+          /* RPC offline or archive unavailable */
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    tick();
+    const timer = setInterval(tick, interval);
+    timer.unref?.();
+    return {
+      stop() {
+        if (stopped) return;
+        stopped = true;
+        clearInterval(timer);
+      },
+    };
+  }
+
   return {
     getRecent,
     getTransaction,
     getAddress,
     listArchivedPqTransactions,
     syncPqArchive,
+    syncArchiveOnce,
+    startTxArchiver,
   };
 }
 

@@ -74,6 +74,40 @@
             </section>
           </div>
 
+          <div class="wall is-part" id="eco-fee-loop">
+            <section class="pane col-1-13" aria-labelledby="ecoLoopTitle">
+              <div class="between" style="margin-bottom:14px">
+                <div>
+                  <h3 id="ecoLoopTitle" style="margin:0">Ecosystem Fee Loop (70 / 27 / 3)</h3>
+                  <p class="hint" style="margin-top:4px">0% inflation. Continuous ecosystem fees stream per epoch to public ML-DSA-44 wallets. L1 apps Flint, Verge and .pq Names separately enforce 80% burn / 20% treasury on-chain.</p>
+                </div>
+                <span class="badge badge-pq">ML-DSA-44</span>
+              </div>
+              <div class="fee-bar" role="img" aria-label="70% validators and PQ delegators, 27% grants and bounties, 3% foundation">
+                <span class="fee-bar-val" style="width:70%">70% · Validators &amp; PQ Delegators</span>
+                <span class="fee-bar-grants" style="width:27%">27%</span>
+                <span class="fee-bar-foundation" style="width:3%"></span>
+              </div>
+              <div id="ecoLoopRows" class="eco-loop-rows"><div class="loading">Loading ecosystem fee wallets…</div></div>
+              <p class="hint">Fee split: <span class="mono">7000 / 2700 / 300 bps</span> of continuous ecosystem fees. <a href="/wallet#stakeSection">Stake $PQSOL</a> to share in the 70% validator and delegator pool.</p>
+            </section>
+          </div>
+
+          <div class="wall is-part">
+            <section class="pane col-1-7">
+              <div class="between" style="margin-bottom:12px">
+                <h3 style="margin:0">Active validators</h3>
+                <span class="badge badge-neutral" id="netStakeEpoch">Epoch —</span>
+              </div>
+              <div id="netValidatorsTable" class="table-wrap plain"><div class="loading">Loading validators…</div></div>
+            </section>
+            <section class="pane col-7-13">
+              <h3>Recent epoch distributions</h3>
+              <p class="hint" style="margin-top:4px">Each epoch's fee share is distributed to active validators and delegated $PQSOL stakers.</p>
+              <div id="netDistributions"><div class="loading">Loading distributions…</div></div>
+            </section>
+          </div>
+
           <div class="wall is-part" id="pq-telemetry">
             <section class="pane col-1-13">
               <div class="between" style="margin-bottom:14px">
@@ -112,6 +146,29 @@
                   <code id="pqBenchCmd"></code>
                   <button type="button" class="button" id="pqBenchCopy" data-copy="">Copy RPC benchmark</button>
                 </div>
+              </div>
+              <div class="mtu-wrap" aria-label="Wire and shred budget">
+                <div class="between" style="margin-bottom:10px">
+                  <h3 style="margin:0">Wire &amp; shred budget</h3>
+                  <span class="hint mono" id="mtuBasis">SIMD-0759</span>
+                </div>
+                <div class="mtu-rows">
+                  <div>
+                    <div class="mtu-head"><strong>V2 ML-DSA-44 wire frame</strong><span id="mtuWireHead">3,898 B / 4,928 B</span></div>
+                    <div class="mtu-meter" id="mtuWireMeter">
+                      <div class="mtu-used" style="width:79.1%">3,898 B · 79.1%</div>
+                      <div class="mtu-free">1,030 B headroom</div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="mtu-head"><strong>Slot time budget</strong><span id="mtuSlotHead">— / 200 ms target</span></div>
+                    <div class="mtu-meter" id="mtuSlotMeter">
+                      <div class="mtu-used is-ink" style="width:0%">—</div>
+                      <div class="mtu-free">200 ms target</div>
+                    </div>
+                  </div>
+                </div>
+                <p class="mtu-legend" id="mtuLegend">3,898 B V2 frame vs 4 × 1,232 B = 4,928 B UDP shred MTU budget (4 data shreds). Legacy Ed25519 is 215 B (1 shred); ML-DSA-44 is ~18.1× larger.</p>
               </div>
             </section>
           </div>

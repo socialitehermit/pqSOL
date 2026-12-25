@@ -199,13 +199,16 @@ if (!action) {
 
     let net = null;
     let manifest = null;
+    let staking = null;
     try {
-      const [netRes, manRes] = await Promise.allSettled([
+      const [netRes, manRes, stakingRes] = await Promise.allSettled([
         apiGet('/api/network'),
         apiGet('/bridge-programs.json'),
+        apiGet('/api/staking'),
       ]);
       if (netRes.status === 'fulfilled') net = netRes.value;
       if (manRes.status === 'fulfilled') manifest = manRes.value;
+      if (stakingRes.status === 'fulfilled') staking = stakingRes.value;
     } catch {}
 
     const genesis = net?.genesisHash || manifest?.edgenet?.genesisHash || '<GENESIS_HASH>';
@@ -213,6 +216,8 @@ if (!action) {
     const vault = manifest?.bridgeVaultPda || manifest?.edgenet?.bridgeVaultPda || '—';
     const bridgeProg = net?.bridgeProgramId || manifest?.bridgeProgramId || '—';
     const ammProg = net?.ammProgramId || manifest?.ammProgramId || '—';
+    const escrowProg = net?.escrowProgramId || manifest?.escrowProgramId || '—';
+    const namesProg = net?.namesProgramId || manifest?.namesProgramId || '—';
 
     if ($('docsRpcGenesis')) $('docsRpcGenesis').textContent = genesis;
     setCopy('docsRpcGenesisCopy', genesis);
@@ -241,6 +246,9 @@ if (!action) {
     if ($('docsValidatorCmd')) $('docsValidatorCmd').textContent = valCmd;
     setCopy('docsValidatorCopy', valCmd);
 
+    const feeWallets = staking?.wallets || {};
+    const bootstrapVote = staking?.validators?.find((v) => v.isBootstrap)?.votePubkey || staking?.validators?.[0]?.votePubkey || '—';
+
     renderRefRows([
       ['Genesis hash', genesis],
       ['Shred version', String(shred)],
@@ -252,11 +260,18 @@ if (!action) {
       ['Bridge vault PDA (1,000,000,000 PQSOL)', vault],
       ['AMM & Launchpad program (edge-amm)', ammProg],
       ['Market config PDA', manifest?.edgenet?.marketConfigPda || '—'],
+      ['Scheduled escrow program (edge-escrow)', escrowProg],
+      ['.pq Name Service program (edge-names)', namesProg],
+      ['Names config PDA', manifest?.namesConfigPda || manifest?.edgenet?.namesConfigPda || '—'],
       ['Permanent $PQSOL burn sink PDA', manifest?.edgenet?.burnSinkPda || '—'],
       ['Protocol treasury PDA', manifest?.edgenet?.treasuryPda || '—'],
       ['Bridge operator authority (2-of-2)', manifest?.quorum?.operator || '—'],
       ['Bridge co-signer (2-of-2)', manifest?.quorum?.cosigner || '—'],
       ['Solana Mainnet $PQSOL mint', manifest?.mainnetMint ? `${manifest.mainnetMint}${manifest.mode === 'simulated' ? ' (simulated pre-launch)' : ''}` : 'Pending launch'],
+      ['Staking rewards pool (70% · ML-DSA-44)', feeWallets.stakingRewardsPool?.address || '—'],
+      ['Grants & bounties wallet (27% · ML-DSA-44)', feeWallets.grantsBountiesWallet?.address || '—'],
+      ['Foundation & core ops (3% · ML-DSA-44)', feeWallets.foundationWallet?.address || '—'],
+      ['Bootstrap validator vote account', bootstrapVote],
     ]);
   }
 

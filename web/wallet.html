@@ -112,6 +112,48 @@
                   </div>
                   <span id="selfBadge" class="badge badge-neutral">Not created</span>
                 </div>
+            <section class="cw-stake" id="stakeSection" aria-labelledby="stakeTitle">
+              <div class="card-head">
+                <div>
+                  <h2 id="stakeTitle">Stake $PQSOL · Non-Inflationary Yield</h2>
+                  <p class="hint">0% inflation. 70% of continuous ecosystem fees stream per epoch to active validators and delegated $PQSOL stakers.</p>
+                </div>
+                <span class="badge badge-pq">ML-DSA-44</span>
+              </div>
+              <form id="stakeForm" class="stack">
+                <label class="field">Validator
+                  <select id="stakeValidator" required>
+                    <option value="">Loading validators…</option>
+                  </select>
+                </label>
+                <p class="hint" id="stakeValidatorNote">Choose an active vote account. Bootstrap validators also earn the 70% validator and delegator fee share.</p>
+                <label class="field">Amount ($PQSOL)
+                  <div class="input-wrap">
+                    <input id="stakeAmount" inputmode="decimal" autocomplete="off" required placeholder="1.000000000" />
+                    <span class="field-suffix">PQSOL</span>
+                  </div>
+                </label>
+                <div class="facts" id="stakeFacts">
+                  <div>Minimum delegation <b id="stakeMin">1 PQSOL</b></div>
+                  <div>Stake account rent <b id="stakeRent">0.00228288 PQSOL</b></div>
+                  <div>Total debited <b id="stakeTotal">—</b></div>
+                  <div>Available <b id="stakeAvailable">—</b></div>
+                </div>
+                <p class="error-text" id="stakeError" role="alert" hidden></p>
+                <div id="stakeResult" class="result-box" hidden></div>
+                <div class="actions tight">
+                  <button class="button button-primary" type="submit" id="stakeSubmit">Delegate Stake</button>
+                  <span class="hint" style="margin:0">Signs and sends one atomic transaction: create stake account + delegate to the selected vote account.</span>
+                </div>
+              </form>
+              <div class="cw-stake-list">
+                <div class="cw-between">
+                  <h3>Your stake accounts</h3>
+                  <button type="button" class="button btn-sm" id="refreshStake">Refresh</button>
+                </div>
+                <div id="stakeAccounts" class="table-wrap plain"><div class="empty">Connect or create a wallet to view stake accounts.</div></div>
+              </div>
+            </section>
             <div class="cw-col-left">
 
               <div class="cw-bank">

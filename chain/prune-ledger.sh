@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prune old PQSOL blockstore slots online via Agave's native admin RPC.
+# Prune old Solana Edge blockstore slots online via Agave's native admin RPC.
 # Agave 5 enforces a hardcoded 50M data-shred (~130 GB) CLI floor on
 # --limit-ledger-size; this script keeps the last KEEP_SLOTS finalized slots
 # (~10,000 slots ≈ 33 min ≈ ~2.5 GB steady state) with zero downtime.
@@ -8,7 +8,7 @@ set -euo pipefail
 RPC_URL="${EDGENET_RPC_URL:-http://127.0.0.1:8899}"
 LEDGER_DIR="${EDGENET_LEDGER_DIR:-/var/lib/pqsol/ledger}"
 VALIDATOR_BIN="${AGAVE_VALIDATOR_BIN:-/var/lib/pqsol/bin/agave-validator}"
-KEEP_SLOTS="${KEEP_SLOTS:-10000}"
+KEEP_SLOTS="${KEEP_SLOTS:-5000}"
 
 if [[ ! -S "$LEDGER_DIR/admin.rpc" ]]; then
   echo "[prune-ledger] admin.rpc not present at $LEDGER_DIR/admin.rpc; skipping"

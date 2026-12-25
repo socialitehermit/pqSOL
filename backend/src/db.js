@@ -121,6 +121,36 @@ CREATE TABLE IF NOT EXISTS pq_tx_archive (
 CREATE INDEX IF NOT EXISTS pq_tx_archive_slot
   ON pq_tx_archive (slot DESC, archived_at DESC);
 
+CREATE TABLE IF NOT EXISTS tx_archive (
+  signature TEXT PRIMARY KEY,
+  slot INTEGER NOT NULL,
+  block_time INTEGER,
+  version TEXT,
+  is_post_quantum INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL,
+  fee INTEGER NOT NULL DEFAULT 0,
+  summary_json TEXT NOT NULL,
+  archived_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tx_archive_slot
+  ON tx_archive (slot DESC, archived_at DESC);
+
+CREATE TABLE IF NOT EXISTS tx_archive_accounts (
+  account TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  slot INTEGER NOT NULL,
+  block_time INTEGER,
+  err_json TEXT,
+  PRIMARY KEY (account, signature)
+);
+CREATE INDEX IF NOT EXISTS idx_tx_archive_acct_slot
+  ON tx_archive_accounts (account, slot DESC);
+
+CREATE TABLE IF NOT EXISTS tx_archive_cursor (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS known_names (
   name TEXT PRIMARY KEY,
   owner TEXT,
@@ -129,6 +159,25 @@ CREATE TABLE IF NOT EXISTS known_names (
 );
 CREATE INDEX IF NOT EXISTS known_names_first_seen
   ON known_names (first_seen DESC, name ASC);
+
+CREATE TABLE IF NOT EXISTS known_stakes (
+  stake_account TEXT PRIMARY KEY,
+  staker TEXT NOT NULL,
+  withdrawer TEXT,
+  voter TEXT,
+  first_seen INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_known_stakes_staker ON known_stakes(staker);
+
+CREATE TABLE IF NOT EXISTS epoch_distributions (
+  epoch INTEGER PRIMARY KEY,
+  total_distributed_lamports TEXT NOT NULL,
+  validator_share_lamports TEXT NOT NULL,
+  delegator_share_lamports TEXT NOT NULL,
+  recipient_count INTEGER NOT NULL,
+  tx_ids_json TEXT NOT NULL,
+  distributed_at INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
@@ -754,5 +803,371 @@ export function listPqTxArchive({ limit = 20, db = getDb() } = {}) {
     .prepare("SELECT * FROM pq_tx_archive ORDER BY slot DESC, archived_at DESC LIMIT ?")
     .all(safeLimit)
     .map(mapPqArchiveRow);
+}
+
+/* ------------------------------------------------------------------ */
+/* tx_archive (permanent lightweight transaction/address archive)      */
+/* ------------------------------------------------------------------ */
+
+function normalizeArchiveSignature(signature) {
+  if (typeof signature !== "string") return "";
+  return /^[0-9a-f]{64}$/i.test(signature) ? signature.toLowerCase() : signature;
+}
+
+function mapTxArchiveRow(row) {
+  if (!row) return null;
+  let summary = {};
+  try {
+    summary = JSON.parse(row.summary_json || "{}");
+  } catch {
+    summary = {};
+  }
+  return {
+    signature: row.signature,
+    slot: Number(row.slot),
+    blockTime:
+      row.block_time === null || row.block_time === undefined
+        ? null
+        : Number(row.block_time),
+    version: row.version ?? null,
+    isPostQuantum: Number(row.is_post_quantum) === 1,
+    status: row.status,
+    fee: Number(row.fee ?? 0),
+    summary,
+    archivedAt: Number(row.archived_at),
+  };
+}
+
+export function upsertTxArchive(entry = {}, db = getDb()) {
+  const signature = normalizeArchiveSignature(entry.signature);
+  if (!signature) return false;
+  const rawSlot = Number(entry.slot ?? 0);
+  const slot = Number.isSafeInteger(rawSlot) ? rawSlot : 0;
+  const blockTime =
+    entry.blockTime === undefined || entry.blockTime === null
+      ? null
+      : Number(entry.blockTime);
+  const version =
+    entry.version === undefined || entry.version === null
+      ? null
+      : String(entry.version);
+  const isPostQuantum = entry.isPostQuantum ? 1 : 0;
+  const summary = entry.summary ?? {};
+  const status =
+    typeof entry.status === "string" && entry.status
+      ? entry.status
+      : summary.err
+        ? "failed"
+        : "success";
+  const rawFee = entry.fee ?? summary.fee ?? 0;
+  const feeNumber = Number(rawFee);
+  const fee = Number.isFinite(feeNumber) ? Math.trunc(feeNumber) : 0;
+  const now = nowMs();
+  const result = db
+    .prepare(
+      `INSERT INTO tx_archive
+         (signature, slot, block_time, version, is_post_quantum, status, fee, summary_json, archived_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(signature) DO UPDATE SET
+         slot = excluded.slot,
+         block_time = COALESCE(excluded.block_time, tx_archive.block_time),
+         version = COALESCE(excluded.version, tx_archive.version),
+         is_post_quantum = excluded.is_post_quantum,
+         status = excluded.status,
+         fee = excluded.fee,
+         summary_json = excluded.summary_json,
+         archived_at = excluded.archived_at`,
+    )
+    .run(
+      signature,
+      slot,
+      blockTime,
+      version,
+      isPostQuantum,
+      status,
+      fee,
+      JSON.stringify(summary),
+      now,
+    );
+
+  if (Array.isArray(entry.accounts)) {
+    db.prepare("DELETE FROM tx_archive_accounts WHERE signature = ?").run(
+      signature,
+    );
+    const fallbackErr = summary.err ?? entry.err ?? null;
+    const seen = new Set();
+    const insertAccount = db.prepare(
+      `INSERT INTO tx_archive_accounts
+         (account, signature, slot, block_time, err_json)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(account, signature) DO UPDATE SET
+         slot = excluded.slot,
+         block_time = excluded.block_time,
+         err_json = excluded.err_json`,
+    );
+    for (const accountEntry of entry.accounts) {
+      const account =
+        typeof accountEntry === "string"
+          ? accountEntry
+          : (accountEntry?.account ??
+            accountEntry?.address ??
+            accountEntry?.pubkey);
+      if (typeof account !== "string" || !account || seen.has(account)) {
+        continue;
+      }
+      seen.add(account);
+      const err =
+        typeof accountEntry === "object" && accountEntry
+          ? (accountEntry.err ?? fallbackErr)
+          : fallbackErr;
+      insertAccount.run(
+        account,
+        signature,
+        slot,
+        blockTime,
+        err === undefined || err === null ? null : JSON.stringify(err),
+      );
+    }
+  }
+  return Number(result.changes) > 0;
+}
+
+export function getTxArchive(signature, db = getDb()) {
+  if (typeof signature !== "string" || !signature) return null;
+  const key = normalizeArchiveSignature(signature);
+  const row = db
+    .prepare("SELECT * FROM tx_archive WHERE signature = ?")
+    .get(key);
+  return mapTxArchiveRow(row);
+}
+
+export function listRecentTxArchive(limit = 25, db = getDb()) {
+  if (typeof limit === "function" || (limit && typeof limit.prepare === "function")) {
+    db = limit;
+    limit = 25;
+  } else if (limit && typeof limit === "object") {
+    db = limit.db ?? db;
+    limit = limit.limit ?? 25;
+  }
+  const safeLimit = Math.min(200, Math.max(1, Number(limit) || 25));
+  return db
+    .prepare(
+      "SELECT * FROM tx_archive ORDER BY slot DESC, archived_at DESC LIMIT ?",
+    )
+    .all(safeLimit)
+    .map(mapTxArchiveRow);
+}
+
+export function listAddressTxArchive(address, limit = 25, db = getDb()) {
+  if (typeof address !== "string" || !address) return [];
+  if (typeof limit === "function" || (limit && typeof limit.prepare === "function")) {
+    db = limit;
+    limit = 25;
+  } else if (limit && typeof limit === "object") {
+    db = limit.db ?? db;
+    limit = limit.limit ?? 25;
+  }
+  const safeLimit = Math.min(200, Math.max(1, Number(limit) || 25));
+  const rows = db
+    .prepare(
+      `SELECT a.account, a.signature, a.slot, a.block_time, a.err_json,
+              t.version, t.is_post_quantum, t.status, t.fee, t.summary_json, t.archived_at
+         FROM tx_archive_accounts a
+         LEFT JOIN tx_archive t ON t.signature = a.signature
+        WHERE a.account = ?
+        ORDER BY a.slot DESC, COALESCE(t.archived_at, 0) DESC
+        LIMIT ?`,
+    )
+    .all(address, safeLimit);
+  return rows.map((row) => ({
+    account: row.account,
+    signature: row.signature,
+    slot: Number(row.slot),
+    blockTime:
+      row.block_time === null || row.block_time === undefined
+        ? null
+        : Number(row.block_time),
+    err: parseJson(row.err_json, null),
+    version: row.version ?? null,
+    isPostQuantum: Number(row.is_post_quantum ?? 0) === 1,
+    status: row.status ?? null,
+    fee: row.fee === null || row.fee === undefined ? null : Number(row.fee),
+    summary: parseJson(row.summary_json, {}),
+    archivedAt:
+      row.archived_at === null || row.archived_at === undefined
+        ? null
+        : Number(row.archived_at),
+  }));
+}
+
+export function getArchiveCursor(key, db = getDb()) {
+  if (typeof key !== "string" || !key) return null;
+  const row = db
+    .prepare("SELECT value FROM tx_archive_cursor WHERE key = ?")
+    .get(key);
+  return row ? row.value : null;
+}
+
+export function setArchiveCursor(key, value, db = getDb()) {
+  if (typeof key !== "string" || !key) return null;
+  const text = String(value);
+  db.prepare(
+    `INSERT INTO tx_archive_cursor (key, value) VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  ).run(key, text);
+  return text;
+}
+
+/* ------------------------------------------------------------------ */
+/* known stakes (stake accounts discovered via RPC/indexing)           */
+/* ------------------------------------------------------------------ */
+
+function mapKnownStake(row) {
+  if (!row) return null;
+  return {
+    stakeAccount: row.stake_account,
+    staker: row.staker,
+    withdrawer: row.withdrawer ?? null,
+    voter: row.voter ?? null,
+    firstSeen: Number(row.first_seen),
+  };
+}
+
+export function rememberStake(entry = {}, db = getDb()) {
+  if (!entry || typeof entry !== "object") return null;
+  const stakeAccount = entry.stakeAccount ?? entry.stake_account;
+  if (typeof stakeAccount !== "string" || !stakeAccount) return null;
+  if (typeof entry.staker !== "string" || !entry.staker) return null;
+  const firstSeen = Number.isFinite(entry.firstSeen) ? entry.firstSeen : nowMs();
+  db.prepare(
+    `INSERT INTO known_stakes (stake_account, staker, withdrawer, voter, first_seen)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(stake_account) DO UPDATE SET
+       staker = excluded.staker,
+       withdrawer = COALESCE(excluded.withdrawer, known_stakes.withdrawer),
+       voter = COALESCE(excluded.voter, known_stakes.voter)`,
+  ).run(
+    stakeAccount,
+    entry.staker,
+    entry.withdrawer ?? null,
+    entry.voter ?? null,
+    firstSeen,
+  );
+  const saved = db
+    .prepare("SELECT * FROM known_stakes WHERE stake_account = ?")
+    .get(stakeAccount);
+  return mapKnownStake(saved);
+}
+
+export function listKnownStakes(options = {}, maybeDb) {
+  let db = maybeDb;
+  let limit = 1000;
+  if (options && typeof options.prepare === "function") {
+    db = options;
+  } else if (options && typeof options === "object") {
+    if (Number.isFinite(options.limit)) limit = options.limit;
+    if (options.db) db = options.db;
+  }
+  const handle = db ?? getDb();
+  const safeLimit = Math.min(10000, Math.max(1, Number(limit) || 1000));
+  return handle
+    .prepare(
+      "SELECT * FROM known_stakes ORDER BY first_seen ASC, stake_account ASC LIMIT ?",
+    )
+    .all(safeLimit)
+    .map(mapKnownStake);
+}
+
+export function listKnownStakesByOwner(address, db = getDb()) {
+  if (typeof address !== "string" || !address) return [];
+  return db
+    .prepare(
+      `SELECT * FROM known_stakes
+        WHERE staker = ? OR withdrawer = ?
+        ORDER BY first_seen ASC, stake_account ASC`,
+    )
+    .all(address, address)
+    .map(mapKnownStake);
+}
+
+/* ------------------------------------------------------------------ */
+/* epoch distributions (non-inflationary staking payout records)       */
+/* ------------------------------------------------------------------ */
+
+function mapEpochDistribution(row) {
+  if (!row) return null;
+  return {
+    epoch: Number(row.epoch),
+    totalDistributedLamports: row.total_distributed_lamports,
+    validatorShareLamports: row.validator_share_lamports,
+    delegatorShareLamports: row.delegator_share_lamports,
+    recipientCount: Number(row.recipient_count),
+    txIds: parseJson(row.tx_ids_json, []),
+    distributedAt: Number(row.distributed_at),
+  };
+}
+
+export function insertEpochDistribution(record = {}, db = getDb()) {
+  const epoch = Number(record.epoch);
+  if (!Number.isSafeInteger(epoch) || epoch < 0) {
+    throw new TypeError("epoch must be a non-negative integer");
+  }
+  const txIds = Array.isArray(record.txIds)
+    ? record.txIds.map((id) => String(id))
+    : [];
+  const recipientCount = Number.isSafeInteger(Number(record.recipientCount))
+    ? Number(record.recipientCount)
+    : 0;
+  const distributedAt = Number.isFinite(record.distributedAt)
+    ? record.distributedAt
+    : nowMs();
+  db.prepare(
+    `INSERT INTO epoch_distributions (
+       epoch, total_distributed_lamports, validator_share_lamports,
+       delegator_share_lamports, recipient_count, tx_ids_json, distributed_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(epoch) DO UPDATE SET
+       total_distributed_lamports = excluded.total_distributed_lamports,
+       validator_share_lamports = excluded.validator_share_lamports,
+       delegator_share_lamports = excluded.delegator_share_lamports,
+       recipient_count = excluded.recipient_count,
+       tx_ids_json = excluded.tx_ids_json,
+       distributed_at = excluded.distributed_at`,
+  ).run(
+    epoch,
+    stringAmount(record.totalDistributedLamports ?? 0),
+    stringAmount(record.validatorShareLamports ?? 0),
+    stringAmount(record.delegatorShareLamports ?? 0),
+    recipientCount,
+    JSON.stringify(txIds),
+    distributedAt,
+  );
+  return getEpochDistribution(epoch, db);
+}
+
+export function getEpochDistribution(epoch, db = getDb()) {
+  const key = Number(epoch);
+  if (!Number.isSafeInteger(key)) return null;
+  const row = db
+    .prepare("SELECT * FROM epoch_distributions WHERE epoch = ?")
+    .get(key);
+  return mapEpochDistribution(row);
+}
+
+export function listEpochDistributions(options = {}, maybeDb) {
+  let db = maybeDb;
+  let limit = 50;
+  if (options && typeof options.prepare === "function") {
+    db = options;
+  } else if (options && typeof options === "object") {
+    if (Number.isFinite(options.limit)) limit = options.limit;
+    if (options.db) db = options.db;
+  }
+  const handle = db ?? getDb();
+  const safeLimit = Math.min(500, Math.max(1, Number(limit) || 50));
+  return handle
+    .prepare("SELECT * FROM epoch_distributions ORDER BY epoch DESC LIMIT ?")
+    .all(safeLimit)
+    .map(mapEpochDistribution);
 }
 

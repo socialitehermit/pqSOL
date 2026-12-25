@@ -15,11 +15,15 @@
     const host = $('netPrograms');
     const bridgeProgram = status?.bridgeProgramId || net?.bridgeProgramId || '';
     const ammProgram = net?.ammProgramId || config?.ammProgramId || '';
+    const escrowProgram = net?.escrowProgramId || '';
+    const namesProgram = net?.namesProgramId || '';
     const burnSink = config?.burnSinkPda || burnSinkPda || '';
     const treasury = config?.treasuryPda || '';
     const rows = [
-      ['Bridge program', bridgeProgram],
-      ['AMM program', ammProgram],
+      ['Bridge program (edge-bridge)', bridgeProgram],
+      ['AMM program (edge-amm)', ammProgram],
+      ['Escrow program (edge-escrow)', escrowProgram],
+      ['.pq Names program (edge-names)', namesProgram],
       ['Bridge vault PDA', status?.bridgeVaultPda || ''],
       ['Burn sink PDA', burnSink],
       ['Treasury PDA', treasury],
@@ -108,6 +112,53 @@
     }
   }
 
+  const MTU_BYTES = 4928;
+  const WIRE_DEFAULT = 3898;
+  const SLOT_TARGET_MS = 200;
+
+  function renderWireGauge(bytes) {
+    const used = Number.isFinite(Number(bytes)) && Number(bytes) > 0 ? Math.round(Number(bytes)) : WIRE_DEFAULT;
+    const pct = Math.min(100, (used / MTU_BYTES) * 100);
+    const free = Math.max(0, MTU_BYTES - used);
+    setText('mtuWireHead', `${fmt.num(used)} B / ${fmt.num(MTU_BYTES)} B`);
+    const meter = $('mtuWireMeter');
+    if (meter) {
+      const usedEl = meter.querySelector('.mtu-used');
+      const freeEl = meter.querySelector('.mtu-free');
+      if (usedEl) {
+        usedEl.style.width = `${pct.toFixed(1)}%`;
+        usedEl.textContent = `${fmt.num(used)} B · ${pct.toFixed(1)}%`;
+      }
+      if (freeEl) freeEl.textContent = `${fmt.num(free)} B headroom`;
+    }
+    setText('mtuLegend', `${fmt.num(used)} B V2 frame vs 4 × 1,232 B = ${fmt.num(MTU_BYTES)} B UDP shred MTU budget (${Math.max(1, Math.ceil(used / 1232))} data shreds). Legacy Ed25519 is 215 B (1 shred); ML-DSA-44 is ~${(used / 215).toFixed(1)}× larger.`);
+  }
+
+  function renderSlotGauge(ms) {
+    const meter = $('mtuSlotMeter');
+    if (!meter) return;
+    const usedEl = meter.querySelector('.mtu-used');
+    const freeEl = meter.querySelector('.mtu-free');
+    if (!Number.isFinite(ms) || ms <= 0) {
+      setText('mtuSlotHead', `— / ${SLOT_TARGET_MS} ms target`);
+      if (usedEl) { usedEl.style.width = '0%'; usedEl.textContent = '—'; }
+      if (freeEl) freeEl.textContent = `${SLOT_TARGET_MS} ms target`;
+      return;
+    }
+    const rounded = Math.round(ms);
+    const pct = Math.min(100, (ms / SLOT_TARGET_MS) * 100);
+    setText('mtuSlotHead', `${rounded} ms / ${SLOT_TARGET_MS} ms target`);
+    if (usedEl) {
+      usedEl.style.width = `${pct.toFixed(1)}%`;
+      usedEl.textContent = `${rounded} ms · ${pct.toFixed(1)}%`;
+    }
+    if (freeEl) {
+      freeEl.textContent = ms <= SLOT_TARGET_MS
+        ? `${Math.round(SLOT_TARGET_MS - ms)} ms margin`
+        : `${Math.round(ms - SLOT_TARGET_MS)} ms over budget`;
+    }
+  }
+
   async function refreshPqTelemetry(force = false) {
     if (!force && Date.now() - lastPqSampleAt < 12000) return;
     lastPqSampleAt = Date.now();
@@ -133,6 +184,7 @@
           avgMs = (secs * 1000) / slots;
           setText('pqSlotMs', `${Math.round(avgMs)} ms (target 200 ms)`);
           setText('pqSlotsWindow', `${fmt.num(slots)} slots / ${secs}s`);
+          renderSlotGauge(avgMs);
         }
       }
 
@@ -158,6 +210,7 @@
           if (tx?.version === 2 && typeof b64 === 'string') {
             const wireBytes = atob(b64).length;
             setText('pqWireObserved', `${fmt.num(wireBytes)} B`);
+            renderWireGauge(wireBytes);
             setText('pqWireRatio', `${(wireBytes / 215).toFixed(1)}× (vs 215 B Ed25519)`);
             const el = $('pqLatestV2');
             if (el) {
@@ -173,6 +226,7 @@
           const first = arch?.transactions?.[0];
           if (first?.txid && first?.wireBytes) {
             setText('pqWireObserved', `${fmt.num(first.wireBytes)} B`);
+            renderWireGauge(first.wireBytes);
             setText('pqWireRatio', `${(first.wireBytes / 215).toFixed(1)}× (vs 215 B Ed25519)`);
             const el = $('pqLatestV2');
             if (el) {
@@ -186,8 +240,131 @@
         setText('pqWireObserved', '3,898 B (standard 1-signer)');
         setText('pqWireRatio', '18.1× (vs 215 B Ed25519)');
         setText('pqLatestV2', 'None archived yet');
+        renderWireGauge(WIRE_DEFAULT);
       }
     } catch {}
+  }
+
+  /* ---------- Ecosystem Fee Loop (70 / 27 / 3) ---------- */
+  const FEE_WALLETS = [
+    { key: 'stakingRewardsPool', label: 'Validators & PQ Delegators', fallbackPct: 70 },
+    { key: 'grantsBountiesWallet', label: 'Grants & Bounties', fallbackPct: 27 },
+    { key: 'foundationWallet', label: 'Foundation & Core Ops', fallbackPct: 3 },
+  ];
+
+  function renderEcoLoop(staking) {
+    const rowsHost = $('ecoLoopRows');
+    if (!rowsHost) return;
+    if (!staking) {
+      rowsHost.innerHTML = '<div class="empty">Staking telemetry unavailable.</div>';
+      return;
+    }
+    const split = staking.splitBps || {};
+    const totalBps = Number(split.validatorsAndDelegators ?? 7000) + Number(split.grantsAndBounties ?? 2700) + Number(split.foundation ?? 300);
+    const wallets = staking.wallets || {};
+    const rows = FEE_WALLETS.map(({ key, label, fallbackPct }) => {
+      const w = wallets[key] || {};
+      const bps = Number(w.shareBps ?? Math.round((fallbackPct * 10000) / 100));
+      const pct = totalBps > 0 ? (bps / totalBps) * 100 : fallbackPct;
+      const address = w.address || '';
+      const balance = w.balanceEdge !== undefined && w.balanceEdge !== null
+        ? `${fmt.edge(w.balanceEdge)} PQSOL`
+        : w.balanceLamports !== undefined && w.balanceLamports !== null
+          ? `${fmt.units(w.balanceLamports, 9, { maxFrac: 6 })} PQSOL`
+          : '—';
+      const addrHtml = isValidAddress(address)
+        ? `${copyPill(address, { short: true, mono: true, title: 'Copy ML-DSA-44 address' })} <a class="tiny" href="${addressLink(address)}">Explorer ↗</a>`
+        : '<span class="muted">—</span>';
+      return `<div class="eco-loop-row">
+        <div class="eco-loop-main">
+          <span class="eco-loop-pct">${escapeHtml(pct.toFixed(0))}%</span>
+          <div>
+            <b>${escapeHtml(label)}</b>
+            <div class="row" style="margin-top:6px">${addrHtml}<span class="badge badge-pq">ML-DSA-44</span></div>
+          </div>
+        </div>
+        <div class="eco-loop-bal">${escapeHtml(balance)}</div>
+      </div>`;
+    }).join('');
+    rowsHost.innerHTML = rows;
+  }
+
+  function renderValidatorsTable(staking) {
+    const host = $('netValidatorsTable');
+    if (!host) return;
+    const validators = Array.isArray(staking?.validators) ? staking.validators : [];
+    setText('netStakeEpoch', staking?.epoch !== undefined && staking?.epoch !== null ? `Epoch ${fmt.slot(staking.epoch)}` : 'Epoch —');
+    if (!validators.length) {
+      host.innerHTML = '<div class="empty">No active validators reported yet.</div>';
+      return;
+    }
+    host.innerHTML = `<table class="table" style="min-width:0">
+      <thead><tr><th>Node / Vote</th><th class="num">Activated stake</th><th>Status</th></tr></thead>
+      <tbody>${validators
+        .map((v) => {
+          const node = v.nodePubkey || '';
+          const vote = v.votePubkey || '';
+          const stake = v.activatedStakeEdge !== undefined && v.activatedStakeEdge !== null
+            ? `${fmt.edge(v.activatedStakeEdge)} PQSOL`
+            : v.activatedStakeLamports !== undefined && v.activatedStakeLamports !== null
+              ? `${fmt.units(v.activatedStakeLamports, 9, { maxFrac: 4 })} PQSOL`
+              : '—';
+          const statusBadge = v.delinquent
+            ? '<span class="badge badge-danger">Delinquent</span>'
+            : '<span class="badge badge-soft-mint">Active</span>';
+          const boot = v.isBootstrap ? ' <span class="badge badge-pq">Bootstrap</span>' : '';
+          return `<tr>
+            <td>
+              ${node ? copyPill(node, { short: true, mono: true, title: 'Copy node pubkey' }) : '—'}
+              <span class="sub">vote ${vote ? copyPill(vote, { short: true, mono: true, title: 'Copy vote pubkey' }) : '—'} · ${Number(v.commission ?? 0)}% commission</span>
+            </td>
+            <td class="num">${escapeHtml(stake)}</td>
+            <td>${statusBadge}${boot}</td>
+          </tr>`;
+        })
+        .join('')}</tbody></table>`;
+  }
+
+  function renderDistributions(staking) {
+    const host = $('netDistributions');
+    if (!host) return;
+    const list = Array.isArray(staking?.recentDistributions) ? staking.recentDistributions : [];
+    if (!list.length) {
+      host.innerHTML = '<div class="empty">No epoch distributions yet — starts when Mainnet fees flow</div>';
+      return;
+    }
+    host.innerHTML = list
+      .slice(0, 12)
+      .map((d) => {
+        const total = d.totalDistributedEdge !== undefined && d.totalDistributedEdge !== null
+          ? `${fmt.edge(d.totalDistributedEdge)} PQSOL`
+          : d.totalDistributedLamports !== undefined
+            ? `${fmt.units(d.totalDistributedLamports, 9, { maxFrac: 4 })} PQSOL`
+            : '—';
+        const txIds = Array.isArray(d.txIds) ? d.txIds.filter(Boolean) : [];
+        const txHtml = txIds.length
+          ? txIds.slice(0, 2).map((sig) => `<a class="tiny mono" href="${txLink(sig)}">${escapeHtml(shortAddr(sig, 6, 6))}</a>`).join(' ')
+          : '';
+        const recipients = d.recipientCount !== undefined && d.recipientCount !== null ? `${fmt.num(d.recipientCount)} recipients` : '';
+        return `<div class="program-row">
+          <b>Epoch ${escapeHtml(d.epoch !== undefined ? fmt.slot(d.epoch) : '—')} · ${escapeHtml(total)}</b>
+          <div class="row"><span class="tiny muted">${escapeHtml([recipients, d.distributedAt ? fmt.time(d.distributedAt) : ''].filter(Boolean).join(' · '))}</span>${txHtml}</div>
+        </div>`;
+      })
+      .join('');
+  }
+
+  async function refreshStaking() {
+    try {
+      const staking = await apiGet('/api/staking');
+      renderEcoLoop(staking);
+      renderValidatorsTable(staking);
+      renderDistributions(staking);
+    } catch {
+      renderEcoLoop(null);
+      renderValidatorsTable(null);
+      renderDistributions(null);
+    }
   }
 
   async function refresh() {
@@ -200,6 +377,7 @@
       renderNetwork(net, status, config);
       refreshBurnSink();
       refreshPqTelemetry(false);
+      refreshStaking();
     } catch (err) {
       $('networkStatus').textContent = 'Unavailable';
       $('networkStatus').className = 'badge badge-danger';

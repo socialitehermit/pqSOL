@@ -140,7 +140,7 @@ export const DATA_DIR = resolvePath(
 );
 export const DB_PATH = resolveDbPath(
   process.env.DB_PATH,
-  path.join(DATA_DIR, "pqsol.db"),
+  path.join(DATA_DIR, "edgenet.db"),
 );
 export const COSIGNER_DB_PATH = resolveDbPath(
   process.env.COSIGNER_DB_PATH,
@@ -209,6 +209,7 @@ export const METADATA_RATE_LIMIT_MAX = num(
 );
 export const API_RATE_LIMIT_MAX = num(process.env.API_RATE_LIMIT_MAX, 300);
 export const NAMES_RATE_LIMIT_MAX = num(process.env.NAMES_RATE_LIMIT_MAX, 30);
+export const STAKING_RATE_LIMIT_MAX = num(process.env.STAKING_RATE_LIMIT_MAX, 60);
 export const RPC_MAX_BATCH = num(process.env.RPC_MAX_BATCH, 10);
 export const RPC_MAX_BODY_BYTES = num(
   process.env.RPC_MAX_BODY_BYTES,

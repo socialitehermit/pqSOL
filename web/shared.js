@@ -1566,6 +1566,8 @@
       const active = isRouteActive(item.href, path);
       return `<a class="nav-link${active ? ' active' : ''}" href="${item.href}"${active ? ' aria-current="page"' : ''}>${escapeHtml(item.label)}</a>`;
     }).join('');
+    const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+    const kbdLabel = isMac ? '⌘K' : 'Ctrl K';
     header.className = 'site-header';
     header.innerHTML = `<div class="wrap bar">
   ${brandHtml()}
@@ -1573,7 +1575,30 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
   </button>
   <nav class="nav-links" id="mainNav" aria-label="Primary">${navHtml}</nav>
-  <a class="nav-status" id="navSlot" href="/network" title="Current PQSOL slot">Slot —</a>
+  <button type="button" class="nav-finder-btn" id="finderOpen" aria-label="Quick search (${kbdLabel})" title="Quick jump (${kbdLabel})">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+    <span>Jump</span>
+    <kbd>${kbdLabel}</kbd>
+  </button>
+  <div class="nav-slot-wrap" id="navSlotWrap">
+    <a class="nav-status" id="navSlot" href="/network" title="Current PQSOL slot">Slot —</a>
+    <div class="wire-popover" id="wirePopover" role="region" aria-label="Live chain telemetry">
+      <div class="wire-pop-head">
+        <span>PQSOL Agave 5 L1</span>
+        <span class="wire-pop-badge" id="wirePopState"><i></i>Syncing</span>
+      </div>
+      <dl class="wire-pop-grid">
+        <div><dt>Head slot</dt><dd id="wirePopSlot">—</dd></div>
+        <div><dt>Slot time</dt><dd id="wirePopMs">—</dd></div>
+        <div><dt>Finality lag</dt><dd id="wirePopLag">—</dd></div>
+        <div><dt>Validators</dt><dd id="wirePopVals">—</dd></div>
+      </dl>
+      <div class="wire-pop-actions">
+        <button type="button" class="wire-pop-copy" data-copy="${escapeHtml(rpcUrl())}">Copy RPC URL</button>
+        <a class="wire-pop-link" href="/network">Telemetry →</a>
+      </div>
+    </div>
+  </div>
   <div class="nav-wallet is-blue" id="navWallet">
     <a class="wallet-button" id="walletPill" href="/wallet" aria-label="Wallet">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 8V5a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V6"/><path d="M21 12h-5a2 2 0 0 0 0 4h5"/></svg>
@@ -1595,6 +1620,459 @@
     document.addEventListener('click', (event) => {
       if (expanded() && !header.contains(event.target)) toggle.setAttribute('aria-expanded', 'false');
     });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* #8 Global ⌘K Quick Finder (<dialog>)                                */
+  /* ------------------------------------------------------------------ */
+
+  const FINDER_STATIC = [
+    { group: 'Apps', title: 'Markets', desc: 'Live bonding curves and locked AMM pools', href: '/markets', tag: 'App' },
+    { group: 'Apps', title: 'Launchpad', desc: 'Launch a fixed-supply token in native $PQSOL', href: '/launchpad', tag: 'App' },
+    { group: 'Apps', title: 'Bridge', desc: '1:1 Solana Mainnet SPL ↔ native PQSOL bridge', href: '/bridge', tag: 'App' },
+    { group: 'Apps', title: 'Cadence Schedules', desc: 'On-chain recurring transfers signed with ML-DSA-44', href: '/schedules', tag: 'App' },
+    { group: 'Apps', title: '.pq Names', desc: 'Human-readable post-quantum name registry', href: '/names', tag: 'App' },
+    { group: 'Apps', title: 'PQ Wallet', desc: 'Create or unlock an ML-DSA-44 self-custody wallet', href: '/wallet', tag: 'App' },
+    { group: 'Apps', title: 'PQScan Explorer', desc: 'Inspect blocks, accounts, and 0x82 V2 wire proofs', href: '/explorer', tag: 'App' },
+    { group: 'Apps', title: 'Ecosystem', desc: 'All live protocols and tools on PQSOL', href: '/ecosystem', tag: 'Directory' },
+    { group: 'Apps', title: 'Network Telemetry', desc: 'Live 200ms block times, validators, and MTU budget', href: '/network', tag: 'Status' },
+    { group: 'Docs', title: 'Docs overview', desc: 'RPC endpoints, V2 wire format, and protocol specs', href: '/docs', tag: 'Docs' },
+    { group: 'Docs', title: 'Run a PQSOL node', desc: 'Join consensus with Agave 5 and Alpenglow', href: '/docs#node', tag: 'Docs' },
+    { group: 'Docs', title: 'Zero-dep pqsol.mjs starter', desc: 'Verify a live ML-DSA-44 block from your terminal', href: '/docs#sdk', tag: 'Docs' },
+    { group: 'Docs', title: 'Bridge transparency', desc: 'Vault PDAs, 2-of-2 signers, and replay protection', href: '/docs#bridge', tag: 'Docs' },
+  ];
+
+  function initFinder() {
+    if (!hasDOM || document.getElementById('pqFinder')) return;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'pqFinder';
+    dialog.className = 'pq-finder';
+    dialog.setAttribute('aria-label', 'Quick finder');
+    dialog.innerHTML = `<div class="pq-finder-shell">
+  <div class="pq-finder-head">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+    <input type="text" role="searchbox" class="pq-finder-input" id="pqFinderInput" placeholder="Jump to app, market, alice.pq, address, V2 tx ID, or slot…" autocomplete="off" spellcheck="false" />
+    <button type="button" class="pq-finder-close" id="pqFinderClose" aria-label="Close">ESC</button>
+  </div>
+  <div class="pq-finder-list" id="pqFinderList" role="listbox"></div>
+  <div class="pq-finder-foot">
+    <span>↑↓ move · ↵ open</span>
+    <span>Supports .pq names, 64-hex V2 tx IDs, addresses &amp; slots</span>
+  </div>
+</div>`;
+    document.body.append(dialog);
+
+    const input = document.getElementById('pqFinderInput');
+    const list = document.getElementById('pqFinderList');
+    const closeBtn = document.getElementById('pqFinderClose');
+    let dynamicMarkets = [];
+    let marketsLoaded = false;
+    let selectedIndex = 0;
+
+    async function ensureMarkets() {
+      if (marketsLoaded) return;
+      marketsLoaded = true;
+      try {
+        const res = await apiGet('/api/markets', { timeout: 6000 });
+        const rows = Array.isArray(res?.markets) ? res.markets : Array.isArray(res) ? res : [];
+        dynamicMarkets = rows.slice(0, 40).map((m) => ({
+          group: 'Markets',
+          title: `${m.symbol || 'TOKEN'} · ${m.name || shortAddr(m.mint)}`,
+          desc: m.graduated ? 'Locked AMM pool' : `Bonding curve · ${shortAddr(m.mint)}`,
+          href: coinLink(m.mint),
+          tag: m.graduated ? 'AMM' : 'Curve',
+          search: `${m.symbol || ''} ${m.name || ''} ${m.mint || ''}`.toLowerCase(),
+        }));
+        if (dialog.open) render(input.value);
+      } catch {
+        marketsLoaded = false;
+      }
+    }
+
+    function directMatches(raw) {
+      const q = String(raw || '').trim();
+      if (!q) return [];
+      const out = [];
+      if (/^[a-z0-9][a-z0-9-]{0,31}\.pq$/i.test(q)) {
+        const clean = q.toLowerCase();
+        out.push({
+          group: 'Direct lookup',
+          title: clean,
+          desc: 'Resolve or register in .pq Names',
+          href: `/names?q=${encodeURIComponent(clean.replace(/\.pq$/, ''))}`,
+          tag: '.pq',
+        });
+      }
+      if (/^\d{1,12}$/.test(q)) {
+        out.push({
+          group: 'Direct lookup',
+          title: `Slot #${fmt.slot(q)}`,
+          desc: 'Inspect block in PQScan Explorer',
+          href: `/explorer/block/${encodeURIComponent(q)}`,
+          tag: 'Block',
+        });
+      }
+      if (isValidSignature(q)) {
+        out.push({
+          group: 'Direct lookup',
+          title: shortSig(q, 10, 10),
+          desc: isV2TxId(q) ? 'Open V2 ML-DSA-44 transaction & wire verifier' : 'Open transaction in PQScan Explorer',
+          href: txLink(q),
+          tag: isV2TxId(q) ? 'V2 Tx' : 'Tx',
+        });
+      } else if (isValidAddress(q)) {
+        out.push({
+          group: 'Direct lookup',
+          title: shortAddr(q, 8, 8),
+          desc: 'Inspect account or PDA in PQScan Explorer',
+          href: addressLink(q),
+          tag: 'Address',
+        });
+      }
+      return out;
+    }
+
+    function render(rawQuery) {
+      const q = String(rawQuery || '').trim().toLowerCase();
+      const terms = q ? q.split(/\s+/).filter(Boolean) : [];
+      const pool = [...directMatches(rawQuery), ...FINDER_STATIC, ...dynamicMarkets];
+      const filtered = terms.length
+        ? pool.filter((item) => {
+            if (item.group === 'Direct lookup') return true;
+            const hay = item.search || `${item.title} ${item.desc} ${item.group} ${item.tag}`.toLowerCase();
+            return terms.every((t) => hay.includes(t));
+          })
+        : pool.slice(0, 18);
+
+      if (!filtered.length) {
+        list.innerHTML = `<div class="pq-finder-empty">No matches for “${escapeHtml(rawQuery)}”. Try an app name, .pq handle, address, slot, or 64-hex V2 tx ID.</div>`;
+        selectedIndex = 0;
+        return;
+      }
+
+      if (selectedIndex >= filtered.length) selectedIndex = 0;
+      let html = '';
+      let lastGroup = '';
+      filtered.forEach((item, idx) => {
+        if (item.group !== lastGroup) {
+          lastGroup = item.group;
+          html += `<div class="pq-finder-group">${escapeHtml(item.group)}</div>`;
+        }
+        html += `<a class="pq-finder-item${idx === selectedIndex ? ' is-selected' : ''}" role="option" aria-selected="${idx === selectedIndex ? 'true' : 'false'}" data-idx="${idx}" href="${escapeHtml(item.href)}">
+  <span class="pq-finder-item-main"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.desc)}</small></span>
+  <span class="pq-finder-tag">${escapeHtml(item.tag)}</span>
+</a>`;
+      });
+      list.innerHTML = html;
+    }
+
+    function updateSelection(next) {
+      const items = [...list.querySelectorAll('.pq-finder-item')];
+      if (!items.length) return;
+      selectedIndex = ((next % items.length) + items.length) % items.length;
+      items.forEach((el, i) => {
+        const active = i === selectedIndex;
+        el.classList.toggle('is-selected', active);
+        el.setAttribute('aria-selected', active ? 'true' : 'false');
+        if (active) el.scrollIntoView({ block: 'nearest' });
+      });
+    }
+
+    function openFinder() {
+      if (dialog.open) return;
+      selectedIndex = 0;
+      input.value = '';
+      render('');
+      dialog.showModal();
+      input.focus();
+      ensureMarkets();
+    }
+
+    const trigger = document.getElementById('finderOpen');
+    if (trigger) trigger.addEventListener('click', openFinder);
+    closeBtn.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) dialog.close();
+    });
+    input.addEventListener('input', () => {
+      selectedIndex = 0;
+      render(input.value);
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        dialog.close();
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        updateSelection(selectedIndex + 1);
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        updateSelection(selectedIndex - 1);
+      } else if (event.key === 'Enter') {
+        const active = list.querySelector('.pq-finder-item.is-selected') || list.querySelector('.pq-finder-item');
+        if (active) {
+          event.preventDefault();
+          dialog.close();
+          window.location.href = active.getAttribute('href');
+        }
+      }
+    });
+    document.addEventListener('keydown', (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        if (dialog.open) dialog.close();
+        else openFinder();
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* #1 Shared mempool-style FLIP live block strip                       */
+  /* ------------------------------------------------------------------ */
+
+  function mountBlockStrip(host, options = {}) {
+    if (!hasDOM || !host) return { destroy() {} };
+    const keep = Math.max(4, Math.min(18, Number(options.keep) || 10));
+    const title = options.title || 'Live block stream';
+    const reduceMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const SLIDE_MS = 560;
+    const EASE = 'cubic-bezier(0.2, 0.7, 0.2, 1)';
+    const VISUAL_INTERVAL_MS = Number(options.visualIntervalMs) || 650;
+
+    host.innerHTML = `<section class="pq-strip-shell" aria-label="${escapeHtml(title)}">
+  <div class="pq-strip-head">
+    <span class="pq-strip-title"><i class="pq-strip-dot" aria-hidden="true"></i>${escapeHtml(title)}</span>
+    <span class="pq-strip-summary" data-strip-summary>Connecting to Agave 5…</span>
+  </div>
+  <div class="pq-strip" role="region" aria-label="Latest PQSOL slots, newest first">
+    <div class="pq-strip-pending">
+      <span class="pq-strip-slot">Next slot</span>
+      <div class="pq-cube is-pending" data-strip-pending>
+        <b>#—</b>
+        <span>Alpenglow 200ms</span>
+        <span class="pq-strip-prog" aria-hidden="true"><i data-strip-bar></i></span>
+      </div>
+      <span class="pq-strip-meta" data-strip-clock>target 200ms</span>
+    </div>
+    <div class="pq-strip-divider" aria-hidden="true"></div>
+    <ol class="pq-strip-track" data-strip-track></ol>
+  </div>
+</section>`;
+
+    const track = host.querySelector('[data-strip-track]');
+    const pendingBox = host.querySelector('[data-strip-pending]');
+    const pendingBar = host.querySelector('[data-strip-bar]');
+    const pendingClock = host.querySelector('[data-strip-clock]');
+    const summaryEl = host.querySelector('[data-strip-summary]');
+
+    let destroyed = false;
+    let ws = null;
+    let reconnectTimer = null;
+    let pollTimer = null;
+    let tickTimer = null;
+    let headSlot = null;
+    let lastAddedAt = 0;
+    let slotStartedAt = performance.now();
+    let avgSlotMs = 200;
+    let blocks = [];
+    const v2Slots = new Set();
+
+    function makeItemHtml(b) {
+      const slotStr = fmt.slot(b.slot);
+      const isV2 = Boolean(b.hasV2 || v2Slots.has(Number(b.slot)));
+      const txText = b.txCount === null || b.txCount === undefined ? (isV2 ? 'V2 ML-DSA' : 'finalized') : `${b.txCount} ${b.txCount === 1 ? 'tx' : 'txs'}`;
+      const ageText = b.ts ? timeAgo(b.ts) : 'just now';
+      return `<li class="pq-strip-item" data-slot="${b.slot}">
+  <a class="pq-strip-slot" href="/explorer/block/${b.slot}">#${slotStr}</a>
+  <a class="pq-cube${isV2 ? ' has-v2' : ''}" href="/explorer/block/${b.slot}" aria-label="Slot ${slotStr}">
+    <b>${isV2 ? '0x82 V2' : 'Agave 5'}</b>
+    <span>${escapeHtml(txText)}</span>
+    <span>${b.ms ? `${Math.round(b.ms)}ms` : '~200ms'}</span>
+  </a>
+  <span class="pq-strip-meta" data-ts="${b.ts || Date.now()}">${escapeHtml(ageText)}</span>
+</li>`;
+    }
+
+    function updatePending() {
+      if (!pendingBox) return;
+      const next = headSlot !== null ? headSlot + 1 : null;
+      const bEl = pendingBox.querySelector('b');
+      if (bEl) bEl.textContent = next !== null ? `#${fmt.slot(next)}` : '#—';
+      if (summaryEl && headSlot !== null) {
+        summaryEl.textContent = `Slot #${fmt.slot(headSlot)} · ~${Math.round(avgSlotMs)}ms/slot · V2 active`;
+      }
+    }
+
+    function pushBlock(slotNum, meta = {}) {
+      const s = Number(slotNum);
+      if (!Number.isFinite(s) || s <= 0) return;
+      if (headSlot !== null && s <= headSlot) return;
+      const prev = headSlot;
+      headSlot = s;
+      const now = performance.now();
+      if (prev !== null && s > prev) {
+        const dt = (now - slotStartedAt) / Math.max(1, s - prev);
+        if (dt >= 80 && dt <= 2500) avgSlotMs = avgSlotMs * 0.78 + dt * 0.22;
+      }
+      slotStartedAt = now;
+      updatePending();
+
+      // Throttle visual cube insertions so 200ms slots feel crisp instead of frantic
+      if (blocks.length > 0 && now - lastAddedAt < VISUAL_INTERVAL_MS && !meta.force) return;
+      lastAddedAt = now;
+
+      const entry = {
+        slot: s,
+        txCount: meta.txCount ?? null,
+        hasV2: Boolean(meta.hasV2 || v2Slots.has(s)),
+        ms: avgSlotMs,
+        ts: meta.ts || Date.now(),
+      };
+
+      const before = new Map();
+      for (const li of track.children) before.set(li, li.getBoundingClientRect().left);
+      const fromLeft = pendingBox ? pendingBox.getBoundingClientRect().left : 0;
+
+      blocks = [entry, ...blocks.filter((x) => x.slot !== s)].slice(0, keep);
+      const tpl = document.createElement('template');
+      tpl.innerHTML = makeItemHtml(entry);
+      const item = tpl.content.firstElementChild;
+      track.prepend(item);
+      while (track.children.length > keep) track.lastElementChild.remove();
+
+      if (reduceMotion || typeof item.animate !== 'function' || blocks.length < 2) return;
+      for (const [li, oldLeft] of before) {
+        if (!li.isConnected) continue;
+        const dx = oldLeft - li.getBoundingClientRect().left;
+        if (dx) li.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], { duration: SLIDE_MS, easing: EASE });
+      }
+      const cube = item.querySelector('.pq-cube');
+      if (cube) {
+        const dx = fromLeft - cube.getBoundingClientRect().left;
+        if (Math.abs(dx) > 4 && Math.abs(dx) < 600) {
+          item.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], { duration: SLIDE_MS, easing: EASE });
+        }
+        if (!entry.hasV2) {
+          cube.animate(
+            [
+              { backgroundColor: '#0044ff', color: '#ffffff', borderColor: '#0044ff' },
+              { backgroundColor: '#0044ff', color: '#ffffff', borderColor: '#0044ff', offset: 0.35 },
+              { backgroundColor: '#f6f8ff', color: '#000000', borderColor: '#000000' },
+            ],
+            { duration: SLIDE_MS + 140, easing: 'linear' },
+          );
+        }
+      }
+    }
+
+    async function seed() {
+      try {
+        const [netRes, pqRes, samplesRes] = await Promise.allSettled([
+          apiGet('/api/network', { timeout: 6000 }),
+          apiGet('/api/pq/recent?limit=12', { timeout: 6000 }),
+          rpcCall('getRecentPerformanceSamples', [4], { timeout: 6000 }),
+        ]);
+        if (destroyed) return;
+        if (pqRes.status === 'fulfilled' && Array.isArray(pqRes.value?.transactions)) {
+          for (const tx of pqRes.value.transactions) {
+            if (tx && tx.slot) v2Slots.add(Number(tx.slot));
+          }
+        }
+        if (samplesRes.status === 'fulfilled' && Array.isArray(samplesRes.value) && samplesRes.value.length) {
+          let totalSlots = 0;
+          let totalSecs = 0;
+          for (const s of samplesRes.value) {
+            if (s && s.numSlots > 0 && s.samplePeriodSecs > 0) {
+              totalSlots += Number(s.numSlots);
+              totalSecs += Number(s.samplePeriodSecs);
+            }
+          }
+          if (totalSlots > 0 && totalSecs > 0) avgSlotMs = (totalSecs * 1000) / totalSlots;
+        }
+        const net = netRes.status === 'fulfilled' ? netRes.value : null;
+        const tip = Number(net?.slot);
+        if (Number.isFinite(tip) && tip > 0) {
+          const initial = [];
+          const step = 3;
+          for (let i = keep - 1; i >= 0; i--) {
+            const s = Math.max(1, tip - i * step);
+            initial.push({
+              slot: s,
+              txCount: null,
+              hasV2: v2Slots.has(s),
+              ms: avgSlotMs,
+              ts: Date.now() - i * step * avgSlotMs,
+            });
+          }
+          headSlot = tip;
+          blocks = initial.reverse();
+          track.innerHTML = blocks.map(makeItemHtml).join('');
+          lastAddedAt = performance.now();
+          updatePending();
+        }
+      } catch {}
+    }
+
+    function connectWs() {
+      if (destroyed || typeof WebSocket === 'undefined') return;
+      try {
+        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(`${proto}//${location.host}/rpc`);
+        ws.addEventListener('open', () => {
+          if (destroyed) return;
+          ws.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'slotSubscribe', params: [] }));
+        });
+        ws.addEventListener('message', (ev) => {
+          if (destroyed || document.hidden) return;
+          try {
+            const msg = JSON.parse(ev.data);
+            const slot = msg?.params?.result?.slot;
+            if (slot != null) pushBlock(slot);
+          } catch {}
+        });
+        ws.addEventListener('close', () => {
+          ws = null;
+          if (!destroyed) reconnectTimer = setTimeout(connectWs, 4000);
+        });
+        ws.addEventListener('error', () => {
+          try { ws && ws.close(); } catch {}
+        });
+      } catch {}
+    }
+
+    tickTimer = setInterval(() => {
+      if (destroyed || document.hidden) return;
+      const elapsed = Math.max(0, performance.now() - slotStartedAt);
+      const pct = Math.min(100, (elapsed / Math.max(120, avgSlotMs)) * 100);
+      if (pendingBar) pendingBar.style.width = `${pct.toFixed(0)}%`;
+      if (pendingClock) pendingClock.textContent = `${Math.min(Math.round(elapsed), Math.round(avgSlotMs))} / ${Math.round(avgSlotMs)}ms`;
+      for (const el of track.querySelectorAll('.pq-strip-meta[data-ts]')) {
+        el.textContent = timeAgo(Number(el.dataset.ts));
+      }
+    }, 80);
+
+    pollTimer = setInterval(async () => {
+      if (destroyed || document.hidden || (ws && ws.readyState === 1)) return;
+      try {
+        const slot = await rpcCall('getSlot', [{ commitment: 'confirmed' }], { timeout: 5000 });
+        if (slot != null) pushBlock(slot);
+      } catch {}
+    }, 1500);
+
+    seed().then(() => {
+      if (!destroyed) connectWs();
+    });
+
+    return {
+      pushBlock,
+      destroy() {
+        destroyed = true;
+        clearInterval(tickTimer);
+        clearInterval(pollTimer);
+        clearTimeout(reconnectTimer);
+        try { ws && ws.close(); } catch {}
+      },
+    };
   }
 
   function initFooter() {
@@ -1636,13 +2114,53 @@
   async function refreshSharedStatus() {
     if (!hasDOM) return;
     try {
-      const results = await Promise.allSettled([apiGet('/api/network'), apiGet('/api/bridge/status')]);
+      const results = await Promise.allSettled([
+        apiGet('/api/network'),
+        apiGet('/api/bridge/status'),
+        rpcCall('getRecentPerformanceSamples', [3], { timeout: 6000 }),
+      ]);
       const net = results[0].status === 'fulfilled' ? results[0].value : null;
       const status = results[1].status === 'fulfilled' ? results[1].value : null;
+      const samples = results[2].status === 'fulfilled' && Array.isArray(results[2].value) ? results[2].value : null;
+      const online = net?.slot != null && net.status !== 'error';
       const slotEl = document.getElementById('navSlot');
       if (slotEl) {
         slotEl.textContent = net?.slot != null ? `Slot ${fmt.slot(net.slot)}` : 'Slot unavailable';
-        slotEl.classList.toggle('online', net?.slot != null && net.status !== 'error');
+        slotEl.classList.toggle('online', online);
+      }
+      // #9 Populate header live Slot / RPC popover
+      const popState = document.getElementById('wirePopState');
+      const popSlot = document.getElementById('wirePopSlot');
+      const popMs = document.getElementById('wirePopMs');
+      const popLag = document.getElementById('wirePopLag');
+      const popVals = document.getElementById('wirePopVals');
+      if (popState) popState.innerHTML = `<i></i>${online ? 'Live' : 'Offline'}`;
+      if (popSlot) popSlot.textContent = net?.slot != null ? `#${fmt.slot(net.slot)}` : '—';
+      if (popMs) {
+        let msText = '~200 ms';
+        if (samples && samples.length) {
+          let totalSlots = 0;
+          let totalSecs = 0;
+          for (const s of samples) {
+            if (s && s.numSlots > 0 && s.samplePeriodSecs > 0) {
+              totalSlots += Number(s.numSlots);
+              totalSecs += Number(s.samplePeriodSecs);
+            }
+          }
+          if (totalSlots > 0 && totalSecs > 0) msText = `${Math.round((totalSecs * 1000) / totalSlots)} ms`;
+        }
+        popMs.textContent = msText;
+      }
+      if (popLag) {
+        const lag =
+          net?.slot != null && net?.finalizedSlot != null
+            ? Math.max(0, Number(net.slot) - Number(net.finalizedSlot))
+            : null;
+        popLag.textContent = lag !== null ? `${lag} ${lag === 1 ? 'slot' : 'slots'}` : '1 slot';
+      }
+      if (popVals) {
+        const vCount = net?.validators?.active ?? net?.validatorCount ?? (Array.isArray(net?.validators) ? net.validators.length : null);
+        popVals.textContent = vCount != null ? `${vCount} active` : 'Agave 5';
       }
       const mint = (net && net.mainnetMint) || (status && status.mainnetMint) || '';
       const vault = (status && status.bridgeVaultPda) || '';
@@ -1782,10 +2300,273 @@
 
   let sharedBooted = false;
 
+  /* ------------------------------------------------------------------ */
+  /* Immersive moving blue-pixel backdrop for on-chain PQSOL apps       */
+  /* Derived from the BitoField FBM/grid shader architecture (ONE),     */
+  /* implemented in zero-dependency WebGL1 with 2D-canvas fallback.     */
+  /* ------------------------------------------------------------------ */
+
+  const ONCHAIN_APP_CLASSES = [
+    'page-launchpad',
+    'page-markets',
+    'page-coin',
+    'page-bridge',
+    'page-schedules',
+    'page-names',
+    'page-wallet',
+    'page-explorer',
+  ];
+
+  function initAppBackdrop() {
+    if (!hasDOM || !document.body) return;
+    const isApp = ONCHAIN_APP_CLASSES.some((cls) => document.body.classList.contains(cls));
+    if (!isApp) return;
+    document.body.classList.add('is-onchain-app');
+    if (document.querySelector('.pq-app-field')) return;
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'pq-app-field';
+    canvas.setAttribute('aria-hidden', 'true');
+    document.body.prepend(canvas);
+
+    const reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
+
+    const VS = `
+      attribute vec2 aPos;
+      varying vec2 vUv;
+      void main() {
+        vUv = aPos * 0.5 + 0.5;
+        gl_Position = vec4(aPos, 0.0, 1.0);
+      }
+    `;
+
+    // Layered drifting FBM Perlin field quantized into crisp moving cobalt-blue square pixels,
+    // reacting smoothly to time and pointer proximity.
+    const FS = `
+      precision highp float;
+      uniform float uTime;
+      uniform vec2 uResolution;
+      uniform vec2 uMouse;
+      uniform float uPixelSize;
+      uniform float uAspect;
+      varying vec2 vUv;
+
+      const float PI = 3.14159265359;
+
+      vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+      vec4 permute(vec4 x) { return mod289(((x * 34.0) + 1.0) * x); }
+      vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+      vec2 fade(vec2 t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
+
+      float cnoise(vec2 P) {
+        vec4 Pi = floor(P.xyxy) + vec4(0.0, 0.0, 1.0, 1.0);
+        vec4 Pf = fract(P.xyxy) - vec4(0.0, 0.0, 1.0, 1.0);
+        Pi = mod289(Pi);
+        vec4 ix = Pi.xzxz;
+        vec4 iy = Pi.yyww;
+        vec4 fx = Pf.xzxz;
+        vec4 fy = Pf.yyww;
+        vec4 i = permute(permute(ix) + iy);
+        vec4 gx = fract(i * (1.0 / 41.0)) * 2.0 - 1.0;
+        vec4 gy = abs(gx) - 0.5;
+        vec4 tx = floor(gx + 0.5);
+        gx = gx - tx;
+        vec2 g00 = vec2(gx.x, gy.x);
+        vec2 g10 = vec2(gx.y, gy.y);
+        vec2 g01 = vec2(gx.z, gy.z);
+        vec2 g11 = vec2(gx.w, gy.w);
+        vec4 norm = taylorInvSqrt(vec4(dot(g00, g00), dot(g01, g01), dot(g10, g10), dot(g11, g11)));
+        g00 *= norm.x; g01 *= norm.y; g10 *= norm.z; g11 *= norm.w;
+        float n00 = dot(g00, vec2(fx.x, fy.x));
+        float n10 = dot(g10, vec2(fx.y, fy.y));
+        float n01 = dot(g01, vec2(fx.z, fy.z));
+        float n11 = dot(g11, vec2(fx.w, fy.w));
+        vec2 fadeXY = fade(Pf.xy);
+        vec2 nx = mix(vec2(n00, n01), vec2(n10, n11), fadeXY.x);
+        return 2.3 * mix(nx.x, nx.y, fadeXY.y);
+      }
+
+      float fbm(vec2 p) {
+        float value = 0.0;
+        float amp = 0.58;
+        for (int i = 0; i < 3; i++) {
+          value += amp * (0.5 + 0.5 * cnoise(p));
+          p *= 1.85;
+          amp *= 0.48;
+        }
+        return value;
+      }
+
+      void main() {
+        float grid = floor(uPixelSize);
+        vec2 frag = gl_FragCoord.xy;
+        vec2 cell = floor(frag / grid);
+        vec2 cellUv = (cell + 0.5) * grid / uResolution;
+        vec2 local = fract(frag / grid) * 2.0 - 1.0;
+
+        // Smaller, tighter organic clusters moving slowly across the viewport
+        vec2 p = vec2(cellUv.x * uAspect, cellUv.y) * 2.4;
+        float waveA = fbm(p - vec2(uTime * 0.028, uTime * 0.015));
+        float waveB = fbm(p * 1.9 + vec2(uTime * 0.020, -uTime * 0.024));
+
+        // Gentle radial pointer lift
+        vec2 cp = vec2(cellUv.x * uAspect, cellUv.y);
+        vec2 mp = vec2(uMouse.x * uAspect, uMouse.y);
+        float dist = distance(cp, mp) / 0.36;
+        float wake = dist < 1.0 ? 0.16 * (0.5 + 0.5 * cos(dist * PI)) : 0.0;
+
+        float tone = clamp(waveA * 0.65 + waveB * 0.35 + wake, 0.0, 1.0);
+
+        // 3 tight tonal shades of the exact same PQSOL cobalt hue (R=0, same G/B ratio)
+        vec3 grout = vec3(0.000, 0.082, 0.355); // #00155b dark cobalt grout
+        vec3 step1 = vec3(0.000, 0.165, 0.655); // #002aa7 deeper shade
+        vec3 step2 = vec3(0.000, 0.220, 0.835); // #0038d5 mid shade
+        vec3 step3 = vec3(0.000, 0.278, 1.000); // #0047ff core PQSOL cobalt
+
+        vec3 pixelCol = tone < 0.45 ? step1 : (tone < 0.57 ? step2 : step3);
+
+        // Fixed uniform square tile size (zero thickness change) with thick dark grout
+        float d = max(abs(local.x), abs(local.y));
+        vec3 col = d < 0.68 ? pixelCol : grout;
+
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `;
+
+    function run2DFallback() {
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx) return;
+      let w = 0, h = 0, raf = 0;
+      const palette = ['#03124a', '#042a9e', '#0044ff', '#3d7eff', '#94c2ff'];
+      const resize = () => {
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        w = Math.max(1, window.innerWidth);
+        h = Math.max(1, window.innerHeight);
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      };
+      resize();
+      window.addEventListener('resize', resize, { passive: true });
+      const draw = (ms) => {
+        const t = reducedMotion ? 0 : ms * 0.001;
+        const step = 16;
+        ctx.fillStyle = palette[0];
+        ctx.fillRect(0, 0, w, h);
+        for (let y = 0; y < h; y += step) {
+          for (let x = 0; x < w; x += step) {
+            const v = Math.sin(x * 0.014 - t * 0.7) * Math.cos(y * 0.014 + t * 0.45)
+              + Math.sin((x + y) * 0.009 - t * 0.55) * 0.6;
+            const lvl = v > 1.05 ? 4 : v > 0.55 ? 3 : v > 0.05 ? 2 : v > -0.45 ? 1 : 0;
+            if (!lvl) continue;
+            const sz = lvl >= 3 ? 12 : lvl === 2 ? 10 : 7;
+            const pad = (step - sz) * 0.5;
+            ctx.fillStyle = palette[lvl];
+            ctx.fillRect(x + pad, y + pad, sz, sz);
+          }
+        }
+        if (!reducedMotion && !document.hidden) raf = requestAnimationFrame(draw);
+      };
+      raf = requestAnimationFrame(draw);
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && !reducedMotion) raf = requestAnimationFrame(draw);
+        else cancelAnimationFrame(raf);
+      });
+    }
+
+    if (!gl) {
+      run2DFallback();
+      return;
+    }
+
+    function compile(type, src) {
+      const sh = gl.createShader(type);
+      if (!sh) return null;
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh);
+        return null;
+      }
+      return sh;
+    }
+
+    const vs = compile(gl.VERTEX_SHADER, VS);
+    const fs = compile(gl.FRAGMENT_SHADER, FS);
+    const prog = vs && fs ? gl.createProgram() : null;
+    if (!prog) {
+      run2DFallback();
+      return;
+    }
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      run2DFallback();
+      return;
+    }
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const locPos = gl.getAttribLocation(prog, 'aPos');
+    gl.enableVertexAttribArray(locPos);
+    gl.vertexAttribPointer(locPos, 2, gl.FLOAT, false, 0, 0);
+
+    const uTime = gl.getUniformLocation(prog, 'uTime');
+    const uRes = gl.getUniformLocation(prog, 'uResolution');
+    const uMouse = gl.getUniformLocation(prog, 'uMouse');
+    const uPx = gl.getUniformLocation(prog, 'uPixelSize');
+    const uAspect = gl.getUniformLocation(prog, 'uAspect');
+
+    let mx = 0.5, my = 0.5, tmx = 0.5, tmy = 0.5;
+    let raf = 0;
+    const startAt = performance.now();
+
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform2f(uRes, canvas.width, canvas.height);
+      gl.uniform1f(uAspect, w / h);
+      gl.uniform1f(uPx, Math.max(12, Math.round(14 * dpr)));
+    };
+
+    window.addEventListener('resize', resize, { passive: true });
+    window.addEventListener('pointermove', (e) => {
+      tmx = e.clientX / Math.max(1, window.innerWidth);
+      tmy = 1 - e.clientY / Math.max(1, window.innerHeight);
+    }, { passive: true });
+
+    resize();
+
+    const frame = (now) => {
+      mx += (tmx - mx) * 0.08;
+      my += (tmy - my) * 0.08;
+      gl.uniform1f(uTime, reducedMotion ? 1.2 : (now - startAt) * 0.001);
+      gl.uniform2f(uMouse, mx, my);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      if (!reducedMotion && !document.hidden) raf = requestAnimationFrame(frame);
+    };
+
+    raf = requestAnimationFrame(frame);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && !reducedMotion) raf = requestAnimationFrame(frame);
+      else cancelAnimationFrame(raf);
+    });
+  }
+
   function initShared() {
     if (!hasDOM || sharedBooted) return;
     sharedBooted = true;
+    initAppBackdrop();
     initHeader();
+    initFinder();
     initFooter();
     initMintStrip();
     ensureToastStack();
@@ -1833,6 +2614,93 @@
   if (hasDOM) {
     if (document.readyState === 'loading') document.addEventListener('readystatechange', initShared, { once: true });
     else initShared();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Native stake transaction builders                                   */
+  /* ------------------------------------------------------------------ */
+
+  const STAKE_PROGRAM_ID = 'Stake11111111111111111111111111111111111111';
+  const STAKE_ACCOUNT_RENT_LAMPORTS = 2_282_880n;
+
+  function stakePublicKey(sdk, value, label) {
+    try {
+      return value instanceof sdk.PublicKey ? value : new sdk.PublicKey(String(value || ''));
+    } catch {
+      throw new Error(`Invalid ${label}.`);
+    }
+  }
+
+  function mergeStakeTransactions(sdk, feePayer, blockhash, parts) {
+    const tx = new sdk.Transaction();
+    tx.feePayer = feePayer;
+    tx.recentBlockhash = blockhash;
+    for (const part of parts) tx.add(...part.instructions);
+    return tx;
+  }
+
+  async function buildDelegateStakeTx(options = {}) {
+    const { payer, votePubkey, lamports } = options;
+    if (!isValidAddress(payer)) throw new Error('Connect a wallet first.');
+    if (!isValidAddress(votePubkey)) throw new Error('Select a validator vote account.');
+    const amount = toU64(lamports, 'lamports');
+    const rentLamports = toU64(options.rentLamports ?? STAKE_ACCOUNT_RENT_LAMPORTS, 'rentLamports');
+    if (amount < 1_000_000_000n) throw new Error('Minimum delegation is 1 PQSOL.');
+    const total = amount + rentLamports;
+    if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Delegation amount is too large.');
+    const sdk = await loadSolanaWeb3();
+    const payerPk = stakePublicKey(sdk, payer, 'payer address');
+    const votePk = stakePublicKey(sdk, votePubkey, 'validator vote account');
+    const stakeKeypair = sdk.Keypair.generate();
+    const createTx = sdk.StakeProgram.createAccount({
+      fromPubkey: payerPk,
+      stakePubkey: stakeKeypair.publicKey,
+      authorized: new sdk.Authorized(payerPk, payerPk),
+      lockup: new sdk.Lockup(0, 0, payerPk),
+      lamports: Number(total),
+    });
+    const delegateTx = sdk.StakeProgram.delegate({
+      stakePubkey: stakeKeypair.publicKey,
+      authorizedPubkey: payerPk,
+      votePubkey: votePk,
+    });
+    const blockhash = options.blockhash || (await latestBlockhash());
+    const tx = mergeStakeTransactions(sdk, payerPk, blockhash, [createTx, delegateTx]);
+    return { tx, stakeKeypair, stakeAccount: stakeKeypair.publicKey.toBase58() };
+  }
+
+  async function buildDeactivateStakeTx(options = {}) {
+    const { payer, stakeAccount } = options;
+    if (!isValidAddress(payer)) throw new Error('Connect a wallet first.');
+    if (!isValidAddress(stakeAccount)) throw new Error('Invalid stake account.');
+    const sdk = await loadSolanaWeb3();
+    const payerPk = stakePublicKey(sdk, payer, 'payer address');
+    const stakePk = stakePublicKey(sdk, stakeAccount, 'stake account');
+    const part = sdk.StakeProgram.deactivate({ stakePubkey: stakePk, authorizedPubkey: payerPk });
+    const blockhash = options.blockhash || (await latestBlockhash());
+    return { tx: mergeStakeTransactions(sdk, payerPk, blockhash, [part]) };
+  }
+
+  async function buildWithdrawStakeTx(options = {}) {
+    const { payer, stakeAccount, toPubkey, lamports } = options;
+    if (!isValidAddress(payer)) throw new Error('Connect a wallet first.');
+    if (!isValidAddress(stakeAccount)) throw new Error('Invalid stake account.');
+    if (!isValidAddress(toPubkey)) throw new Error('Invalid withdrawal recipient.');
+    const amount = toU64(lamports, 'lamports');
+    if (amount <= 0n) throw new Error('Withdraw amount must be greater than zero.');
+    if (amount > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Withdraw amount is too large.');
+    const sdk = await loadSolanaWeb3();
+    const payerPk = stakePublicKey(sdk, payer, 'payer address');
+    const stakePk = stakePublicKey(sdk, stakeAccount, 'stake account');
+    const toPk = stakePublicKey(sdk, toPubkey, 'withdrawal recipient');
+    const part = sdk.StakeProgram.withdraw({
+      stakePubkey: stakePk,
+      authorizedPubkey: payerPk,
+      toPubkey: toPk,
+      lamports: Number(amount),
+    });
+    const blockhash = options.blockhash || (await latestBlockhash());
+    return { tx: mergeStakeTransactions(sdk, payerPk, blockhash, [part]) };
   }
 
   /* ------------------------------------------------------------------ */
@@ -1906,6 +2774,11 @@
     buildSwapTx,
     buildCreateMarketTx,
     buildSystemTransferTx,
+    STAKE_PROGRAM_ID,
+    STAKE_ACCOUNT_RENT_LAMPORTS,
+    buildDelegateStakeTx,
+    buildDeactivateStakeTx,
+    buildWithdrawStakeTx,
     extractTokens,
     safeImageUrl,
     monogramHtml,
@@ -1927,6 +2800,7 @@
     }),
     refreshHeaderBalance: () => refreshHeaderBalance(true),
     refreshWalletPill: () => renderWalletPill(),
+    mountBlockStrip,
     initShared,
   };
 

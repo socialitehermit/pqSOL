@@ -84,7 +84,7 @@
               <dl class="guide-dl">
                 <div>
                   <dt>Deposit to PQSOL</dt>
-                  <dd>Send SPL $PQSOL to the 2-of-2 Solana Mainnet vault with memo <code>edge:1:&lt;solana_edge_recipient&gt;</code>. Once confirmed, the operator and isolated co-signer co-sign <code>edge-bridge::ReleaseToEdgenet</code> to release native $PQSOL 1:1 from the genesis vault.</dd>
+                  <dd>Send SPL $PQSOL to the 2-of-2 Solana Mainnet vault with memo <code>edge:1:&lt;pqsol_recipient&gt;</code>. Once confirmed, the operator and isolated co-signer co-sign <code>edge-bridge::ReleaseToEdgenet</code> to release native $PQSOL 1:1 from the genesis vault.</dd>
                 </div>
                 <div>
                   <dt>Return to Solana Mainnet</dt>
@@ -220,6 +220,16 @@ node pqsol.mjs status SIGNATURE</pre>
               <p>
                 PQSOL currently runs a single bootstrap validator. Every slot, blockhash, and program log is inspectable live in the explorer.
               </p>
+              <h3 id="fee-loop">Ecosystem fee loop (70 / 27 / 3)</h3>
+              <p>
+                PQSOL has 0% inflation, so validators and stakers are paid from real fees rather than new issuance. Continuous ecosystem fees flow into a non-inflationary loop split on-chain by basis points: <strong>70%</strong> to active validators and delegated $PQSOL stakers, <strong>27%</strong> to grants and bounties, and <strong>3%</strong> to foundation and core operations.
+              </p>
+              <dl class="guide-dl">
+                <div><dt>70% · Validators &amp; PQ Delegators</dt><dd>Streams per epoch to active validators and every delegated $PQSOL staker, proportional to activated stake. Stake from <a href="/wallet#stakeSection">Signet Wallet</a>; the stake rewards pool is a public ML-DSA-44 address listed under <a href="#programs">deployment addresses</a>.</dd></div>
+                <div><dt>27% · Grants &amp; Bounties</dt><dd>Funds ecosystem builders, audits, and bounty programs from a public ML-DSA-44 wallet. Track its live $PQSOL balance on <a href="/network#eco-fee-loop">Network</a>.</dd></div>
+                <div><dt>3% · Foundation &amp; Core Ops</dt><dd>Covers core infrastructure and operations from a public ML-DSA-44 wallet. Every epoch distribution is posted on-chain and listed in the <a href="/network#eco-fee-loop">epoch distribution log</a>.</dd></div>
+                <div><dt>App-level burn (separate)</dt><dd>L1 applications enforce their own on-chain 80% burn / 20% treasury split and are not part of the 70/27/3 loop: Flint launches and Verge swaps burn 80% of protocol fees to the unwithdrawable <code>BurnSink</code> PDA, and <code>.pq</code> Names burns 80% of registration fees.</dd></div>
+              </dl>
               <div class="kit-links">
                 <a class="btn btn-outline" id="docsInspectSlotBtn" href="/explorer">Open explorer</a>
                 <a href="/network">Live network status</a>
@@ -285,6 +295,8 @@ node pqsol.mjs status SIGNATURE</pre>
                 <div><dt>edge-bridge</dt><dd>Config: <code>edge-bridge-config</code>. Native vault: <code>edge-bridge-vault</code>. ProcessedDeposit: <code>deposit</code> plus the deposit ID described in <a href="#bridge">replay protection</a>.</dd></div>
                 <div><dt>edge-amm</dt><dd>Config: <code>amm-config</code>. BurnSink: <code>amm-burn-sink</code>. Treasury: <code>amm-treasury</code>.</dd></div>
                 <div><dt>Per mint (edge-amm)</dt><dd>Append the mint to each seed: <code>pool</code> for pool state, <code>edge-vault</code> for $PQSOL, <code>token-vault</code> for the paired token.</dd></div>
+                <div><dt>edge-escrow (Cadence)</dt><dd>Escrow state: <code>escrow</code> + creator + scheduleId (u64 LE). Vault: <code>escrow-vault</code> + escrow PDA.</dd></div>
+                <div><dt>edge-names (.pq Names)</dt><dd>Config: <code>names-config</code>. Name record: <code>pq-name</code> + lowercase name bytes. Reverse lookup: <code>pq-reverse</code> + target pubkey.</dd></div>
               </dl>
               <details class="kit-extra">
                 <summary>Instruction tags and payloads</summary>
@@ -301,7 +313,19 @@ edge-amm
 2 Buy               edgeIn:u64 minTokensOut:u64
 3 Sell              tokensIn:u64 minEdgeOut:u64
 4 WithdrawTreasury  amount:u64
-5 UpdateMarketConfig launchFee:u64 tradeFeeBps:u16 burnShareBps:u16 graduation:u64 virtualEdge:u64 paused:u8</pre>
+5 UpdateMarketConfig launchFee:u64 tradeFeeBps:u16 burnShareBps:u16 graduation:u64 virtualEdge:u64 paused:u8
+
+edge-escrow
+0 CreateSchedule    scheduleId:u64 amount:u64 unlockTs:i64 unlockSlot:u64 minRecipientBal:u64 cancellable:u8 memo
+1 ClaimSchedule     (permissionless once unlock conditions pass)
+2 CancelSchedule    (creator signer; only when cancellable == 1)
+
+edge-names
+0 InitNamesConfig   burnSink:32 treasury:32 baseFee:u64 shortFee:u64 burnShareBps:u16
+1 RegisterName      name target:32
+2 UpdateTarget      name newTarget:32
+3 TransferName      name newOwner:32
+4 SetReverse        name</pre>
               </details>
               <h3>Deployment addresses</h3>
               <div id="docsRefList"></div>
@@ -309,6 +333,8 @@ edge-amm
                 <a href="/bridge-programs.json">Deployment manifest (bridge-programs.json)</a>
                 <a href="/api/network">Live network JSON</a>
                 <a href="/api/markets">Markets feed JSON</a>
+                <a href="/api/names">.pq Names JSON</a>
+                <a href="https://github.com/socialitehermit/pqSOL/tree/main/sdk" target="_blank" rel="noopener">@pqsol/sdk on GitHub ↗</a>
               </div>
             </section>
           </article>
