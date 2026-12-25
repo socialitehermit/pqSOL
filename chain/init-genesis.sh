@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generate PQSOL Slot-0 keys, primordial accounts, ledger genesis, and genesis-info.json.
 #
-# Defaults (overridable with EDGENET_L1_HOME for staging/dry runs):
+# Defaults (overridable with PQSOL_HOME for staging/dry runs):
 #   keys:     /var/lib/pqsol/keys
 #   ledger:   /var/lib/pqsol/ledger
 #   info:     /var/lib/pqsol/genesis-info.json
@@ -9,7 +9,7 @@
 set -euo pipefail
 
 CHAIN_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-BASE_DIR="${EDGENET_L1_HOME:-/var/lib/pqsol}"
+BASE_DIR="${PQSOL_HOME:-/var/lib/pqsol}"
 KEYS_DIR="$BASE_DIR/keys"
 LEDGER_DIR="$BASE_DIR/ledger"
 INFO_FILE="$BASE_DIR/genesis-info.json"
@@ -20,8 +20,12 @@ KEYGEN_BIN="$BASE_DIR/bin/solana-keygen"
 DEACTIVATE_FILE="$CHAIN_DIR/deactivate.txt"
 
 SYSTEM_PROGRAM_ID="11111111111111111111111111111111"
-VAULT_LAMPORTS="1000000000000000000"   # 1,000,000,000 EDGE (9 decimals)
-DEPLOYER_LAMPORTS="100000000000"       # 100 EDGE
+VAULT_LAMPORTS="1000000000000000000"   # 1,000,000,000 PQSOL (9 decimals)
+AUTHORITY_LAMPORTS="20000000000"       # 20 PQSOL (init txs + initial bridge operator gas)
+LAMPORTS_PER_SIGNATURE="100000000"     # 0.1 PQSOL flat uniform L1 gas per signature
+FEE_BURN_PERCENT="50"                  # 50% burned at protocol level / 50% block producer
+VALIDATOR_LAMPORTS="1000000000"        # 1 PQSOL bootstrap validator identity
+VALIDATOR_STAKE_LAMPORTS="1000000000"  # 1 PQSOL initial stake (100% of genesis stake)
 
 umask 077
 log() { printf '[init-genesis] %s\n' "$*" >&2; }
@@ -41,9 +45,11 @@ EOF
 }
 
 FORCE=0
+RESET_LEDGER=0
 while (( $# > 0 )); do
     case "$1" in
         --force) FORCE=1 ;;
+        --reset-ledger) RESET_LEDGER=1 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; die "unknown argument: $1" ;;
     esac
@@ -72,14 +78,15 @@ KEY_NAMES=(
     withdrawer.json
     bridge-program.json
     amm-program.json
+    escrow-program.json
     authority.json
     cosigner.json
     deployer.json
 )
 
-# Preserve an already-initialized chain unless --force is given. Re-running
-# solana-genesis would destroy the ledger and produce a new genesis hash.
-if [[ -f $LEDGER_DIR/genesis.bin && $FORCE -eq 0 ]]; then
+# Preserve an already-initialized chain unless --force or --reset-ledger is given.
+# --reset-ledger wipes ONLY the ledger and info file while keeping ALL existing keypairs.
+if [[ -f $LEDGER_DIR/genesis.bin && $FORCE -eq 0 && $RESET_LEDGER -eq 0 ]]; then
     if [[ -f $INFO_FILE ]]; then
         missing_key=0
         for name in "${KEY_NAMES[@]}"; do
@@ -125,6 +132,7 @@ STAKE_PK=$(key_pubkey "$KEYS_DIR/stake.json")
 WITHDRAWER_PK=$(key_pubkey "$KEYS_DIR/withdrawer.json")
 BRIDGE_PROGRAM_ID=$(key_pubkey "$KEYS_DIR/bridge-program.json")
 AMM_PROGRAM_ID=$(key_pubkey "$KEYS_DIR/amm-program.json")
+ESCROW_PROGRAM_ID=$(key_pubkey "$KEYS_DIR/escrow-program.json")
 AUTHORITY_PK=$(key_pubkey "$KEYS_DIR/authority.json")
 COSIGNER_PK=$(key_pubkey "$KEYS_DIR/cosigner.json")
 DEPLOYER_PK=$(key_pubkey "$KEYS_DIR/deployer.json")
@@ -157,14 +165,14 @@ AMM_BURN_SINK_PDA=$(pda_field ammBurnSinkPda)
 AMM_TREASURY_PDA=$(pda_field ammTreasuryPda)
 [[ $BRIDGE_VAULT_PDA != "$DEPLOYER_PK" ]] || die "vault PDA collides with deployer keypair"
 
-log "writing $PRIMORDIAL_FILE (vault ${VAULT_LAMPORTS} lamports, deployer ${DEPLOYER_LAMPORTS} lamports; no faucet)"
+log "writing $PRIMORDIAL_FILE (vault ${VAULT_LAMPORTS} lamports, authority ${AUTHORITY_LAMPORTS} lamports; no faucet)"
 {
     node "$CHAIN_DIR/derive-pda.mjs" \
         --keypair "$KEYS_DIR/bridge-program.json" \
         --amount "$VAULT_LAMPORTS" \
         --format yaml
     printf '%s:\n  balance: %s\n  owner: "%s"\n  data: ""\n  executable: false\n' \
-        "$DEPLOYER_PK" "$DEPLOYER_LAMPORTS" "$SYSTEM_PROGRAM_ID"
+        "$AUTHORITY_PK" "$AUTHORITY_LAMPORTS" "$SYSTEM_PROGRAM_ID"
 } > "$PRIMORDIAL_FILE.tmp.$$"
 mv "$PRIMORDIAL_FILE.tmp.$$" "$PRIMORDIAL_FILE"
 chmod 600 "$PRIMORDIAL_FILE"
@@ -175,13 +183,14 @@ chmod 600 "$PRIMORDIAL_FILE"
 # validation. Passing --faucet-pubkey with the System-owned bridge vault PDA
 # and --faucet-lamports 1 satisfies clap, and the later
 # --primordial-accounts-file load overwrites that same Pubkey in GenesisConfig
-# with the exact 1,000,000,000 EDGE vault balance above. No faucet account is
+# with the exact 1,000,000,000 PQSOL vault balance above. No faucet account is
 # ever added to genesis, and no extra lamports remain anywhere.
 SPL_PROG_DIR="${SPL_PROGRAMS_DIR:-/opt/agave-src/program-binaries/src/programs}"
 BPF_LOADER_2="BPFLoader2111111111111111111111111111111111"
 BPF_LOADER_UPGRADEABLE="BPFLoaderUpgradeab1e11111111111111111111111"
 BRIDGE_SO="${CHAIN_DIR}/../programs/edge-bridge/target/deploy/edge-bridge.so"
 AMM_SO="${CHAIN_DIR}/../programs/edge-amm/target/deploy/edge-amm.so"
+ESCROW_SO="${CHAIN_DIR}/../programs/edge-escrow/target/deploy/edge-escrow.so"
 
 for f in \
     "$SPL_PROG_DIR/spl_p_token-1.0.0.so" \
@@ -191,7 +200,8 @@ for f in \
     "$SPL_PROG_DIR/spl_memo-3.0.0.so" \
     "$SPL_PROG_DIR/spl_memo-4.0.0.so" \
     "$BRIDGE_SO" \
-    "$AMM_SO"
+    "$AMM_SO" \
+    "$ESCROW_SO"
 do
     [[ -s $f ]] || die "missing required genesis program binary: $f"
 done
@@ -201,8 +211,13 @@ GENESIS_ARGS=(
     --ledger "$LEDGER_DIR"
     --bootstrap-validator "$IDENTITY_PK" "$VOTE_PK" "$STAKE_PK"
     --bootstrap-validator-bls-pubkey "$BLS_PK"
+    --bootstrap-validator-lamports "$VALIDATOR_LAMPORTS"
+    --bootstrap-validator-stake-lamports "$VALIDATOR_STAKE_LAMPORTS"
     --primordial-accounts-file "$PRIMORDIAL_FILE"
     --inflation none
+    --target-lamports-per-signature "$LAMPORTS_PER_SIGNATURE"
+    --target-signatures-per-slot 0
+    --fee-burn-percentage "$FEE_BURN_PERCENT"
     --faucet-pubkey "$BRIDGE_VAULT_PDA"
     --faucet-lamports 1
     --upgradeable-program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA "$BPF_LOADER_UPGRADEABLE" "$SPL_PROG_DIR/spl_p_token-1.0.0.so" none
@@ -213,10 +228,16 @@ GENESIS_ARGS=(
     --upgradeable-program Memo4c2pN8afCj432Lb7RMVKi9PbQnnW7ewFFaV3oAH "$BPF_LOADER_UPGRADEABLE" "$SPL_PROG_DIR/spl_memo-4.0.0.so" none
     --upgradeable-program "$BRIDGE_PROGRAM_ID" "$BPF_LOADER_UPGRADEABLE" "$BRIDGE_SO" "$AUTHORITY_PK"
     --upgradeable-program "$AMM_PROGRAM_ID" "$BPF_LOADER_UPGRADEABLE" "$AMM_SO" "$AUTHORITY_PK"
+    --upgradeable-program "$ESCROW_PROGRAM_ID" "$BPF_LOADER_UPGRADEABLE" "$ESCROW_SO" "$AUTHORITY_PK"
 )
 for feature in "${DEACTIVATE[@]}"; do
     GENESIS_ARGS+=(--deactivate-feature "$feature")
 done
+
+if [[ $RESET_LEDGER -eq 1 || $FORCE -eq 1 ]]; then
+    log "wiping existing ledger directory $LEDGER_DIR (keys in $KEYS_DIR preserved)"
+    rm -rf "$LEDGER_DIR"
+fi
 
 log "running solana-genesis (${#DEACTIVATE[@]} deactivated features)"
 if ! "$GENESIS_BIN" "${GENESIS_ARGS[@]}" >"$GENESIS_LOG" 2>&1; then
@@ -237,10 +258,10 @@ INFO_TMP="$INFO_FILE.tmp.$$"
 export GENESIS_HASH SHRED_VERSION LEDGER_DIR KEYS_DIR PRIMORDIAL_FILE GENESIS_LOG DEACTIVATE_FILE
 export DEACTIVATE_COUNT="${#DEACTIVATE[@]}"
 export IDENTITY_PK VOTE_PK STAKE_PK WITHDRAWER_PK BLS_PK
-export BRIDGE_PROGRAM_ID AMM_PROGRAM_ID BRIDGE_CONFIG_PDA BRIDGE_VAULT_PDA
+export BRIDGE_PROGRAM_ID AMM_PROGRAM_ID ESCROW_PROGRAM_ID BRIDGE_CONFIG_PDA BRIDGE_VAULT_PDA
 export AMM_CONFIG_PDA AMM_BURN_SINK_PDA AMM_TREASURY_PDA
 export AUTHORITY_PK COSIGNER_PK DEPLOYER_PK SYSTEM_PROGRAM_ID
-export VAULT_LAMPORTS DEPLOYER_LAMPORTS
+export VAULT_LAMPORTS AUTHORITY_LAMPORTS LAMPORTS_PER_SIGNATURE FEE_BURN_PERCENT
 export CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 node - "$INFO_TMP" <<'NODE'
 const fs = require('node:fs');
@@ -252,6 +273,8 @@ const info = {
     shredVersion: Number(e.SHRED_VERSION),
     inflation: 'none',
     faucet: null,
+    lamportsPerSignature: Number(e.LAMPORTS_PER_SIGNATURE),
+    feeBurnPercent: Number(e.FEE_BURN_PERCENT),
     ledger: e.LEDGER_DIR,
     keysDir: e.KEYS_DIR,
     primordialAccountsFile: e.PRIMORDIAL_FILE,
@@ -271,6 +294,7 @@ const info = {
     programs: {
         bridgeProgramId: e.BRIDGE_PROGRAM_ID,
         ammProgramId: e.AMM_PROGRAM_ID,
+        escrowProgramId: e.ESCROW_PROGRAM_ID,
     },
     pdas: {
         bridgeConfig: e.BRIDGE_CONFIG_PDA,
@@ -289,10 +313,10 @@ const info = {
             edge: '1000000000',
             owner: e.SYSTEM_PROGRAM_ID,
         },
-        deployerFunding: {
-            address: e.DEPLOYER_PK,
-            lamports: e.DEPLOYER_LAMPORTS,
-            edge: '100',
+        authorityGas: {
+            address: e.AUTHORITY_PK,
+            lamports: e.AUTHORITY_LAMPORTS,
+            edge: '20',
             owner: e.SYSTEM_PROGRAM_ID,
         },
     },
@@ -303,6 +327,7 @@ const info = {
         withdrawer: `${e.KEYS_DIR}/withdrawer.json`,
         bridgeProgram: `${e.KEYS_DIR}/bridge-program.json`,
         ammProgram: `${e.KEYS_DIR}/amm-program.json`,
+        escrowProgram: `${e.KEYS_DIR}/escrow-program.json`,
         authority: `${e.KEYS_DIR}/authority.json`,
         cosigner: `${e.KEYS_DIR}/cosigner.json`,
         deployer: `${e.KEYS_DIR}/deployer.json`,
@@ -317,6 +342,7 @@ chmod 644 "$INFO_FILE"
 log "genesis complete"
 log "  genesis hash:  $GENESIS_HASH"
 log "  shred version: $SHRED_VERSION"
-log "  bridge vault:  $BRIDGE_VAULT_PDA (1,000,000,000 EDGE)"
-log "  deployer:      $DEPLOYER_PK (100 EDGE)"
+log "  base gas:      0.1 PQSOL (${LAMPORTS_PER_SIGNATURE} lamports/sig, ${FEE_BURN_PERCENT}% burn)"
+log "  bridge vault:  $BRIDGE_VAULT_PDA (1,000,000,000 PQSOL)"
+log "  authority gas: $AUTHORITY_PK (20 PQSOL)"
 log "  info:          $INFO_FILE"

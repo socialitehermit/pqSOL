@@ -52,7 +52,9 @@ import {
   U64_MAX,
   base58Encode,
   createConnection,
+  fetchTransactionWithV2,
   httpError,
+  isValidEdgenetTxSig,
   parseU64,
   toPublicKey,
   wrap,
@@ -84,8 +86,8 @@ function requireBodyPubkey(value, field) {
 }
 
 function requireTxSig(value, field = "returnTxSig") {
-  if (typeof value !== "string" || !TX_SIG_PATTERN.test(value.trim())) {
-    throw httpError(400, `${field} must be a base58 transaction signature`);
+  if (typeof value !== "string" || !isValidEdgenetTxSig(value)) {
+    throw httpError(400, `${field} must be a base58 signature or 64-char hex V2 transaction ID`);
   }
   return value.trim();
 }
@@ -120,7 +122,7 @@ function requireAmountLamports(body, simulate) {
     }
   }
   if (lamports < MIN_BRIDGE_LAMPORTS) {
-    throw httpError(400, "minimum bridge amount is 0.001 PQSOL");
+    throw httpError(400, "minimum bridge amount is 10 PQSOL");
   }
   if (lamports % LAMPORTS_PER_SPL_RAW !== 0n) {
     throw httpError(400, "amountLamports must be divisible by 1000");
@@ -246,6 +248,17 @@ export function createCosigner(options = {}) {
   const rpcTimeoutMs = options.rpcTimeoutMs ?? RPC_TIMEOUT_MS;
   let edgenetConnection = options.edgenetConnection ?? null;
   let mainnetConnection = options.mainnetConnection ?? null;
+  let mainnetUnlockMutex = Promise.resolve();
+
+  /** Serializes live Mainnet unlock co-signing so vault checks cannot race. */
+  function withMainnetUnlockMutex(fn) {
+    const run = mainnetUnlockMutex.then(fn, fn);
+    mainnetUnlockMutex = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
   function getEdgenetConnection() {
     if (!edgenetConnection) {
       edgenetConnection = createConnection(options.edgenetRpcUrl ?? EDGENET_RPC_URL, {
@@ -443,11 +456,11 @@ export function createCosigner(options = {}) {
     return config;
   }
 
-  async function fetchConfirmed(connection, signature, label, attempts = 4) {
+  async function fetchFinalized(connection, signature, label, attempts = 4) {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
         const tx = await connection.getTransaction(signature, {
-          commitment: "confirmed",
+          commitment: "finalized",
           maxSupportedTransactionVersion: 0,
         });
         if (tx) return tx;
@@ -601,7 +614,7 @@ export function createCosigner(options = {}) {
           const vaultAta = configuredVault
             ? toPublicKey(configuredVault, "MAINNET_BRIDGE_VAULT")
             : getAssociatedTokenAddressSync(mainnetMint, multisigKey, true);
-          const lockTx = await fetchConfirmed(
+          const lockTx = await fetchFinalized(
             getMainnetConnection(),
             mainnetLockTxSig,
             "mainnet lock transaction",
@@ -767,9 +780,9 @@ export function createCosigner(options = {}) {
     let tx = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        tx = await getEdgenetConnection().getTransaction(returnTxSig, {
+        tx = await fetchTransactionWithV2(getEdgenetConnection(), returnTxSig, {
           commitment: "finalized",
-          maxSupportedTransactionVersion: 0,
+          timeoutMs: rpcTimeoutMs,
         });
       } catch (err) {
         throw httpError(502, `PQSOL RPC read failed: ${err?.message || "error"}`);
@@ -923,15 +936,15 @@ export function createCosigner(options = {}) {
       operator: operator ? operator.toBase58() : null,
     };
     const opKey = opKeyFor(direction, returnTxSig);
-
-    return journal.sign({
-      direction,
-      lockTxSig: returnTxSig,
-      bindings,
-      txMessageHash: messageHash,
-      recentBlockhash,
-      proveNonLanded: proveStoredOperationNonLanding,
-      sign: async () => {
+    const signUnlock = () =>
+      journal.sign({
+        direction,
+        lockTxSig: returnTxSig,
+        bindings,
+        txMessageHash: messageHash,
+        recentBlockhash,
+        proveNonLanded: proveStoredOperationNonLanding,
+        sign: async () => {
         if (simulate) {
           const message = Buffer.from(
             `simulated-mainnet-unlock|${returnTxSig}|${mainnetMint.toBase58()}|${splRaw}|${mainnetRecipient.toBase58()}`,
@@ -1003,7 +1016,8 @@ export function createCosigner(options = {}) {
           ...signingContext,
         };
       },
-    });
+      });
+    return simulate ? signUnlock() : withMainnetUnlockMutex(signUnlock);
   }
 
   /* ---------------- HTTP app ---------------- */
@@ -1113,6 +1127,7 @@ if (isMain) {
       instance.close();
       process.exit(0);
     });
+    server.closeAllConnections?.();
   };
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));

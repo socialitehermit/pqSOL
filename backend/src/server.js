@@ -3,9 +3,14 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import express from "express";
-import { PublicKey, Transaction } from "@solana/web3.js";
+import {
+  ComputeBudgetProgram,
+  PublicKey,
+  Transaction,
+} from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import {
+  API_RATE_LIMIT_MAX,
   BACKEND_DIR,
   BRIDGE_RATE_LIMIT_MAX,
   CORS_ORIGIN,
@@ -18,7 +23,9 @@ import {
   MAINNET_RPC_URL,
   MARKETS_CACHE_TTL_MS,
   METADATA_RATE_LIMIT_MAX,
+  NAMES_RATE_LIMIT_MAX,
   PORT,
+  PUBLIC_API_URL,
   PUBLIC_BASE_URL,
   PUBLIC_RPC_URL,
   RATE_LIMIT_WINDOW_MS,
@@ -28,10 +35,12 @@ import {
   WEB_DIR,
   resolveAmmProgramId,
   resolveBridgeProgramId,
+  resolveNamesProgramId,
 } from "./config.js";
 import { closeDb, getDb } from "./db.js";
 import {
   MEMO_PROGRAM_ID,
+  MIN_BRIDGE_SPL_RAW,
   bridgeProgramsInfo,
   createBridgeService,
   parseDepositMemo,
@@ -39,9 +48,10 @@ import {
 import { createMarketsService } from "./markets.js";
 import { createExplorerService } from "./explorer.js";
 import { createSchedulesService } from "./schedules.js";
+import { createNamesService } from "./names.js";
 import { createRpcProxyRouter } from "./rpc-proxy.js";
 import { createRateLimit } from "./rate-limit.js";
-import { httpError, wrap } from "./util.js";
+import { createConnection, httpError, readTextCapped, wrap } from "./util.js";
 
 const WEB_PAGES = new Map([
   ["/", "index.html"],
@@ -62,11 +72,22 @@ const WEB_PAGES = new Map([
   ["/explorer.html", "explorer.html"],
   ["/network", "network.html"],
   ["/network.html", "network.html"],
+  ["/ecosystem", "ecosystem.html"],
+  ["/ecosystem.html", "ecosystem.html"],
   ["/docs", "docs.html"],
   ["/docs.html", "docs.html"],
+  ["/names", "names.html"],
+  ["/names.html", "names.html"],
 ]);
 
 const SEGMENT_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const MAINNET_RELAY_MAX_BYTES = 1024 * 1024;
+const FORCED_REFRESH_MIN_INTERVAL_MS = 5_000;
+const BRIDGE_DEPOSIT_IXS = new Set([
+  TOKEN_PROGRAM_ID.toBase58(),
+  MEMO_PROGRAM_ID.toBase58(),
+  ComputeBudgetProgram.programId.toBase58(),
+]);
 
 function sendWebFile(res, filename) {
   if (!filename || filename.includes("/") || filename.includes("\\") || filename.includes("..")) {
@@ -122,10 +143,23 @@ export function createApp(options = {}) {
   const schedules =
     options.schedulesService ??
     createSchedulesService({ rpcUrl, rpcTimeoutMs });
+  const names =
+    options.namesService ??
+    createNamesService({
+      connection:
+        options.namesConnection ??
+        createConnection(rpcUrl, {
+          commitment: "confirmed",
+          timeoutMs: rpcTimeoutMs,
+        }),
+      namesProgramId: options.namesProgramId,
+      db: options.namesDb,
+      rpcTimeoutMs,
+    });
 
   const app = express();
   app.disable("x-powered-by");
-  app.set("trust proxy", true);
+  app.set("trust proxy", "loopback");
 
   app.use((req, res, next) => {
     res.set("Access-Control-Allow-Origin", CORS_ORIGIN);
@@ -154,6 +188,15 @@ export function createApp(options = {}) {
     windowMs: RATE_LIMIT_WINDOW_MS,
     max: METADATA_RATE_LIMIT_MAX,
   });
+  const apiReadLimiter = createRateLimit({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    max: API_RATE_LIMIT_MAX,
+  });
+  const namesIndexLimiter = createRateLimit({
+    windowMs: RATE_LIMIT_WINDOW_MS,
+    max: NAMES_RATE_LIMIT_MAX,
+  });
+  let lastForcedSchedulesRefreshAt = 0;
 
   /* ---------------- transparency ---------------- */
 
@@ -186,6 +229,7 @@ export function createApp(options = {}) {
       let shredVersion = EDGENET_SHRED_VERSION;
       let tps = null;
       let validatorCount = null;
+      let bootstrapValidator = null;
       if (connection) {
         const safeCall = (method, ...args) => {
           if (typeof connection[method] !== "function") {
@@ -222,9 +266,12 @@ export function createApp(options = {}) {
         }
         if (nodesR.status === "fulfilled" && Array.isArray(nodesR.value)) {
           if (nodesR.value.length > 0) validatorCount = nodesR.value.length;
-          const node = nodesR.value.find((entry) => entry?.shredVersion !== undefined);
+          const node = nodesR.value.find((entry) => entry?.shredVersion !== undefined) || nodesR.value[0];
           if (node?.shredVersion !== undefined && node.shredVersion !== null) {
             shredVersion = node.shredVersion;
+          }
+          if (node?.pubkey) {
+            bootstrapValidator = node.pubkey;
           }
         }
         if (
@@ -264,6 +311,15 @@ export function createApp(options = {}) {
       } catch {
         marketTotals = null;
       }
+      const publicOrigin = (PUBLIC_BASE_URL || reqOrigin || "").replace(/\/+$/, "");
+      let gossipHost = null;
+      if (publicOrigin) {
+        try {
+          gossipHost = new URL(publicOrigin).hostname;
+        } catch {
+          gossipHost = null;
+        }
+      }
       res.json({
         status,
         slot,
@@ -275,6 +331,10 @@ export function createApp(options = {}) {
         shredVersion,
         tps,
         validatorCount,
+        bootstrapValidator,
+        gossipEntrypoint: gossipHost ? `${gossipHost}:8201` : null,
+        snapshotUrl: publicOrigin ? `${publicOrigin}/snapshot.tar.bz2` : null,
+        genesisUrl: publicOrigin ? `${publicOrigin}/genesis.tar.bz2` : null,
         rpcUrl: resolvedPublicRpc,
         bridgeVaultEdge: bridgeStatus?.availableNativeEdge ?? null,
         totalFeesBurnedEdge: marketTotals?.totalFeesBurnedEdge ?? 0,
@@ -286,6 +346,8 @@ export function createApp(options = {}) {
           bridgeStatus?.bridgeProgramId ?? (resolveBridgeProgramId() || null),
         ammProgramId: markets.ammProgramId ?? (resolveAmmProgramId() || null),
         escrowProgramId: schedules.escrowProgramId ?? null,
+        namesProgramId:
+          names.programId ?? (resolveNamesProgramId() || null),
       });
     }),
   );
@@ -302,6 +364,10 @@ export function createApp(options = {}) {
   app.post(
     "/api/bridge/mainnet-rpc",
     bridgeLimiter,
+    (_req, res, next) => {
+      res.set("X-Content-Type-Options", "nosniff");
+      next();
+    },
     wrap(async (req, res) => {
       const payload = req.body;
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -334,31 +400,100 @@ export function createApp(options = {}) {
           throw httpError(403, "only $PQSOL bridge deposit transactions may use this relay");
         }
         parseDepositMemo(memos[0].data);
+        if (
+          tx.instructions.some(
+            (ix) => !BRIDGE_DEPOSIT_IXS.has(ix.programId.toBase58()),
+          )
+        ) {
+          throw httpError(
+            403,
+            "only $PQSOL bridge deposit transactions may use this relay",
+          );
+        }
         const expectedMint = options.mainnetMint ?? EDGE_MAINNET_MINT;
         const expectedVault = options.mainnetVault ?? MAINNET_BRIDGE_VAULT;
-        const transferOk = tx.instructions.some((ix) => {
-          if (!ix.programId.equals(TOKEN_PROGRAM_ID)) return false;
-          if (ix.data.length !== 10 || ix.data[0] !== 12 || ix.data[9] !== 6) return false;
-          if (ix.keys.length < 4) return false;
-          if (expectedMint && !ix.keys[1].pubkey.equals(new PublicKey(expectedMint))) return false;
-          if (expectedVault && !ix.keys[2].pubkey.equals(new PublicKey(expectedVault))) return false;
-          return true;
-        });
-        if (!transferOk) {
+        if (!simulateMainnet && (!expectedMint || !expectedVault)) {
+          throw httpError(503, "mainnet bridge mint/vault is not configured");
+        }
+        let expectedMintKey = null;
+        let expectedVaultKey = null;
+        try {
+          expectedMintKey = expectedMint ? new PublicKey(expectedMint) : null;
+          expectedVaultKey = expectedVault ? new PublicKey(expectedVault) : null;
+        } catch {
+          throw httpError(503, "mainnet bridge mint/vault is misconfigured");
+        }
+        let transferCount = 0;
+        for (const ix of tx.instructions) {
+          if (!ix.programId.equals(TOKEN_PROGRAM_ID)) continue;
+          if (ix.data.length !== 10 || ix.data[0] !== 12 || ix.data[9] !== 6) {
+            throw httpError(403, "only TransferChecked token instructions are allowed");
+          }
+          if (ix.keys.length < 4) {
+            throw httpError(403, "transaction is not a valid $PQSOL bridge deposit");
+          }
+          if (ix.data.readBigUInt64LE(1) < MIN_BRIDGE_SPL_RAW) {
+            throw httpError(403, "bridge deposit is below the 10 PQSOL minimum");
+          }
+          if (expectedMintKey && !ix.keys[1].pubkey.equals(expectedMintKey)) {
+            throw httpError(403, "transaction is not a valid $PQSOL bridge deposit");
+          }
+          if (expectedVaultKey && !ix.keys[2].pubkey.equals(expectedVaultKey)) {
+            throw httpError(403, "transaction is not a valid $PQSOL bridge deposit");
+          }
+          transferCount += 1;
+        }
+        if (transferCount < 1) {
           throw httpError(403, "transaction is not a valid $PQSOL bridge deposit");
         }
       } else {
         throw httpError(403, `method ${String(method)} is not allowed on bridge mainnet relay`);
       }
 
+      const forwardParams =
+        method === "sendTransaction"
+          ? [
+              params[0],
+              {
+                encoding: "base64",
+                skipPreflight: false,
+                preflightCommitment: "confirmed",
+              },
+            ]
+          : params;
       const upstreamRes = await fetch(upstream, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params: forwardParams }),
         signal: AbortSignal.timeout(rpcTimeoutMs),
       });
-      const text = await upstreamRes.text();
-      res.status(upstreamRes.status).type("application/json").send(text);
+      let text;
+      try {
+        text = await readTextCapped(
+          upstreamRes,
+          MAINNET_RELAY_MAX_BYTES,
+          "upstream response too large",
+        );
+      } catch (err) {
+        res.set("Content-Type", "application/json");
+        res.set("X-Content-Type-Options", "nosniff");
+        return res.status(502).send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: id ?? null,
+            error: {
+              code: -32000,
+              message: err?.tooLarge
+                ? "upstream response too large"
+                : "upstream response unreadable",
+            },
+          }),
+        );
+      }
+      res.status(upstreamRes.status);
+      res.set("Content-Type", "application/json");
+      res.set("X-Content-Type-Options", "nosniff");
+      res.send(text);
     }),
   );
 
@@ -421,8 +556,8 @@ export function createApp(options = {}) {
     wrap(async (req, res) => {
       const body = req.body ?? {};
       const apiBaseUrl =
-        process.env.PUBLIC_API_URL ||
-        process.env.PUBLIC_BASE_URL ||
+        PUBLIC_API_URL ||
+        PUBLIC_BASE_URL ||
         `${req.protocol}://${req.get("host")}`;
       const result = markets.registerTokenMetadata({
         name: body.name,
@@ -472,6 +607,7 @@ export function createApp(options = {}) {
 
   app.get(
     "/api/explorer/recent",
+    apiReadLimiter,
     wrap(async (_req, res) => {
       res.json(await explorer.getRecent());
     }),
@@ -479,6 +615,7 @@ export function createApp(options = {}) {
 
   app.get(
     "/api/explorer/tx/:sig",
+    apiReadLimiter,
     wrap(async (req, res) => {
       res.json(await explorer.getTransaction(req.params.sig));
     }),
@@ -486,15 +623,31 @@ export function createApp(options = {}) {
 
   app.get(
     "/api/explorer/address/:addr",
+    apiReadLimiter,
     wrap(async (req, res) => {
       res.json(await explorer.getAddress(req.params.addr));
     }),
   );
 
+  app.get(
+    "/api/pq/recent",
+    wrap(async (req, res) => {
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+      const transactions =
+        typeof explorer.listArchivedPqTransactions === "function"
+          ? explorer.listArchivedPqTransactions({ limit })
+          : [];
+      res.json({ transactions });
+    }),
+  );
+
+  app.locals.explorer = explorer;
+
   /* ---------------- schedules (edge-escrow) ---------------- */
 
   app.get(
     "/api/schedules",
+    apiReadLimiter,
     wrap(async (req, res) => {
       const address =
         typeof req.query.address === "string" && req.query.address.trim()
@@ -504,7 +657,12 @@ export function createApp(options = {}) {
         typeof req.query.status === "string" && req.query.status.trim()
           ? req.query.status.trim()
           : null;
-      const force = req.query.refresh === "1" || req.query.force === "1";
+      const wantsForce = req.query.refresh === "1" || req.query.force === "1";
+      const nowMs = Date.now();
+      const force =
+        wantsForce &&
+        nowMs - lastForcedSchedulesRefreshAt >= FORCED_REFRESH_MIN_INTERVAL_MS;
+      if (force) lastForcedSchedulesRefreshAt = nowMs;
       res.json(await schedules.listSchedules({ address, status, force }));
     }),
   );
@@ -515,6 +673,51 @@ export function createApp(options = {}) {
       res.json(await schedules.getSchedule(req.params.escrow));
     }),
   );
+
+  /* ---------------- .pq names (edge-names) ---------------- */
+
+  app.get(
+    "/api/names",
+    apiReadLimiter,
+    wrap(async (_req, res) => {
+      res.json(await names.getOverview());
+    }),
+  );
+
+  app.get(
+    "/api/names/resolve/:name",
+    apiReadLimiter,
+    wrap(async (req, res) => {
+      res.json(await names.resolveName(req.params.name));
+    }),
+  );
+
+  app.get(
+    "/api/names/reverse/:address",
+    apiReadLimiter,
+    wrap(async (req, res) => {
+      res.json(await names.reverseResolve(req.params.address));
+    }),
+  );
+
+  app.post(
+    "/api/names/index",
+    namesIndexLimiter,
+    wrap(async (req, res) => {
+      const body = req.body ?? {};
+      const rawName = body.name;
+      if (typeof rawName !== "string" || !rawName.trim()) {
+        throw httpError(400, "name is required");
+      }
+      const indexed = await names.recordRegistration(rawName);
+      if (indexed.available) {
+        throw httpError(404, "name is not registered on-chain");
+      }
+      res.json({ ...indexed, indexed: true });
+    }),
+  );
+
+  app.locals.names = names;
 
   /* ---------------- browser SDK ---------------- */
 
@@ -563,6 +766,16 @@ export function createApp(options = {}) {
     return sendWebFile(res, "explorer.html");
   });
 
+  app.get("/join.sh", (_req, res) => {
+    const filePath = path.join(WEB_DIR, "join.sh");
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+      return res.status(404).type("text").send("Not found");
+    }
+    res.set("Content-Type", "text/x-shellscript; charset=utf-8");
+    res.set("cache-control", "no-cache");
+    return res.sendFile(filePath);
+  });
+
   for (const [route, filename] of WEB_PAGES) {
     app.get(route, (_req, res) => sendWebFile(res, filename));
   }
@@ -606,13 +819,20 @@ if (isMain) {
   const server = app.listen(PORT, HOST, () => {
     console.log(`PQSOL L1 backend listening on http://${HOST}:${PORT}`);
     console.log(`mainnet mode: ${SIMULATE_MAINNET ? "SIMULATE" : "LIVE"} | RPC proxy -> ${EDGENET_RPC_URL}`);
+    app.locals.explorer?.syncPqArchive?.().catch(() => {});
   });
+  const archiveTimer = setInterval(() => {
+    app.locals.explorer?.syncPqArchive?.().catch(() => {});
+  }, 60_000);
+  archiveTimer.unref?.();
   const shutdown = (signal) => {
     console.log(`received ${signal}, shutting down`);
+    clearInterval(archiveTimer);
     server.close(() => {
       closeDb();
       process.exit(0);
     });
+    server.closeAllConnections?.();
   };
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));

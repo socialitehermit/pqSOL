@@ -7,8 +7,8 @@
 set -euo pipefail
 
 AGAVE_SRC="${AGAVE_SRC_DIR:-/opt/agave-src}"
-WARM_CARGO_HOME="${EDGENET_CARGO_HOME:-${HOME}/.cargo}"
-BASE_DIR="${EDGENET_L1_HOME:-/var/lib/pqsol}"
+WARM_CARGO_HOME="${PQSOL_CARGO_HOME:-${HOME}/.cargo}"
+BASE_DIR="${PQSOL_HOME:-/var/lib/pqsol}"
 BIN_DIR="$BASE_DIR/bin"
 TARGET_DIR="${CARGO_TARGET_DIR:-$BASE_DIR/target}"
 

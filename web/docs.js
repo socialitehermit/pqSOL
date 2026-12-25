@@ -20,8 +20,10 @@
   }
 
   function buildStarter(rpc, genesis) {
-    return `// PQSOL Node.js 20+ RPC quickstart (no dependencies)
+    const origin = rpc.replace(/\/rpc\/?$/, '');
+    return `// PQSOL Node.js 20+ RPC & Transaction V2 (ML-DSA-44) starter — zero dependencies
 const RPC = '${rpc}';
+const API = '${origin}';
 const EXPECTED_GENESIS = '${genesis}';
 
 async function rpc(method, params = []) {
@@ -39,20 +41,80 @@ async function rpc(method, params = []) {
   return reply.result;
 }
 
+function parseV2Wire(b64) {
+  const raw = Buffer.from(b64, 'base64');
+  if (raw.length < 44 || raw[0] !== 0x82) return null;
+  const numReqSig = raw[1];
+  let bits = raw.readUInt32LE(4) >>> 0, cfgCount = 0;
+  while (bits) { cfgCount += bits & 1; bits >>>= 1; }
+  const numIx = raw[40], numKeys = raw[41];
+  let off = 42 + numKeys * 32 + cfgCount * 4;
+  const ixs = [];
+  for (let i = 0; i < numIx; i++) {
+    ixs.push({ nAcct: raw[off + 1], dataLen: raw.readUInt16LE(off + 2) });
+    off += 4;
+  }
+  for (const ix of ixs) off += ix.nAcct + ix.dataLen;
+  const signers = [];
+  let sOff = off;
+  for (let i = 0; i < numReqSig; i++) {
+    const scheme = raw[sOff++];
+    if (scheme === 1) {
+      const bump = raw[sOff++];
+      sOff += 1312 + 2420;
+      signers.push({ scheme: 'ml-dsa-44', bump, publicKeyBytes: 1312, signatureBytes: 2420 });
+    } else {
+      sOff += 64;
+      signers.push({ scheme: 'ed25519', publicKeyBytes: 32, signatureBytes: 64 });
+    }
+  }
+  return { totalBytes: raw.length, messageBytes: off, consumedExact: sOff === raw.length, signers };
+}
+
+async function inspectTx(txid) {
+  let tx = await rpc('getTransaction', [txid, { encoding: 'base64', maxSupportedTransactionVersion: 2, commitment: 'finalized' }]);
+  let source = 'live RPC';
+  let b64 = tx?.transaction?.[0];
+  let slot = tx?.slot;
+  if (!b64) {
+    const res = await fetch(API + '/api/explorer/tx/' + encodeURIComponent(txid));
+    if (!res.ok) throw new Error('Transaction not found on RPC or archive');
+    const arch = await res.json();
+    b64 = arch.wireBase64;
+    slot = arch.slot;
+    source = 'permanent archive';
+  }
+  const parsed = b64 ? parseV2Wire(b64) : null;
+  console.log(JSON.stringify({ txid, slot, source, version: parsed ? 2 : tx?.version, wire: parsed }, null, 2));
+}
+
 const genesis = await rpc('getGenesisHash');
 if (EXPECTED_GENESIS && genesis !== EXPECTED_GENESIS) {
   throw new Error('Unexpected genesis hash: ' + genesis);
 }
 
-const [action, signature] = process.argv.slice(2);
+const [action, arg] = process.argv.slice(2);
 if (!action) {
-  const slot = await rpc('getSlot', [{ commitment: 'finalized' }]);
+  const [slot, samples] = await Promise.all([
+    rpc('getSlot', [{ commitment: 'finalized' }]),
+    rpc('getRecentPerformanceSamples', [1]),
+  ]);
+  const s0 = samples?.[0];
+  const avgMs = s0?.numSlots > 0 ? Math.round((s0.samplePeriodSecs * 1000) / s0.numSlots) : null;
   console.log('PQSOL genesis:', genesis);
-  console.log('Finalized slot:', slot);
-} else if (action === 'status' && signature) {
-  console.log(await rpc('getSignatureStatuses', [[signature], { searchTransactionHistory: true }]));
+  console.log('Finalized slot:', slot, avgMs ? '(' + avgMs + ' ms/slot)' : '');
+  const recent = await fetch(API + '/api/pq/recent?limit=1').then((r) => r.ok ? r.json() : null).catch(() => null);
+  const latest = recent?.transactions?.[0];
+  if (latest) {
+    console.log('Latest V2 ML-DSA-44 tx:', latest.txid, '(' + latest.wireBytes + ' B, slot ' + latest.slot + ')');
+    console.log('Run: node pqsol.mjs inspect ' + latest.txid);
+  }
+} else if (action === 'inspect' && arg) {
+  await inspectTx(arg);
+} else if (action === 'status' && arg) {
+  console.log(await rpc('getSignatureStatuses', [[arg], { searchTransactionHistory: true }]));
 } else {
-  throw new Error('Usage: node pqsol.mjs | node pqsol.mjs status <SIGNATURE>');
+  throw new Error('Usage: node pqsol.mjs | node pqsol.mjs inspect <V2_TXID> | node pqsol.mjs status <SIG>');
 }
 `;
   }
@@ -128,7 +190,10 @@ if (!action) {
     if ($('docsCurlPre')) $('docsCurlPre').textContent = curlCmd;
     setCopy('docsCurlCopy', curlCmd);
 
-    const cliText = `solana config set --url ${rpc}\nsolana genesis-hash\ncargo-build-sbf --arch v3 --tools-version v1.57`;
+    const wsUrl = rpc.replace(/^http/i, 'ws');
+    if ($('docsWsUrl')) $('docsWsUrl').textContent = wsUrl;
+
+    const cliText = `solana config set --url ${rpc}\nsolana genesis-hash\nsolana inflation\nsolana epoch-info\ncargo-build-sbf --arch v3 --tools-version v1.57\nsolana program deploy target/deploy/your_program.so`;
     if ($('docsCliPre')) $('docsCliPre').textContent = cliText;
     setCopy('docsCliCopy', cliText);
 
@@ -162,14 +227,25 @@ if (!action) {
       $('docsInspectSlotBtn').textContent = `Inspect slot ${Number(net.slot).toLocaleString('en-US')} in explorer`;
     }
 
-    const host = location.hostname || '<VALIDATOR_1_HOST>';
-    const valCmd = `agave-validator \\\n  --identity validator-keypair.json \\\n  --vote-account vote-account-keypair.json \\\n  --ledger /var/lib/pqsol/ledger \\\n  --entrypoint ${host}:8201 \\\n  --expected-genesis-hash ${genesis} \\\n  --expected-shred-version ${shred} \\\n  --gossip-port 8201 \\\n  --dynamic-port-range 8202-8300 \\\n  --rpc-port 8899 \\\n  --private-rpc \\\n  --limit-ledger-size 50000000 \\\n  --no-xdp`;
+    const host = location.hostname || 'pqsol.xyz';
+    const entrypoint = net?.gossipEntrypoint || `${host}:8201`;
+    const knownVal = net?.bootstrapValidator || 'CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb';
+    if ($('docsGossipEntrypoint')) $('docsGossipEntrypoint').textContent = entrypoint;
+    if ($('docsKnownValidator')) $('docsKnownValidator').textContent = knownVal;
+
+    const rpcNodeCmd = `agave-validator \\\n  --identity validator-keypair.json \\\n  --ledger /var/lib/pqsol/ledger \\\n  --entrypoint ${entrypoint} \\\n  --known-validator ${knownVal} \\\n  --expected-genesis-hash ${genesis} \\\n  --expected-shred-version ${shred} \\\n  --no-voting \\\n  --gossip-port 8201 \\\n  --dynamic-port-range 8202-8300 \\\n  --rpc-bind-address 127.0.0.1 \\\n  --rpc-port 8899 \\\n  --private-rpc \\\n  --full-rpc-api \\\n  --limit-ledger-size 50000000 \\\n  --no-xdp`;
+    if ($('docsRpcNodeCmd')) $('docsRpcNodeCmd').textContent = rpcNodeCmd;
+    setCopy('docsRpcNodeCopy', rpcNodeCmd);
+
+    const valCmd = `agave-validator \\\n  --identity validator-keypair.json \\\n  --vote-account vote-account-keypair.json \\\n  --ledger /var/lib/pqsol/ledger \\\n  --entrypoint ${entrypoint} \\\n  --known-validator ${knownVal} \\\n  --expected-genesis-hash ${genesis} \\\n  --expected-shred-version ${shred} \\\n  --gossip-port 8201 \\\n  --dynamic-port-range 8202-8300 \\\n  --rpc-bind-address 127.0.0.1 \\\n  --rpc-port 8899 \\\n  --private-rpc \\\n  --limit-ledger-size 50000000 \\\n  --no-xdp`;
     if ($('docsValidatorCmd')) $('docsValidatorCmd').textContent = valCmd;
     setCopy('docsValidatorCopy', valCmd);
 
     renderRefRows([
       ['Genesis hash', genesis],
       ['Shred version', String(shred)],
+      ['Gossip entrypoint', entrypoint],
+      ['Bootstrap validator identity', knownVal],
       ['Public RPC endpoint', rpc],
       ['Bridge program (edge-bridge)', bridgeProg],
       ['Bridge config PDA', manifest?.bridgeConfigPda || '—'],

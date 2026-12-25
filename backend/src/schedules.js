@@ -187,12 +187,16 @@ export function decodeEscrowAccount(data) {
       `EscrowAccount memo_len exceeds ${MAX_MEMO_LEN} bytes`,
     );
   }
+  const unlockTimestamp = buffer.readBigInt64LE(88);
+  if (unlockTimestamp < 0n) {
+    throw httpError(400, "EscrowAccount unlock_timestamp must be non-negative");
+  }
   return {
     sender: new PublicKey(buffer.subarray(8, 40)).toBase58(),
     recipient: new PublicKey(buffer.subarray(40, 72)).toBase58(),
     scheduleId: buffer.readBigUInt64LE(72),
     amountLamports: buffer.readBigUInt64LE(80),
-    unlockTimestamp: buffer.readBigInt64LE(88),
+    unlockTimestamp,
     unlockSlot: buffer.readBigUInt64LE(96),
     minRecipientBalance: buffer.readBigUInt64LE(104),
     createdSlot: buffer.readBigUInt64LE(112),
@@ -400,10 +404,21 @@ export function createSchedulesService(options = {}) {
   let db = options.db ?? null;
   let schemaReady = false;
   let hydrated = false;
+  const MAX_SEEN_PROGRAM_SIGS = 50_000;
   const knownEscrows = new Set();
   const seenProgramSigs = new Set();
   let cache = null;
+  let schedulesInFlight = null;
   let rpcSeq = 0;
+
+  function rememberProgramSig(sig) {
+    if (seenProgramSigs.has(sig)) return;
+    if (seenProgramSigs.size >= MAX_SEEN_PROGRAM_SIGS) {
+      const oldest = seenProgramSigs.values().next().value;
+      if (oldest !== undefined) seenProgramSigs.delete(oldest);
+    }
+    seenProgramSigs.add(sig);
+  }
 
   const rpcUrl =
     options.rpcUrl ??
@@ -445,7 +460,6 @@ export function createSchedulesService(options = {}) {
 
   function hydrateKnown() {
     if (hydrated) return;
-    hydrated = true;
     try {
       const rows = getDbHandle()
         .prepare("SELECT escrow FROM known_schedules ORDER BY discovered_at ASC")
@@ -459,8 +473,9 @@ export function createSchedulesService(options = {}) {
           }
         }
       }
+      hydrated = true;
     } catch {
-      /* ignore if db unavailable */
+      /* ignore if db unavailable; retry on next read */
     }
   }
 
@@ -595,7 +610,7 @@ export function createSchedulesService(options = {}) {
           hitSeen = true;
           continue;
         }
-        seenProgramSigs.add(sig);
+        rememberProgramSig(sig);
         if (entry.err) continue;
         try {
           const tx = await fetchTransaction(sig);
@@ -664,6 +679,8 @@ export function createSchedulesService(options = {}) {
   async function readRawSchedules({ force = false } = {}) {
     const ts = now();
     if (!force && cache && cache.expiresAt > ts) return cache.value;
+    if (schedulesInFlight) return schedulesInFlight;
+    const pending = (async () => {
     hydrateKnown();
     const currentTimestamp = Math.floor(ts / 1000);
     let value = {
@@ -774,8 +791,15 @@ export function createSchedulesService(options = {}) {
         online: true,
       };
     }
-    cache = { value, expiresAt: ts + ttl };
-    return value;
+      cache = { value, expiresAt: ts + ttl };
+      return value;
+    })();
+    schedulesInFlight = pending;
+    try {
+      return await pending;
+    } finally {
+      if (schedulesInFlight === pending) schedulesInFlight = null;
+    }
   }
 
   async function listSchedules({ address, status, force = false } = {}) {

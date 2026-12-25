@@ -4,9 +4,10 @@
   const W = window.EdgeWallet;
   const { fmt, escapeHtml, copyPill, apiGet, parseUnits, unitsToDecimalString, isValidAddress, addressLink, txLink } = Edge;
   const $ = (id) => document.getElementById(id);
-  const state = { busy: false, address: '', balanceLamports: null, tokens: [], signatures: [], pendingBackup: null, rawVisible: false, createScheme: 'ml-dsa-44' };
+  const state = { busy: false, address: '', balanceLamports: null, tokens: [], signatures: [], pendingBackup: null, rawVisible: false, createScheme: 'ml-dsa-44', nameResolve: { input: '', seq: 0, result: null, error: '' } };
+  let nameResolveTimer = null;
   const SCHEME_NOTES = {
-    'ml-dsa-44': 'ML-DSA-44 post-quantum signatures (FIPS-204, 2,420 B) — default.',
+    'ml-dsa-44': 'ML-DSA-44 post-quantum signatures (FIPS-204, 2,420 B). Default.',
     ed25519: 'Standard Ed25519 signatures — classic Solana compatibility.',
   };
   function isBackupPq(backup) {
@@ -525,6 +526,78 @@
     Edge.refreshHeaderBalance();
   });
 
+  /* ---------- .pq name resolution in send form ---------- */
+  function renderSendResolve() {
+    const el = $('sendToResolve');
+    if (!el) return;
+    const { input, result, error } = state.nameResolve;
+    if (!input || !input.toLowerCase().endsWith('.pq')) {
+      el.hidden = true;
+      el.innerHTML = '';
+      return;
+    }
+    el.hidden = false;
+    if (error) {
+      el.innerHTML = `<span class="error-text">${escapeHtml(error)}</span>`;
+      return;
+    }
+    if (!result) {
+      el.innerHTML = `<span class="muted">Resolving ${escapeHtml(input)}…</span>`;
+      return;
+    }
+    if (result.available) {
+      el.innerHTML = `<span class="error-text">${escapeHtml(result.fqdn || input)} is not registered yet.</span> <a href="/names?q=${encodeURIComponent(result.name || input)}">Register it ↗</a>`;
+      return;
+    }
+    el.innerHTML = `<span class="badge badge-soft-mint">.pq resolved</span> <b class="mono">${escapeHtml(result.fqdn || input)}</b> → ${copyPill(result.target, { short: true, mono: true, title: 'Copy resolved address' })}`;
+  }
+  function resolvePqRecipient(rawValue) {
+    const raw = String(rawValue ?? '').trim();
+    if (!raw.toLowerCase().endsWith('.pq')) {
+      state.nameResolve = { input: raw, seq: state.nameResolve.seq + 1, result: null, error: '' };
+      renderSendResolve();
+      return Promise.resolve(null);
+    }
+    const seq = ++state.nameResolve.seq;
+    state.nameResolve = { input: raw, seq, result: null, error: '' };
+    renderSendResolve();
+    const name = raw.replace(/\.pq$/i, '').toLowerCase();
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(name) || name.includes('--')) {
+      state.nameResolve.error = 'Enter a valid .pq name (lowercase letters, digits, single hyphens).';
+      renderSendResolve();
+      return Promise.resolve(null);
+    }
+    return apiGet(`/api/names/resolve/${encodeURIComponent(name)}`)
+      .then((result) => {
+        if (seq !== state.nameResolve.seq) return null;
+        state.nameResolve = { input: raw, seq, result, error: '' };
+        renderSendResolve();
+        return result;
+      })
+      .catch((err) => {
+        if (seq !== state.nameResolve.seq) return null;
+        state.nameResolve = { input: raw, seq, result: null, error: err?.message || 'Could not resolve .pq name.' };
+        renderSendResolve();
+        return null;
+      });
+  }
+  $('sendTo').addEventListener('input', () => {
+    clearTimeout(nameResolveTimer);
+    const value = $('sendTo').value.trim();
+    if (!value.toLowerCase().endsWith('.pq')) {
+      resolvePqRecipient(value);
+      return;
+    }
+    nameResolveTimer = setTimeout(() => resolvePqRecipient(value), 350);
+  });
+  $('sendTo').addEventListener('blur', () => {
+    const value = $('sendTo').value.trim();
+    if (value.toLowerCase().endsWith('.pq') && state.nameResolve.input !== value) {
+      clearTimeout(nameResolveTimer);
+      resolvePqRecipient(value);
+    }
+  });
+
   /* ---------- send ---------- */
   $('sendMax').addEventListener('click', () => {
     if (state.balanceLamports === null) return;
@@ -538,8 +611,21 @@
     $('sendResult').hidden = true;
     const active = W.getActive();
     if (!active) return showError('sendError', 'Connect or create a wallet first.');
-    const to = $('sendTo').value.trim();
-    if (!isValidAddress(to)) return showError('sendError', 'Enter a valid PQSOL recipient address.');
+    const rawTo = $('sendTo').value.trim();
+    let to = rawTo;
+    let resolvedName = '';
+    if (rawTo.toLowerCase().endsWith('.pq')) {
+      let resolved = state.nameResolve.input === rawTo ? state.nameResolve.result : null;
+      if (!resolved || state.nameResolve.error) {
+        resolved = await resolvePqRecipient(rawTo);
+      }
+      if (!resolved) return showError('sendError', state.nameResolve.error || `Could not resolve ${rawTo}.`);
+      if (resolved.available) return showError('sendError', `${resolved.fqdn || rawTo} is not registered yet.`);
+      if (!isValidAddress(resolved.target)) return showError('sendError', `${rawTo} does not resolve to a valid PQSOL address.`);
+      to = resolved.target;
+      resolvedName = resolved.fqdn || rawTo;
+    }
+    if (!isValidAddress(to)) return showError('sendError', 'Enter a valid PQSOL recipient address or .pq name.');
     const lamports = parseUnits($('sendAmount').value, 9);
     if (lamports === null) return showError('sendError', 'Enter a valid amount with up to 9 decimals.');
     if (lamports <= 0n) return showError('sendError', 'Amount must be greater than zero.');
@@ -560,8 +646,9 @@
       const pqMeta = sent.isPostQuantum
         ? `<br><span class="badge badge-pq">ML-DSA-44 · V2</span> <span class="hint" style="display:inline">${fmt.num(sent.wireBytes)} B wire${sent.signMs ? ` · ${Number(sent.signMs).toFixed(1)} ms sign` : ''}</span>`
         : '';
-      $('sendResult').innerHTML = `<b>Sent ${escapeHtml(fmt.units(lamports, 9, { maxFrac: 9 }))} PQSOL</b><br>To ${copyPill(to, { mono: true })}<br>Transaction ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Open in explorer ↗</a>${pqMeta}`;
+      $('sendResult').innerHTML = `<b>Sent ${escapeHtml(fmt.units(lamports, 9, { maxFrac: 9 }))} PQSOL</b><br>To ${resolvedName ? `<b class="mono">${escapeHtml(resolvedName)}</b> · ` : ''}${copyPill(to, { mono: true })}<br>Transaction ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Open in explorer ↗</a>${pqMeta}`;
       $('sendForm').reset();
+      resolvePqRecipient('');
       Edge.toast('Native $PQSOL sent', 'success');
       Edge.refreshHeaderBalance();
       await refreshAccount();

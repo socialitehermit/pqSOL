@@ -1,6 +1,6 @@
 /* The header and network overview use the same network and vault snapshot. */
 (() => {
-  const { apiGet, fmt, copyPill, escapeHtml, coinLink, shortAddr, addressLink, isValidAddress, tokenImageHtml } = window.Edge;
+  const { apiGet, fmt, copyPill, escapeHtml, coinLink, shortAddr, addressLink, isValidAddress, tokenImageHtml, rpcUrl, rpcCall } = window.Edge;
   const $ = (id) => document.getElementById(id);
   const amount = (value) => value == null ? '—' : `${fmt.edge(value)} PQSOL`;
   let config = {};
@@ -70,6 +70,8 @@
   function renderBlocks(data) {
     const host = $('homeBlocks');
     const blocks = data?.recentBlocks;
+    const latestHash = blocks?.[0]?.blockhash;
+    if ($('pulseHash')) $('pulseHash').textContent = latestHash ? shortAddr(latestHash, 6, 6) : '—';
     $('chainSummary').textContent = data?.blockHeight == null ? '' : `Block height ${fmt.slot(data.blockHeight)}`;
     if (!blocks?.length) {
       host.textContent = data ? 'Waiting for the next block…' : 'Block data unavailable. Retrying in 10 seconds.';
@@ -95,6 +97,101 @@
     apiGet('/api/explorer/recent').then(renderBlocks, () => renderBlocks(null));
   }
 
+  /* Live slot pulse. slotSubscribe pushes every produced slot (~200ms) with the current root
+     (finalized slot). If the websocket is unavailable, poll getSlot once a second instead. */
+  function initPulse() {
+    const box = $('slotPulse');
+    if (!box) return;
+    const CELLS = 48;
+    const cellsHost = $('pulseCells');
+    cellsHost.innerHTML = '<i class="is-empty"></i>'.repeat(CELLS);
+    const cells = [...cellsHost.children];
+    const dot = box.querySelector('.pulse-dot');
+    const samples = [];
+    let latest = null;
+    let root = null;
+    let lastMessageAt = 0;
+    let pollTimer = null;
+
+    function paint() {
+      $('pulseSlot').textContent = fmt.slot(latest);
+      $('pulseRoot').textContent = root == null ? '—' : fmt.slot(root);
+      if (samples.length > 1) {
+        const first = samples[0];
+        const last = samples[samples.length - 1];
+        const slots = last.slot - first.slot;
+        if (slots > 0) $('pulseMs').textContent = `${Math.round((last.t - first.t) / slots)} ms`;
+      }
+      cells.forEach((cell, i) => {
+        const slot = latest - (CELLS - 1 - i);
+        cell.className = slot < 0 ? 'is-empty' : slot === latest ? 'is-new' : root != null && slot > root ? 'is-pending' : '';
+      });
+      box.classList.add('is-live');
+      dot.classList.toggle('is-beat');
+    }
+
+    function onSlot(slot, nextRoot) {
+      if (!Number.isFinite(slot) || (latest != null && slot <= latest)) return;
+      latest = slot;
+      if (Number.isFinite(nextRoot)) root = nextRoot;
+      lastMessageAt = Date.now();
+      samples.push({ t: performance.now(), slot });
+      if (samples.length > 25) samples.shift();
+      paint();
+    }
+
+    async function poll() {
+      if (document.hidden) return;
+      try {
+        const [processed, finalized] = await Promise.all([
+          rpcCall('getSlot', [{ commitment: 'processed' }]),
+          rpcCall('getSlot', [{ commitment: 'finalized' }]),
+        ]);
+        onSlot(Number(processed), Number(finalized));
+      } catch {}
+    }
+
+    function startPolling() {
+      if (!pollTimer) pollTimer = setInterval(poll, 1000);
+    }
+
+    function stopPolling() {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+
+    function connect() {
+      let ws;
+      try {
+        const url = new URL(rpcUrl(), location.href);
+        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(url.href);
+      } catch {
+        startPolling();
+        return;
+      }
+      ws.onopen = () => ws.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'slotSubscribe' }));
+      ws.onmessage = (event) => {
+        let msg;
+        try { msg = JSON.parse(event.data); } catch { return; }
+        if (msg.method !== 'slotNotification') return;
+        stopPolling();
+        onSlot(Number(msg.params?.result?.slot), Number(msg.params?.result?.root));
+      };
+      ws.onclose = () => {
+        startPolling();
+        setTimeout(connect, 5000);
+      };
+    }
+
+    // Throttled background tabs skew the average; start the window over on return.
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) samples.length = 0; });
+    setInterval(() => { if (!document.hidden && Date.now() - lastMessageAt > 3000) startPolling(); }, 3000);
+    poll();
+    connect();
+  }
+
+  initPulse();
   refresh();
   setInterval(refresh, 10000);
 })();

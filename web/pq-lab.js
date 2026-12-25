@@ -33,12 +33,60 @@
     if (value < 171) return 'is-mid';
     return 'is-high';
   }
+  function buildRpcCurl(txid) {
+    const rpc = typeof Edge.rpcUrl === 'function' ? Edge.rpcUrl() : 'https://pqsol.xyz/rpc';
+    return `curl -s ${rpc} -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getTransaction","params":["${txid}",{"encoding":"base64","maxSupportedTransactionVersion":2,"commitment":"finalized"}]}'`;
+  }
+
+  /* Find the newest finalized V2 (ML-DSA-44) transaction: live RPC first, falling back to the
+     permanent backend archive (/api/pq/recent) so the proof link survives ledger pruning. */
+  async function loadProof() {
+    const wrap = document.getElementById('pqProofWrap');
+    if (!wrap) return;
+    const show = (txid, bytes, slot, archived) => {
+      const link = document.getElementById('pqProofLink');
+      link.href = `/explorer/tx/${encodeURIComponent(txid)}`;
+      link.textContent = Edge.shortAddr(txid, 8, 8);
+      document.getElementById('pqProofMeta').textContent = `${bytes.toLocaleString('en-US')} B · slot ${Number(slot).toLocaleString('en-US')} · ${archived ? 'archived proof' : 'finalized'}`;
+      const cmd = archived
+        ? `curl -s ${location.origin}/api/explorer/tx/${txid}`
+        : buildRpcCurl(txid);
+      const codeEl = document.getElementById('pqProofCurl');
+      const btnEl = document.getElementById('pqProofCopyBtn');
+      if (codeEl) codeEl.textContent = cmd;
+      if (btnEl) btnEl.setAttribute('data-copy', cmd);
+      wrap.hidden = false;
+    };
+    try {
+      if (Edge.rpcCall) {
+        const sigs = await Edge.rpcCall('getSignaturesForAddress', [SYSTEM_PROGRAM, { limit: 40, commitment: 'finalized' }]);
+        for (const entry of sigs || []) {
+          if (entry.err || !/^[0-9a-f]{64}$/.test(entry.signature || '')) continue;
+          const tx = await Edge.rpcCall('getTransaction', [entry.signature, { encoding: 'base64', maxSupportedTransactionVersion: 2, commitment: 'finalized' }]);
+          const raw = tx?.transaction?.[0];
+          if (tx?.version !== 2 || typeof raw !== 'string') continue;
+          const bytes = atob(raw).length;
+          if (bytes <= ML_DSA_SIG_BYTES) continue;
+          show(entry.signature, bytes, tx.slot, false);
+          return;
+        }
+      }
+      if (Edge.apiGet) {
+        const res = await Edge.apiGet('/api/pq/recent?limit=1');
+        const first = res?.transactions?.[0];
+        if (first?.txid && first?.wireBytes > ML_DSA_SIG_BYTES) {
+          show(first.txid, first.wireBytes, first.slot, true);
+        }
+      }
+    } catch {}
+  }
+
   function renderShell() {
     mount.innerHTML = `<div class="pq-lab">
   <div class="pq-lab-head">
     <div>
       <p class="label">FIPS-204 · SIMD-0759 · Agave 5 Transaction V2</p>
-      <h3 id="pqLabTitle">Post-Quantum Signature Inspector</h3>
+      <h3 id="pqLabTitle">Post-quantum signature inspector</h3>
       <p>Real ML-DSA-44 key generation, signing and local verification run in this browser through <span class="mono">window.EdgePQ</span>. Flip one bit to watch the signature fail.</p>
     </div>
     <div class="pq-actions">
@@ -75,6 +123,17 @@
     <div>V2 tx ID <b id="pqTxid">—</b></div>
     <div>Blockhash <b id="pqBlockhash">—</b></div>
     <div>Status <b id="pqMode">—</b></div>
+  </div>
+  <div class="pq-proof-wrap" id="pqProofWrap" hidden>
+    <div class="pq-proof" id="pqProof">
+      Recent finalized ML-DSA-44 transaction on PQSOL
+      <a id="pqProofLink" href="/explorer">—</a>
+      <span id="pqProofMeta"></span>
+    </div>
+    <div class="pq-curl">
+      <code id="pqProofCurl"></code>
+      <button type="button" class="button" id="pqProofCopyBtn" data-copy="">Copy curl</button>
+    </div>
   </div>
 </div>`;
     const runBtn = document.getElementById('pqRunBtn');
@@ -304,4 +363,5 @@
 
   renderShell();
   run();
+  loadProof();
 })();

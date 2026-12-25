@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Cadence · Scheduled $PQSOL Payments · PQSOL</title>
     <meta name="description" content="Scheduled and conditional $PQSOL payments on PQSOL. Lock native $PQSOL in edge-escrow and release it when a date, slot, or recipient balance condition is met." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="PQSOL" />
+    <meta property="og:title" content="Cadence · Scheduled $PQSOL Payments · PQSOL" />
+    <meta property="og:description" content="Scheduled and conditional $PQSOL payments on PQSOL. Lock native $PQSOL in edge-escrow and release it when a date, slot, or recipient balance condition is met." />
+    <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/fonts.css" />
     <link rel="stylesheet" href="/style.css" />
@@ -22,7 +31,7 @@
           <div class="page-head">
             <div>
               <h1>Cadence</h1>
-              <p class="lead">Scheduled &amp; conditional <strong>$PQSOL</strong> payments. Lock native $PQSOL in <code>edge-escrow</code> and release it when a date, slot, or recipient balance condition is met. Claims are permissionless once every condition holds.</p>
+              <p class="lead">Scheduled and conditional $PQSOL payments. Lock native $PQSOL in <code>edge-escrow</code> and release it when a date, slot, or recipient balance condition is met. Claims are permissionless once every condition holds.</p>
             </div>
             <div class="head-actions">
               <img src="/assets/ecosystem/cadence.svg" width="48" height="48" alt="Cadence emblem" />
@@ -92,7 +101,7 @@
                   <div class="between">
                     <div>
                       <div class="label">Revocability</div>
-                      <p class="hint" id="revocableHint">Irrevocable escrow — recipient is guaranteed once conditions hold.</p>
+                      <p class="hint" id="revocableHint">Irrevocable. The recipient is paid once every condition holds.</p>
                     </div>
                     <div class="segmented" role="group" aria-label="Revocability">
                       <button type="button" data-revocable="0" aria-pressed="true">Irrevocable</button>
@@ -105,7 +114,7 @@
                   <div class="between">
                     <div>
                       <div class="label">Signing wallet</div>
-                      <div id="schedWallet" class="mono tiny">No wallet connected — create or connect on the Wallet page</div>
+                      <div id="schedWallet" class="mono tiny">No wallet connected. Create or connect one on the Wallet page.</div>
                     </div>
                     <a class="button btn-sm" href="/wallet">Manage wallet</a>
                   </div>

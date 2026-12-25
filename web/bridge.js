@@ -30,7 +30,7 @@
     const raw = parseUnits(text, 6);
     if (raw === null) return { raw: null, lamports: null, error: 'Use a number with at most 6 decimals (1 SPL raw unit = 0.000001 PQSOL).' };
     if (raw <= 0n) return { raw: null, lamports: null, error: 'Enter an amount greater than zero.' };
-    if (raw < Edge.EDGE.minBridgeSplRaw) return { raw: null, lamports: null, error: 'Minimum bridge amount is 0.001 PQSOL.' };
+    if (raw < Edge.EDGE.minBridgeSplRaw) return { raw: null, lamports: null, error: 'Minimum bridge amount is 10 PQSOL.' };
     const lamports = raw * Edge.EDGE.lamportsPerSplRaw;
     return { raw, lamports, error: '' };
   }
@@ -110,7 +110,7 @@
   function renderPreview() {
     const parsed = parseAmount();
     const hint = $('amountHint');
-    let hintText = 'Minimum 0.001 $PQSOL. Enter up to 6 decimal places.';
+    let hintText = 'Minimum 10 $PQSOL. Enter up to 6 decimal places.';
     if (parsed.error) hintText = parsed.error;
     if (hint) {
       hint.textContent = hintText;
@@ -167,7 +167,6 @@
       ['Max release', s.maxReleaseEdge !== undefined ? `${fmt.edge(s.maxReleaseEdge)} PQSOL` : '—'],
       ['Max return', s.maxReturnEdge !== undefined ? `${fmt.edge(s.maxReturnEdge)} PQSOL` : '—'],
       ['Bridge state', [s.state, s.mode].filter(Boolean).join(' · ') || '—'],
-      ['Deposits / returns', `${s.depositsEnabled === false ? 'Deposits paused' : 'Deposits open'} · ${s.returnsEnabled === false ? 'Returns paused' : 'Returns open'}`],
       ['Mainnet $PQSOL mint', isValidAddress(s.mainnetMint || net.mainnetMint) ? copyPill(s.mainnetMint || net.mainnetMint, { short: true, mono: true }) : '<span class="badge badge-warn">Pending launch</span>'],
       ['Bridge vault PDA', isValidAddress(s.bridgeVaultPda) ? copyPill(s.bridgeVaultPda, { short: true, mono: true }) : '—'],
       ['Mainnet multisig', isValidAddress(s.mainnetMultisig) ? copyPill(s.mainnetMultisig, { short: true, mono: true }) : '—'],

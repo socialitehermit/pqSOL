@@ -1,6 +1,6 @@
 //! Fixed-size account layouts for `edge-escrow`.
 //!
-//! Account byte offsets (little-endian):
+//! Offsets are absolute and match CONTRACT.md verbatim:
 //!
 //! `EscrowAccount` (188 bytes, discriminator `EDGESC01`)
 //!   [0..8]     discriminator
@@ -21,7 +21,7 @@
 //!   [133..188] memo ([u8; 55], UTF-8)
 //!
 //! `EscrowVault` has no account data: it is a System-Program-owned PDA holding
-//! the locked native `$PQSOL` lamports, so `amount_lamports` stays exact with
+//! the locked native `` lamports, so `amount_lamports` stays exact with
 //! zero rent mixing.
 
 use solana_program::{program_error::ProgramError, pubkey::Pubkey};

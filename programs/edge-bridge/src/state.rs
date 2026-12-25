@@ -1,6 +1,6 @@
 //! Fixed-size account layouts for `edge-bridge`.
 //!
-//! Account byte offsets (little-endian):
+//! Offsets are absolute and match CONTRACT.md verbatim:
 //!
 //! `BridgeConfig` (147 bytes, discriminator `EDGBRG01`)
 //!   [0..8]     discriminator

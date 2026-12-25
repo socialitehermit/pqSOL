@@ -54,7 +54,7 @@ const {
 } = loadWeb3();
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(HERE, ".."); // edgenet-l1/
+const ROOT = path.resolve(HERE, ".."); // repo root
 const KEYS_DIR = path.join(ROOT, "keys");
 const DEPLOY_JSON = path.join(ROOT, "deploy.json");
 const RPC_URL = process.env.RPC_URL || "http://127.0.0.1:8899";
@@ -543,7 +543,7 @@ async function main() {
 
   const deploy = {
     ...priorDeploy,
-    network: "edgenet-l1",
+    network: "pqsol",
     rpcUrl: RPC_URL,
     custodyModel: "2-of-2",
     authority: authority.publicKey.toBase58(),

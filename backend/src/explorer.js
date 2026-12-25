@@ -11,6 +11,7 @@ import {
 } from "./config.js";
 import { createConnection, httpError, toPublicKey } from "./util.js";
 import { base58Decode } from "./pq.js";
+import { getDb, getPqTxArchive, listPqTxArchive, upsertPqTxArchive } from "./db.js";
 
 /*
  * Explorer service backed by the local PQSOL L1 validator RPC with short
@@ -26,6 +27,27 @@ import { base58Decode } from "./pq.js";
 const TX_SIG_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
 const TX_HEX_ID_PATTERN = /^[0-9a-f]{64}$/i;
 const MAX_SUPPORTED_TX_VERSION = 2;
+const MAX_CACHE_ENTRIES = 5_000;
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+
+/** Returns a JSON number when safe, otherwise an exact base-10 string. */
+function safeIntegerJSON(value) {
+  if (value === null || value === undefined) return value;
+  let big;
+  if (typeof value === "bigint") {
+    big = value;
+  } else if (typeof value === "number") {
+    if (!Number.isFinite(value)) return value;
+    big = BigInt(Math.trunc(value));
+  } else if (typeof value === "string" && /^-?\d+$/.test(value.trim())) {
+    big = BigInt(value.trim());
+  } else {
+    return value;
+  }
+  if (big >= MIN_SAFE_BIGINT && big <= MAX_SAFE_BIGINT) return Number(big);
+  return big.toString();
+}
 
 export function isValidTxLookup(value) {
   return (
@@ -124,6 +146,17 @@ export function createExplorerService(options = {}) {
   const getKnownMints = options.getKnownMints ?? null;
   let connection = options.connection ?? null;
   const cache = new Map();
+  const inFlight = new Map();
+
+  function cacheSet(key, value, ttlMs) {
+    if (cache.has(key)) cache.delete(key);
+    while (cache.size >= MAX_CACHE_ENTRIES) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+    cache.set(key, { value, expiresAt: now() + ttlMs });
+  }
 
   async function rpcRaw(method, params) {
     const res = await fetch(rpcUrl, {
@@ -150,11 +183,20 @@ export function createExplorerService(options = {}) {
 
   function cached(key, fn, customTtl = ttl) {
     const entry = cache.get(key);
-    if (entry && entry.expiresAt > now()) return entry.value;
-    return Promise.resolve(fn()).then((value) => {
-      cache.set(key, { value, expiresAt: now() + customTtl });
-      return value;
-    });
+    if (entry && entry.expiresAt > now()) return Promise.resolve(entry.value);
+    const pending = inFlight.get(key);
+    if (pending) return pending;
+    const promise = Promise.resolve()
+      .then(fn)
+      .then((value) => {
+        cacheSet(key, value, customTtl);
+        return value;
+      })
+      .finally(() => {
+        if (inFlight.get(key) === promise) inFlight.delete(key);
+      });
+    inFlight.set(key, promise);
+    return promise;
   }
 
   async function getRecent() {
@@ -266,7 +308,8 @@ export function createExplorerService(options = {}) {
     }
     const lookup = normalizeTxLookup(sig);
     return cached(`tx:${lookup}`, async () => {
-      let tx;
+      let tx = null;
+      let rpcErr = null;
       try {
         // Raw JSON-RPC with version 2 support decodes both legacy and
         // ML-DSA-44 V2 transactions (web3.js v1 rejects `version: 2`).
@@ -279,9 +322,34 @@ export function createExplorerService(options = {}) {
           },
         ]);
       } catch (err) {
-        throw httpError(503, `RPC unavailable: ${err?.message || "error"}`);
+        rpcErr = err;
       }
-      if (!tx) throw httpError(404, "transaction not found");
+
+      if (!tx) {
+        if (TX_HEX_ID_PATTERN.test(lookup)) {
+          try {
+            const archived = getPqTxArchive(lookup, options.db ?? getDb());
+            if (archived) {
+              return {
+                ...archived.summary,
+                signature: archived.txid,
+                slot: archived.slot,
+                blockTime: archived.blockTime,
+                version: 2,
+                isPostQuantum: true,
+                signatureScheme: "ml-dsa-44",
+                wireBytes: archived.wireBytes,
+                wireBase64: archived.wireBase64,
+                archived: true,
+              };
+            }
+          } catch {
+            /* archive unavailable */
+          }
+        }
+        if (rpcErr) throw httpError(503, `RPC unavailable: ${rpcErr?.message || "error"}`);
+        throw httpError(404, "transaction not found");
+      }
 
       let confirmationStatus = null;
       try {
@@ -301,20 +369,39 @@ export function createExplorerService(options = {}) {
       const isPostQuantum = version === 2;
       const { accounts, signers, instructions } =
         extractTransactionParts(tx);
-      const preBalances = (tx.meta?.preBalances ?? []).map((value) =>
-        Number(value),
-      );
-      const postBalances = (tx.meta?.postBalances ?? []).map((value) =>
-        Number(value),
-      );
-      return {
+      const preBalances = (tx.meta?.preBalances ?? []).map(safeIntegerJSON);
+      const postBalances = (tx.meta?.postBalances ?? []).map(safeIntegerJSON);
+
+      let wireBase64 = null;
+      let wireBytes = null;
+      if (isPostQuantum) {
+        try {
+          const rawTx = await rpcRaw("getTransaction", [
+            lookup,
+            {
+              commitment: "confirmed",
+              maxSupportedTransactionVersion: MAX_SUPPORTED_TX_VERSION,
+              encoding: "base64",
+            },
+          ]);
+          const b64 = rawTx?.transaction?.[0];
+          if (typeof b64 === "string" && b64.length > 0) {
+            wireBase64 = b64;
+            wireBytes = Buffer.from(b64, "base64").length;
+          }
+        } catch {
+          /* optional */
+        }
+      }
+
+      const summary = {
         signature: lookup,
         slot: tx.slot ?? null,
         blockTime: tx.blockTime ?? null,
         status: tx.meta?.err ? "failed" : "success",
         confirmationStatus,
         err: tx.meta?.err ?? null,
-        fee: Number(tx.meta?.fee ?? 0),
+        fee: safeIntegerJSON(tx.meta?.fee ?? 0),
         feeEdge: Number(tx.meta?.fee ?? 0) / 1e9,
         version,
         isPostQuantum,
@@ -327,7 +414,32 @@ export function createExplorerService(options = {}) {
         postBalances,
         preEdgeBalances: preBalances.map((value) => value / 1e9),
         postEdgeBalances: postBalances.map((value) => value / 1e9),
+        ...(wireBytes !== null ? { wireBytes, wireBase64 } : {}),
+        archived: false,
       };
+
+      if (isPostQuantum && wireBase64 && wireBytes > 2420 && !tx.meta?.err) {
+        try {
+          const toStore = { ...summary };
+          delete toStore.wireBase64;
+          delete toStore.archived;
+          upsertPqTxArchive(
+            {
+              txid: lookup,
+              slot: summary.slot ?? 0,
+              blockTime: summary.blockTime,
+              wireBytes,
+              wireBase64,
+              summary: toStore,
+            },
+            options.db ?? getDb(),
+          );
+        } catch {
+          /* best effort archival */
+        }
+      }
+
+      return summary;
     }, Math.min(ttl * 2, 10000));
   }
 
@@ -450,10 +562,11 @@ export function createExplorerService(options = {}) {
       } catch {
         signatures = [];
       }
+      const lamports = balanceLamports ?? 0;
       return {
         address: canonical,
-        balanceLamports: Number(balanceLamports ?? 0),
-        balanceEdge: Number(balanceLamports ?? 0) / 1e9,
+        balanceLamports: safeIntegerJSON(lamports),
+        balanceEdge: Number(lamports) / 1e9,
         isExecutable,
         owner,
         tokens,
@@ -462,6 +575,53 @@ export function createExplorerService(options = {}) {
     }, Math.min(ttl * 2, 10000));
   }
 
-  return { getRecent, getTransaction, getAddress };
+  function listArchivedPqTransactions({ limit = 20 } = {}) {
+    try {
+      return listPqTxArchive({ limit, db: options.db ?? getDb() }).map((row) => ({
+        txid: row.txid,
+        slot: row.slot,
+        blockTime: row.blockTime,
+        wireBytes: row.wireBytes,
+        status: row.summary?.status ?? "success",
+        signers: row.summary?.signers ?? [],
+        archivedAt: row.archivedAt,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async function syncPqArchive() {
+    let archived = 0;
+    try {
+      const sigs = await rpcRaw("getSignaturesForAddress", [
+        "11111111111111111111111111111111",
+        { limit: 50, commitment: "finalized" },
+      ]);
+      const db = options.db ?? getDb();
+      for (const entry of sigs || []) {
+        if (entry?.err || !TX_HEX_ID_PATTERN.test(entry?.signature || "")) continue;
+        const txid = entry.signature.toLowerCase();
+        if (getPqTxArchive(txid, db)) continue;
+        try {
+          const res = await getTransaction(txid);
+          if (res?.isPostQuantum && res?.wireBase64) archived += 1;
+        } catch {
+          /* skip individual failures */
+        }
+      }
+    } catch {
+      /* RPC offline */
+    }
+    return archived;
+  }
+
+  return {
+    getRecent,
+    getTransaction,
+    getAddress,
+    listArchivedPqTransactions,
+    syncPqArchive,
+  };
 }
 

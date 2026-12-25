@@ -162,6 +162,200 @@ export function base58Encode(bytes) {
   return encoded;
 }
 
+const BASE58_MAP = new Map(
+  [...BASE58_ALPHABET].map((ch, idx) => [ch, BigInt(idx)]),
+);
+
+export function base58Decode(text) {
+  if (typeof text !== "string" || !text.length) return Buffer.alloc(0);
+  let value = 0n;
+  for (const ch of text) {
+    const digit = BASE58_MAP.get(ch);
+    if (digit === undefined) {
+      throw new Error(`Invalid base58 character: ${ch}`);
+    }
+    value = value * 58n + digit;
+  }
+  const bytes = [];
+  while (value > 0n) {
+    bytes.push(Number(value & 0xffn));
+    value >>= 8n;
+  }
+  bytes.reverse();
+  let leadingZeros = 0;
+  for (const ch of text) {
+    if (ch !== "1") break;
+    leadingZeros += 1;
+  }
+  return Buffer.concat([Buffer.alloc(leadingZeros), Buffer.from(bytes)]);
+}
+
+export const BASE58_TX_SIG_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
+export const V2_TX_SIG_PATTERN = /^[0-9a-f]{64}$/;
+
+export function isValidEdgenetTxSig(value) {
+  if (typeof value !== "string") return false;
+  const text = value.trim();
+  return BASE58_TX_SIG_PATTERN.test(text) || V2_TX_SIG_PATTERN.test(text);
+}
+
+function toPubkeyOrSame(value) {
+  if (!value || value instanceof PublicKey) return value;
+  if (typeof value === "string") return new PublicKey(value);
+  return value;
+}
+
+/**
+ * Normalizes a raw JSON-RPC `getTransaction` response (including Agave 5 V2
+ * ML-DSA-44 transactions that `@solana/web3.js` v1 cannot deserialize) into the
+ * shape expected by transactionAccountKeys / transactionInstructions / markets.
+ */
+export function normalizeRpcTransaction(tx) {
+  if (!tx || typeof tx !== "object") return tx;
+  const message = tx.transaction?.message;
+  if (!message || typeof message !== "object") return tx;
+  const rawKeys = message.staticAccountKeys ?? message.accountKeys ?? [];
+  const staticAccountKeys = rawKeys.map(toPubkeyOrSame);
+  const rawIxs = message.compiledInstructions ?? message.instructions ?? [];
+  const compiledInstructions = rawIxs.map((ix) => {
+    const data =
+      typeof ix.data === "string"
+        ? base58Decode(ix.data)
+        : Buffer.from(ix.data ?? []);
+    return {
+      programIdIndex: ix.programIdIndex,
+      accountKeyIndexes: ix.accountKeyIndexes ?? ix.accounts ?? [],
+      data,
+    };
+  });
+  const loaded = tx.meta?.loadedAddresses;
+  const meta = tx.meta
+    ? {
+        ...tx.meta,
+        loadedAddresses: loaded
+          ? {
+              writable: (loaded.writable ?? []).map(toPubkeyOrSame),
+              readonly: (loaded.readonly ?? []).map(toPubkeyOrSame),
+            }
+          : loaded,
+      }
+    : tx.meta;
+  return {
+    ...tx,
+    meta,
+    transaction: {
+      ...tx.transaction,
+      message: {
+        ...message,
+        staticAccountKeys,
+        compiledInstructions,
+      },
+    },
+  };
+}
+
+/**
+ * Fetches a PQSOL transaction supporting Legacy, V0, and V2 (ML-DSA-44).
+ * Uses raw JSON-RPC when given a live HTTP Connection (since `@solana/web3.js`
+ * v1 throws on `version: 2`), while falling back to `conn.getTransaction` for
+ * mocked connections in unit tests.
+ */
+export async function fetchTransactionWithV2(
+  conn,
+  signature,
+  { commitment = "finalized", timeoutMs = 15000 } = {},
+) {
+  const endpoint =
+    typeof conn === "string"
+      ? conn
+      : typeof conn?.rpcEndpoint === "string" && /^https?:\/\//.test(conn.rpcEndpoint)
+        ? conn.rpcEndpoint
+        : null;
+  if (endpoint) {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "getTransaction",
+        params: [
+          signature,
+          {
+            encoding: "json",
+            commitment,
+            maxSupportedTransactionVersion: 2,
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+    });
+    if (!res.ok) {
+      throw new Error(`RPC HTTP ${res.status}`);
+    }
+    const payload = await res.json();
+    if (payload?.error) {
+      throw new Error(payload.error.message || "RPC getTransaction failed");
+    }
+    return normalizeRpcTransaction(payload?.result ?? null);
+  }
+  const tx = await conn.getTransaction(signature, {
+    commitment,
+    maxSupportedTransactionVersion: 2,
+  });
+  return normalizeRpcTransaction(tx);
+}
+
+/**
+ * Reads a fetch Response body as UTF-8 text, aborting once maxBytes is
+ * exceeded. Throws an Error with `tooLarge = true` on overflow.
+ */
+export async function readTextCapped(response, maxBytes, message = "upstream response too large") {
+  const limit = Number(maxBytes);
+  const tooLarge = () => {
+    const err = new Error(message);
+    err.tooLarge = true;
+    err.status = 502;
+    return err;
+  };
+  if (response?.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+        total += chunk.length;
+        if (total > limit) {
+          try {
+            await reader.cancel();
+          } catch {
+            /* best effort */
+          }
+          throw tooLarge();
+        }
+        chunks.push(chunk);
+      }
+      return Buffer.concat(chunks).toString("utf8");
+    } finally {
+      try {
+        reader.releaseLock?.();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  const text =
+    typeof response.text === "function"
+      ? await response.text()
+      : JSON.stringify(await response.json());
+  if (Buffer.byteLength(text, "utf8") > limit) throw tooLarge();
+  return text;
+}
+
 export function sha256(value) {
   return crypto.createHash("sha256").update(value).digest();
 }

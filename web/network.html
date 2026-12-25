@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Network · PQSOL</title>
     <meta name="description" content="Live PQSOL telemetry: slot, block height, epoch, TPS, genesis hash, validator count, bridge reserve, $PQSOL burn sink and program IDs." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="PQSOL" />
+    <meta property="og:title" content="Network · PQSOL" />
+    <meta property="og:description" content="Live PQSOL telemetry: slot, block height, epoch, TPS, genesis hash, validator count, bridge reserve, $PQSOL burn sink and program IDs." />
+    <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/fonts.css" />
     <link rel="stylesheet" href="/style.css" />
@@ -62,6 +71,48 @@
               </div>
               <div class="progress mint" id="netEpochBar"><span style="width:0%"></span></div>
               <div class="progress-meta"><span id="netEpochLeft">—</span><span id="netEpochRight">—</span></div>
+            </section>
+          </div>
+
+          <div class="wall is-part" id="pq-telemetry">
+            <section class="pane col-1-13">
+              <div class="between" style="margin-bottom:14px">
+                <div>
+                  <h3 style="margin:0">Post-quantum telemetry</h3>
+                  <p class="hint" style="margin-top:4px">Live Agave 5 slot cadence, finality lag, and Transaction V2 (ML-DSA-44 · SIMD-0759) wire measurements from public RPC.</p>
+                </div>
+                <span class="badge badge-pq">FIPS-204 · SIMD-0759</span>
+              </div>
+              <div class="tx-pq-box">
+                <div class="tx-pq-body">
+                  <div class="tx-pq-col">
+                    <p class="label">Measured live on PQSOL</p>
+                    <div class="facts" style="margin-top:10px">
+                      <div>Avg slot time (60s) <b id="pqSlotMs">—</b></div>
+                      <div>Finality lag <b id="pqFinalityLag">—</b></div>
+                      <div>Slots / 60s window <b id="pqSlotsWindow">—</b></div>
+                      <div>Measured V2 tx wire size <b id="pqWireObserved">—</b></div>
+                      <div>V2 vs Ed25519 wire ratio <b id="pqWireRatio">—</b></div>
+                      <div>Latest finalized V2 tx <b id="pqLatestV2">—</b></div>
+                    </div>
+                  </div>
+                  <div class="tx-pq-col">
+                    <p class="label">ML-DSA-44 wire &amp; block budget</p>
+                    <div class="facts" style="margin-top:10px">
+                      <div>Signature size <b class="mono">2,420 B (37.8× Ed25519)</b></div>
+                      <div>Public key → Address <b class="mono">1,312 B → 32 B PDA</b></div>
+                      <div>Wire format <b class="mono">0x82 · Transaction V2</b></div>
+                      <div>Shreds per 1-signer V2 tx <b class="mono">~4 data shreds</b></div>
+                      <div>Base network fee <b class="mono">5,000 lamports</b></div>
+                      <div>Validator onboarding <a href="/docs#validators">Run a validator</a></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="pq-curl">
+                  <code id="pqBenchCmd"></code>
+                  <button type="button" class="button" id="pqBenchCopy" data-copy="">Copy RPC benchmark</button>
+                </div>
+              </div>
             </section>
           </div>
 

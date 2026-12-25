@@ -1,8 +1,8 @@
 #![allow(unexpected_cfgs)]
 
-//! `edge-escrow`: Scheduled & Conditional `$PQSOL` Payments for PQSOL.
+//! `edge-escrow`: Scheduled & Conditional `` Payments for PQSOL.
 //!
-//! Instruction tags:
+//! Instruction tags (see CONTRACT.md):
 //!   0 CreateSchedule  [0, schedule_id:u64, amount_lamports:u64,
 //!                      unlock_timestamp:i64, unlock_slot:u64,
 //!                      min_recipient_balance:u64, cancellable:u8,
@@ -216,19 +216,29 @@ pub fn validate_cancel(
     Ok(())
 }
 
-/// An escrow PDA is fresh only when it is nonexistent (system-owned, empty
-/// data, zero lamports). A program-owned account means the schedule exists.
+/// An escrow PDA is fresh when it is System-owned with empty data. A
+/// pre-funded (dust) System account is still fresh; the dust-safe initializer
+/// tops it up to rent before allocating. A program-owned or non-empty account
+/// means the schedule exists.
 pub fn escrow_is_fresh(
     owner: &Pubkey,
-    lamports: u64,
+    _lamports: u64,
     data_is_empty: bool,
-    program_id: &Pubkey,
+    _program_id: &Pubkey,
 ) -> Result<(), EdgeEscrowError> {
-    if owner == program_id {
+    if owner != &system_program::ID || !data_is_empty {
         return Err(EdgeEscrowError::AlreadyInitialized);
     }
-    if owner != &system_program::ID || !data_is_empty || lamports != 0 {
-        return Err(EdgeEscrowError::AlreadyInitialized);
+    Ok(())
+}
+
+/// Rejects a default or vault-key recipient at schedule creation.
+pub fn validate_create_recipient(
+    recipient: &Pubkey,
+    vault: &Pubkey,
+) -> Result<(), EdgeEscrowError> {
+    if recipient == &Pubkey::default() || recipient == vault {
+        return Err(EdgeEscrowError::InvalidArgument);
     }
     Ok(())
 }
@@ -297,6 +307,9 @@ fn check_vault(
     Ok(bump)
 }
 
+/// Dust-safe PDA initialization: top up any pre-funded lamports to rent, then
+/// allocate and assign with the PDA signer seeds. Unlike `create_account`, this
+/// tolerates a third party pre-funding the PDA with 1 lamport.
 fn create_program_account<'a>(
     payer: &AccountInfo<'a>,
     target: &AccountInfo<'a>,
@@ -306,17 +319,27 @@ fn create_program_account<'a>(
     signer_seeds: &[&[u8]],
 ) -> ProgramResult {
     require_system_program(system_program_ai)?;
-    let lamports = Rent::get()?.minimum_balance(space);
-    let ix = system_instruction::create_account(
-        payer.key,
-        target.key,
-        lamports,
-        space as u64,
-        program_id,
-    );
+    let rent_min = Rent::get()?.minimum_balance(space);
+    let current = target.lamports();
+    if current < rent_min {
+        system_transfer(
+            payer,
+            target,
+            system_program_ai,
+            rent_min - current,
+            None,
+        )?;
+    }
+    let allocate_ix = system_instruction::allocate(target.key, space as u64);
     invoke_signed(
-        &ix,
-        &[payer.clone(), target.clone(), system_program_ai.clone()],
+        &allocate_ix,
+        &[target.clone(), system_program_ai.clone()],
+        &[signer_seeds],
+    )?;
+    let assign_ix = system_instruction::assign(target.key, program_id);
+    invoke_signed(
+        &assign_ix,
+        &[target.clone(), system_program_ai.clone()],
         &[signer_seeds],
     )
 }
@@ -378,6 +401,7 @@ fn create_schedule(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -
     if vault_ai.owner != &system_program::ID || !vault_ai.data_is_empty() {
         return Err(EdgeEscrowError::BadPda.into());
     }
+    validate_create_recipient(recipient.key, &vault_key)?;
 
     create_program_account(
         sender,
@@ -960,20 +984,60 @@ mod tests {
             escrow_is_fresh(&pid, 1_000_000, false, &pid),
             Err(EdgeEscrowError::AlreadyInitialized)
         );
-        // Non-empty or funded system account is not fresh.
+        // Non-empty system account is not fresh.
         assert_eq!(
             escrow_is_fresh(&system_program::ID, 0, false, &pid),
             Err(EdgeEscrowError::AlreadyInitialized)
         );
+        // Pre-funded (dust) system account is still fresh.
         assert_eq!(
             escrow_is_fresh(&system_program::ID, 1, true, &pid),
-            Err(EdgeEscrowError::AlreadyInitialized)
+            Ok(())
         );
         // Foreign owner.
         let other = Pubkey::new_from_array([55u8; 32]);
         assert_eq!(
             escrow_is_fresh(&other, 0, true, &pid),
             Err(EdgeEscrowError::AlreadyInitialized)
+        );
+    }
+
+    #[test]
+    fn escrow_freshness_accepts_prefunded_system_pda() {
+        let pid = program_id();
+        // A System-owned, empty-data PDA with pre-funded lamports > 0 is fresh.
+        assert_eq!(
+            escrow_is_fresh(&system_program::ID, 5_000_000, true, &pid),
+            Ok(())
+        );
+        // Program-owned accounts are rejected even with empty data.
+        assert_eq!(
+            escrow_is_fresh(&pid, 0, true, &pid),
+            Err(EdgeEscrowError::AlreadyInitialized)
+        );
+        // Non-empty System accounts are rejected.
+        assert_eq!(
+            escrow_is_fresh(&system_program::ID, 5_000_000, false, &pid),
+            Err(EdgeEscrowError::AlreadyInitialized)
+        );
+    }
+
+    #[test]
+    fn create_recipient_rejects_default_and_vault() {
+        let pid = program_id();
+        let (escrow_key, _) = escrow_pda(&pid, &sender(), 9);
+        let (vault_key, _) = vault_pda(&pid, &escrow_key);
+        assert_eq!(
+            validate_create_recipient(&Pubkey::default(), &vault_key),
+            Err(EdgeEscrowError::InvalidArgument)
+        );
+        assert_eq!(
+            validate_create_recipient(&vault_key, &vault_key),
+            Err(EdgeEscrowError::InvalidArgument)
+        );
+        assert_eq!(
+            validate_create_recipient(&recipient(), &vault_key),
+            Ok(())
         );
     }
 

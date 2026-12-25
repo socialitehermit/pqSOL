@@ -68,8 +68,8 @@
       burnFee = quote.burnFee;
       treasuryFee = quote.treasuryFee;
       tokensOut = quote.tokensOut;
-      const slip = BigInt($('slippageBps').value || 300);
-      minTokensOut = (tokensOut * (10000n - slip)) / 10000n;
+      // The first buy executes in the same transaction that creates the pool, so nothing can trade ahead of it.
+      minTokensOut = tokensOut;
       if (tokensOut <= 0n) quoteError = 'Initial buy is too small to receive tokens.';
       if (quote.exceedsTokenReserve) quoteError = 'Initial buy exceeds pool token reserve.';
     }
@@ -87,8 +87,10 @@
     $('feeInitialBuy').textContent = f.initialBuy > 0n ? `${fmt.lamports(f.initialBuy)} PQSOL` : 'None';
     $('feeTrade').textContent = f.initialBuy > 0n ? `${fmt.lamports(f.fee)} PQSOL` : '—';
     $('feeTradeBurn').textContent = f.initialBuy > 0n ? `${fmt.lamports(f.burnFee)} PQSOL` : '—';
-    $('feeTokensOut').textContent = f.initialBuy > 0n ? `${fmt.tokens(f.tokensOut, 6, { maxFrac: 2 })} ${$('tokenSymbol').value.trim().toUpperCase() || 'TOKEN'}` : '—';
-    $('feeMinOut').textContent = f.initialBuy > 0n ? fmt.tokens(f.minTokensOut, 6, { maxFrac: 2 }) : '—';
+    const tokenSymbol = $('tokenSymbol').value.trim().toUpperCase().replace(/^\$/, '');
+    const tokenLabel = tokenSymbol ? `$${tokenSymbol}` : ($('tokenName').value.trim() || 'tokens');
+    $('feeTokensLabel').textContent = `${tokenLabel} received`;
+    $('feeTokensOut').textContent = f.initialBuy > 0n ? `${fmt.tokens(f.tokensOut, 6, { maxFrac: 2 })} ${tokenSymbol || 'tokens'}` : '—';
     const hint = $('initialBuyHint');
     if (f.initialError) {
       hint.textContent = f.initialError;
@@ -97,7 +99,7 @@
       hint.textContent = f.quoteError;
       hint.className = 'hint error-text';
     } else if (f.initialBuy > 0n) {
-      hint.textContent = `Initial buy of ${fmt.lamports(f.initialBuy)} PQSOL buys on the opening bonding curve with ${Number($('slippageBps').value) / 100}% slippage protection.`;
+      hint.textContent = `Initial buy of ${fmt.lamports(f.initialBuy)} PQSOL is the first trade on the bonding curve.`;
       hint.className = 'hint';
     } else {
       hint.textContent = 'No initial buy. You can still buy on the token page right after launch.';
@@ -122,7 +124,7 @@
     const active = W.getActive();
     const host = $('launchWallet');
     if (!active) {
-      host.textContent = 'No wallet connected — create or connect on the Wallet page';
+      host.textContent = 'No wallet connected. Create or connect one on the Wallet page.';
       return;
     }
     host.innerHTML = `<span class="badge ${active.type === 'self' ? 'badge-violet' : 'badge-soft-mint'}" style="margin-right:6px">${active.type === 'self' ? 'Self-custody' : escapeHtml(active.name || 'External')}</span> ${escapeHtml(active.address)}${active.locked ? ' · locked (unlock on submit)' : ''}${state.balanceLamports !== null ? ` · ${fmt.lamports(state.balanceLamports, { maxFrac: 4 })} PQSOL` : ''}`;
@@ -318,7 +320,7 @@
     }
   });
 
-  $('tokenName').addEventListener('input', renderPreview);
+  $('tokenName').addEventListener('input', () => { renderPreview(); renderFees(); });
   $('tokenSymbol').addEventListener('input', (e) => {
     e.target.value = e.target.value.toUpperCase().replace(/[^A-Za-z0-9]/g, '').slice(0, 10);
     state.metadataCache = null;
@@ -327,7 +329,6 @@
   });
   $('tokenDescription').addEventListener('input', () => { state.metadataCache = null; });
   $('initialBuy').addEventListener('input', renderFees);
-  $('slippageBps').addEventListener('change', renderFees);
 
   window.addEventListener('edgewallet:change', async () => {
     await refreshBalance();

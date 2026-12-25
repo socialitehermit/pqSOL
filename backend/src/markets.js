@@ -26,6 +26,7 @@ import {
 import {
   base58Encode,
   createConnection,
+  fetchTransactionWithV2,
   formatDecimal,
   httpError,
   requireText,
@@ -363,18 +364,30 @@ export function createMarketsService(options = {}) {
     markets: null,
     tradeRefresh: new Map(),
   };
+  const MAX_SEEN_PROGRAM_SIGS = 50_000;
   const knownMints = new Set();
   const seenProgramSigs = new Set();
   let hydratedMints = false;
+  let poolsInFlight = null;
   const CREATE_LOG_RE = /EDGE_MARKET_CREATE:([1-9A-HJ-NP-Za-km-z]{32,44}):/;
+
+  function rememberProgramSig(sig) {
+    if (seenProgramSigs.has(sig)) return;
+    if (seenProgramSigs.size >= MAX_SEEN_PROGRAM_SIGS) {
+      const oldest = seenProgramSigs.values().next().value;
+      if (oldest !== undefined) seenProgramSigs.delete(oldest);
+    }
+    seenProgramSigs.add(sig);
+  }
 
   function hydrateKnownMints() {
     if (hydratedMints) return;
-    hydratedMints = true;
     try {
-      for (const mint of listKnownMarketMints(getDbHandle())) {
+      const mints = listKnownMarketMints(getDbHandle());
+      for (const mint of mints) {
         knownMints.add(mint);
       }
+      hydratedMints = true;
     } catch {
       /* ignore if db unavailable */
     }
@@ -417,17 +430,13 @@ export function createMarketsService(options = {}) {
           hitSeen = true;
           continue;
         }
-        seenProgramSigs.add(sig);
+        rememberProgramSig(sig);
         if (entry.err) continue;
         try {
-          const tx = await withTimeout(
-            conn.getTransaction(sig, {
-              commitment: "confirmed",
-              maxSupportedTransactionVersion: 0,
-            }),
-            rpcTimeoutMs,
-            "getTransaction timed out",
-          );
+          const tx = await fetchTransactionWithV2(conn, sig, {
+            commitment: "confirmed",
+            timeoutMs: rpcTimeoutMs,
+          });
           for (const line of tx?.meta?.logMessages ?? []) {
             const match = CREATE_LOG_RE.exec(String(line));
             if (match) recordKnownMint(match[1]);
@@ -492,7 +501,9 @@ export function createMarketsService(options = {}) {
     if (!force && cache.pools && cache.pools.expiresAt > ts) {
       return cache.pools.value;
     }
-    let value = { pools: [], online: false };
+    if (poolsInFlight) return poolsInFlight;
+    const pending = (async () => {
+      let value = { pools: [], online: false };
     if (programKey) {
       const conn = getConnection();
       let usedFallback = false;
@@ -566,8 +577,15 @@ export function createMarketsService(options = {}) {
         }
       }
     }
-    cache.pools = { value, expiresAt: ts + ttl };
-    return value;
+      cache.pools = { value, expiresAt: ts + ttl };
+      return value;
+    })();
+    poolsInFlight = pending;
+    try {
+      return await pending;
+    } finally {
+      if (poolsInFlight === pending) poolsInFlight = null;
+    }
   }
 
   function buildPublicConfig(config) {
@@ -746,9 +764,9 @@ export function createMarketsService(options = {}) {
       for (const entry of signatures ?? []) {
         if (!entry?.signature || entry.err) continue;
         try {
-          const tx = await getConnection().getTransaction(entry.signature, {
+          const tx = await fetchTransactionWithV2(getConnection(), entry.signature, {
             commitment: "confirmed",
-            maxSupportedTransactionVersion: 0,
+            timeoutMs: rpcTimeoutMs,
           });
           const logs = tx?.meta?.logMessages ?? [];
           if (!logs.length) continue;

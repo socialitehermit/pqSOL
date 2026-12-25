@@ -1,0 +1,235 @@
+//! Fixed-size account layouts and PDA helpers for `edge-names` (`.pq` names).
+//!
+//! Offsets are absolute and little-endian.
+//!
+//! `NamesConfig` (140 bytes, discriminator `PQNAME01`)
+//!   [0..8]     discriminator
+//!   [8..40]    authority
+//!   [40..72]   burn_sink
+//!   [72..104]  treasury
+//!   [104..112] base_fee_lamports (u64 LE)
+//!   [112..120] short_fee_lamports (u64 LE)
+//!   [120..122] burn_share_bps (u16 LE, <= 10_000)
+//!   [122..130] total_registered (u64 LE)
+//!   [130..138] total_burned (u64 LE)
+//!   [138]      paused (0 active, 1 paused)
+//!   [139]      bump
+//!
+//! Note: the field list above sums to 140 bytes. The spec prose said 132
+//! bytes, which omits one of the two `u64` totals; the explicit field list is
+//! authoritative here.
+//!
+//! `NameRecord` (122 bytes, discriminator `PQNAME02`)
+//!   [0..8]     discriminator
+//!   [8..40]    owner
+//!   [40..72]   target
+//!   [72..80]   registered_at (i64 LE)
+//!   [80..88]   updated_at (i64 LE)
+//!   [88]       name_len (1..=32)
+//!   [89..121]  name ([u8; 32], lowercase ASCII, zero padded)
+//!   [121]      bump
+//!
+//! `ReverseRecord` (74 bytes, discriminator `PQNAME03`)
+//!   [0..8]     discriminator
+//!   [8..40]    target
+//!   [40]       name_len (1..=32)
+//!   [41..73]   name ([u8; 32])
+//!   [73]       bump
+
+use solana_program::{program_error::ProgramError, pubkey::Pubkey};
+
+pub const CONFIG_SEED: &[u8] = b"names-config";
+pub const NAME_SEED: &[u8] = b"pq-name";
+pub const REVERSE_SEED: &[u8] = b"pq-reverse";
+
+pub const CONFIG_DISC: [u8; 8] = *b"PQNAME01";
+pub const RECORD_DISC: [u8; 8] = *b"PQNAME02";
+pub const REVERSE_DISC: [u8; 8] = *b"PQNAME03";
+
+pub const CONFIG_SIZE: usize = 140;
+pub const RECORD_SIZE: usize = 122;
+pub const REVERSE_SIZE: usize = 74;
+
+pub const MAX_NAME_LEN: usize = 32;
+pub const SHORT_NAME_MAX_LEN: usize = 4;
+pub const BPS_DENOMINATOR: u16 = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NamesConfig {
+    pub authority: Pubkey,
+    pub burn_sink: Pubkey,
+    pub treasury: Pubkey,
+    pub base_fee_lamports: u64,
+    pub short_fee_lamports: u64,
+    pub burn_share_bps: u16,
+    pub total_registered: u64,
+    pub total_burned: u64,
+    pub paused: u8,
+    pub bump: u8,
+}
+
+impl NamesConfig {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < CONFIG_SIZE || d[0..8] != CONFIG_DISC {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            authority: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            burn_sink: Pubkey::new_from_array(d[40..72].try_into().unwrap()),
+            treasury: Pubkey::new_from_array(d[72..104].try_into().unwrap()),
+            base_fee_lamports: u64::from_le_bytes(d[104..112].try_into().unwrap()),
+            short_fee_lamports: u64::from_le_bytes(d[112..120].try_into().unwrap()),
+            burn_share_bps: u16::from_le_bytes(d[120..122].try_into().unwrap()),
+            total_registered: u64::from_le_bytes(d[122..130].try_into().unwrap()),
+            total_burned: u64::from_le_bytes(d[130..138].try_into().unwrap()),
+            paused: d[138],
+            bump: d[139],
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < CONFIG_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        d[0..8].copy_from_slice(&CONFIG_DISC);
+        d[8..40].copy_from_slice(self.authority.as_ref());
+        d[40..72].copy_from_slice(self.burn_sink.as_ref());
+        d[72..104].copy_from_slice(self.treasury.as_ref());
+        d[104..112].copy_from_slice(&self.base_fee_lamports.to_le_bytes());
+        d[112..120].copy_from_slice(&self.short_fee_lamports.to_le_bytes());
+        d[120..122].copy_from_slice(&self.burn_share_bps.to_le_bytes());
+        d[122..130].copy_from_slice(&self.total_registered.to_le_bytes());
+        d[130..138].copy_from_slice(&self.total_burned.to_le_bytes());
+        d[138] = self.paused;
+        d[139] = self.bump;
+        Ok(())
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused != 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NameRecord {
+    pub owner: Pubkey,
+    pub target: Pubkey,
+    pub registered_at: i64,
+    pub updated_at: i64,
+    pub name_len: u8,
+    pub name: [u8; MAX_NAME_LEN],
+    pub bump: u8,
+}
+
+impl NameRecord {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < RECORD_SIZE || d[0..8] != RECORD_DISC {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let name_len = d[88];
+        if name_len as usize > MAX_NAME_LEN {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            owner: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            target: Pubkey::new_from_array(d[40..72].try_into().unwrap()),
+            registered_at: i64::from_le_bytes(d[72..80].try_into().unwrap()),
+            updated_at: i64::from_le_bytes(d[80..88].try_into().unwrap()),
+            name_len,
+            name: d[89..121].try_into().unwrap(),
+            bump: d[121],
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < RECORD_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        if self.name_len as usize > MAX_NAME_LEN {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        d[0..8].copy_from_slice(&RECORD_DISC);
+        d[8..40].copy_from_slice(self.owner.as_ref());
+        d[40..72].copy_from_slice(self.target.as_ref());
+        d[72..80].copy_from_slice(&self.registered_at.to_le_bytes());
+        d[80..88].copy_from_slice(&self.updated_at.to_le_bytes());
+        d[88] = self.name_len;
+        d[89..121].copy_from_slice(&self.name);
+        d[121] = self.bump;
+        Ok(())
+    }
+
+    pub fn name_bytes(&self) -> &[u8] {
+        &self.name[..self.name_len as usize]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReverseRecord {
+    pub target: Pubkey,
+    pub name_len: u8,
+    pub name: [u8; MAX_NAME_LEN],
+    pub bump: u8,
+}
+
+impl ReverseRecord {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < REVERSE_SIZE || d[0..8] != REVERSE_DISC {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let name_len = d[40];
+        if name_len as usize > MAX_NAME_LEN {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            target: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            name_len,
+            name: d[41..73].try_into().unwrap(),
+            bump: d[73],
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < REVERSE_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        if self.name_len as usize > MAX_NAME_LEN {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        d[0..8].copy_from_slice(&REVERSE_DISC);
+        d[8..40].copy_from_slice(self.target.as_ref());
+        d[40] = self.name_len;
+        d[41..73].copy_from_slice(&self.name);
+        d[73] = self.bump;
+        Ok(())
+    }
+
+    pub fn name_bytes(&self) -> &[u8] {
+        &self.name[..self.name_len as usize]
+    }
+}
+
+/// Canonical config PDA: `[b"names-config"]`.
+pub fn config_pda(program_id: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[CONFIG_SEED], program_id)
+}
+
+/// Canonical name record PDA: `[b"pq-name", name_bytes]`.
+pub fn name_pda(program_id: &Pubkey, name: &[u8]) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[NAME_SEED, name], program_id)
+}
+
+/// Canonical reverse record PDA: `[b"pq-reverse", target]`.
+pub fn reverse_pda(program_id: &Pubkey, target: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[REVERSE_SEED, target.as_ref()], program_id)
+}
+
+/// Zero-pads `name` into the fixed 32-byte on-chain field.
+pub fn padded_name(name: &[u8]) -> Result<[u8; MAX_NAME_LEN], ProgramError> {
+    if name.is_empty() || name.len() > MAX_NAME_LEN {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let mut out = [0u8; MAX_NAME_LEN];
+    out[..name.len()].copy_from_slice(name);
+    Ok(out)
+}

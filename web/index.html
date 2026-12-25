@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>PQSOL · Native $PQSOL</title>
     <meta name="description" content="PQSOL is an independent Solana L1 running Agave 5 with 200ms slots and zero inflation. Bridge $PQSOL from Solana Mainnet, launch a token or trade on native markets." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="PQSOL" />
+    <meta property="og:title" content="PQSOL · Native $PQSOL" />
+    <meta property="og:description" content="PQSOL is an independent Solana L1 running Agave 5 with 200ms slots and zero inflation. Bridge $PQSOL from Solana Mainnet, launch a token or trade on native markets." />
+    <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/fonts.css" />
     <link rel="stylesheet" href="/style.css" />
@@ -21,8 +30,23 @@
         <section class="hero" aria-labelledby="hero-title">
           <div class="wrap hero-inner">
             <div class="hero-copy">
-              <h1 id="hero-title">PQSOL</h1>
-              <p class="hero-lede">PQSOL is an independent Agave 5 L1 with 200ms slots, zero inflation, and native ML-DSA-44 post-quantum transactions. Bridge $PQSOL 1:1 from Solana Mainnet to launch, trade, or schedule conditional payments.</p>
+              <h1 id="hero-title">Post-quantum Solana.</h1>
+              <p class="hero-lede">A live Agave 5 L1 testing native FIPS-204 ML-DSA-44 transactions (SIMD-0759) at 200ms slots. Bridge $PQSOL 1:1 from Solana Mainnet to launch, trade, or schedule conditional payments.</p>
+              <div class="slot-pulse" id="slotPulse">
+                <div class="pulse-row">
+                  <span class="pulse-label"><span class="pulse-dot"></span>Live from the PQSOL validator</span>
+                  <span class="pulse-label">Avg slot <b class="mono" id="pulseMs">—</b></span>
+                </div>
+                <div class="pulse-row">
+                  <span class="pulse-slot" id="pulseSlot">—</span>
+                </div>
+                <div class="pulse-cells" id="pulseCells" aria-hidden="true"></div>
+                <div class="pulse-meta">
+                  <span>Finalized <b id="pulseRoot">—</b></span>
+                  <span>Latest blockhash <b id="pulseHash">—</b></span>
+                  <span><a href="/explorer">Open explorer</a></span>
+                </div>
+              </div>
               <div id="mintStrip" class="mint-line"></div>
             </div>
             <div class="hero-actions">
@@ -33,110 +57,6 @@
           </div>
         </section>
 
-        <section class="wrap home-section" id="ecosystem" aria-labelledby="ecosystem-title">
-          <div class="section-head">
-            <h2 id="ecosystem-title">Ecosystem projects</h2>
-            <a href="/docs#programs">Programs and PDAs <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
-          </div>
-          <ul class="project-grid">
-            <li>
-              <img class="project-logo" src="/assets/ecosystem/span.svg" width="48" height="48" alt="" decoding="async" />
-              <div class="project-body">
-                <div class="project-head">
-                  <h3><a href="/bridge">Span</a></h3>
-                  <span class="project-kind">1:1 Bridge</span>
-                </div>
-                <p>Move $PQSOL 1:1 between Solana Mainnet and PQSOL through a 2-of-2 multisig vault with on-chain replay protection.</p>
-                <div class="project-actions">
-                  <a href="/bridge">Open bridge ↗</a>
-                  <a href="/network#reserves">Verify vault</a>
-                </div>
-              </div>
-            </li>
-            <li>
-              <img class="project-logo" src="/assets/ecosystem/flint.svg" width="48" height="48" alt="" decoding="async" />
-              <div class="project-body">
-                <div class="project-head">
-                  <h3><a href="/launchpad">Flint</a></h3>
-                  <span class="project-kind">Launchpad</span>
-                </div>
-                <p>Permissionless 1B fixed-supply launches in one transaction — mint authority revoked forever and instant $PQSOL bonding curves from block one.</p>
-                <div class="project-actions">
-                  <a href="/launchpad">Launch token ↗</a>
-                  <a href="/network#fees">Burn sink</a>
-                </div>
-              </div>
-            </li>
-            <li>
-              <img class="project-logo" src="/assets/ecosystem/verge.svg" width="48" height="48" alt="" decoding="async" />
-              <div class="project-body">
-                <div class="project-head">
-                  <h3><a href="/markets">Verge</a></h3>
-                  <span class="project-kind">Native DEX</span>
-                </div>
-                <p>Native $PQSOL curves that auto-graduate into permanently locked AMM liquidity at 500,000 $PQSOL — burning 80% of every 1% swap fee.</p>
-                <div class="project-actions">
-                  <a href="/markets">Trade markets ↗</a>
-                  <a href="/docs#markets">AMM rules</a>
-                </div>
-              </div>
-            </li>
-            <li>
-              <img class="project-logo" src="/assets/ecosystem/cadence.svg" width="48" height="48" alt="" decoding="async" />
-              <div class="project-body">
-                <div class="project-head">
-                  <h3><a href="/schedules">Cadence</a></h3>
-                  <span class="project-kind">Escrow</span>
-                </div>
-                <p>Trustless on-chain scheduled and conditional $PQSOL payments — unlock by date, slot height, or recipient balance via <code>edge-escrow</code>.</p>
-                <div class="project-actions">
-                  <a href="/schedules">Schedule payment ↗</a>
-                </div>
-              </div>
-            </li>
-            <li>
-              <img class="project-logo" src="/assets/ecosystem/signet.svg" width="48" height="48" alt="" decoding="async" />
-              <div class="project-body">
-                <div class="project-head">
-                  <h3><a href="/wallet">Signet</a></h3>
-                  <span class="project-kind">PQ Wallet</span>
-                </div>
-                <p>Self-custody browser wallet defaulting to FIPS-204 ML-DSA-44 post-quantum keys (SIMD-0759 V2) with Ed25519 support and local PBKDF2 + AES-256-GCM encryption.</p>
-                <div class="project-actions">
-                  <a href="/wallet">Open wallet ↗</a>
-                  <a href="#pq-lab">Inspect PQ sig</a>
-                </div>
-              </div>
-            </li>
-            <li>
-              <img class="project-logo" src="/assets/ecosystem/edgescan.svg" width="48" height="48" alt="" decoding="async" />
-              <div class="project-body">
-                <div class="project-head">
-                  <h3><a href="/explorer">PQScan</a></h3>
-                  <span class="project-kind">Explorer</span>
-                </div>
-                <p>Live 200ms block stream, V2 ML-DSA-44 &amp; SBPFv3 instruction inspection, and instant $PQSOL or SPL balance lookup.</p>
-                <div class="project-actions">
-                  <a href="/explorer">Open explorer ↗</a>
-                </div>
-              </div>
-            </li>
-            <li class="project-wide">
-              <img class="project-logo" src="/assets/ecosystem/edgenode.svg" width="48" height="48" alt="" decoding="async" />
-              <div class="project-body">
-                <div class="project-head">
-                  <h3><a href="/docs">PQNode</a></h3>
-                  <span class="project-kind">RPC &amp; Validators</span>
-                </div>
-                <p>Keyless public Solana JSON-RPC on Agave 5 (Alpenglow/Votor + SIMD-0759 V2), downloadable pqsol.mjs starter, and Validator #2 onboarding.</p>
-                <div class="project-actions">
-                  <a href="/docs#rpc">RPC &amp; docs ↗</a>
-                  <a href="/network">Network</a>
-                </div>
-              </div>
-            </li>
-          </ul>
-        </section>
 
         <section class="wrap fee-flow" aria-labelledby="fee-title">
           <div class="fee-source">
@@ -162,6 +82,33 @@
 
         <section class="wrap home-section pq-lab-section" id="pq-lab" aria-label="Post-Quantum Signature Inspector">
           <div id="pqLab" data-pq-lab></div>
+        </section>
+
+        <section class="wrap home-section" id="why-pq" aria-labelledby="why-pq-title">
+          <div class="section-head">
+            <h2 id="why-pq-title">Why native Transaction V2 matters</h2>
+            <a href="/docs#consensus">Read the V2 spec <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+          </div>
+          <div class="pq-why">
+            <article>
+              <span class="pq-why-tag">SOLANA MAINNET TODAY</span>
+              <h3>Fast Ed25519 at scale</h3>
+              <p>Ed25519 keeps Mainnet transactions compact and fast today. Getting the Solana ecosystem ready for post-quantum keys means running the new signature format on live infrastructure first.</p>
+              <div class="pq-why-spec">64 B sig · 32 B pubkey · Legacy / V0</div>
+            </article>
+            <article>
+              <span class="pq-why-tag">APP-LAYER WORKAROUNDS</span>
+              <h3>Smart-contract vaults</h3>
+              <p>Hash-based vaults can protect specific balances inside custom escrow programs, but they add contract overhead and can’t sign ordinary transfers, swaps, or launches directly.</p>
+              <div class="pq-why-spec">Custom escrow · Extra CU · Vault-only</div>
+            </article>
+            <article class="is-pq">
+              <span class="pq-why-tag">PQSOL · AGAVE 5 PROVING GROUND</span>
+              <h3>Protocol-level ML-DSA-44</h3>
+              <p>Activates SIMD-0759 Transaction V2 and Alpenglow/Votor from slot 0. Every transfer, swap, token launch, and scheduled escrow verifies FIPS-204 signatures natively in consensus.</p>
+              <div class="pq-why-spec">2,420 B sig · 1,312 B key · 200ms · 5,000 lamports</div>
+            </article>
+          </div>
         </section>
 
         <section class="wrap home-section" aria-labelledby="markets-title">

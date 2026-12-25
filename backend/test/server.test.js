@@ -20,12 +20,15 @@ const PAGES = {
   "coin.html": "COIN_MARKER",
   "explorer.html": "EXPLORER_MARKER",
   "network.html": "NETWORK_MARKER",
+  "ecosystem.html": "ECOSYSTEM_MARKER",
   "docs.html": "DOCS_MARKER",
+  "names.html": "NAMES_MARKER",
 };
 for (const [file, content] of Object.entries(PAGES)) {
   fs.writeFileSync(path.join(WEB_DIR, file), `<!doctype html><html><body>${content}</body></html>`);
 }
 fs.writeFileSync(path.join(WEB_DIR, "styles.css"), "body { color: #fff; }");
+fs.writeFileSync(path.join(WEB_DIR, "join.sh"), "#!/usr/bin/env bash\necho JOIN_MARKER\n");
 
 const BRIDGE_PROGRAM = new PublicKey(
   Buffer.from("11".repeat(32), "hex"),
@@ -91,6 +94,8 @@ test("GET /bridge-programs.json exposes transparency data and PDAs", async () =>
   assert.equal(json.mode, "simulated");
   assert.equal(json.bridgeProgramId, BRIDGE_PROGRAM);
   assert.equal(json.ammProgramId, AMM_PROGRAM);
+  assert.ok("namesProgramId" in json);
+  assert.ok("namesConfigPda" in json);
   assert.equal(json.mainnet.mint, MINT);
   assert.equal(json.mainnet.multisig, MULTISIG);
   assert.equal(json.quorum.custodyModel, "2-of-2");
@@ -99,7 +104,7 @@ test("GET /bridge-programs.json exposes transparency data and PDAs", async () =>
   assert.match(json.bridgeConfigPda, /^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
   assert.match(json.bridgeVaultPda, /^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
   assert.equal(json.bridge.rate, "1:1");
-  assert.equal(json.bridge.minBridgeLamports, "1000000");
+  assert.equal(json.bridge.minBridgeLamports, "10000000000");
 });
 
 test("GET /api/network gracefully reports offline validator shape", async () => {
@@ -126,6 +131,7 @@ test("GET /api/network gracefully reports offline validator shape", async () => 
     "mainnetMint",
     "bridgeProgramId",
     "ammProgramId",
+    "namesProgramId",
   ]) {
     assert.ok(key in json, key);
   }
@@ -250,7 +256,9 @@ test("clean HTML routes map to web/*.html and assets are served", async () => {
     [`/explorer/tx/${"1".repeat(64)}`, "EXPLORER_MARKER"],
     [`/explorer/address/${MULTISIG}`, "EXPLORER_MARKER"],
     ["/network", "NETWORK_MARKER"],
+    ["/ecosystem", "ECOSYSTEM_MARKER"],
     ["/docs", "DOCS_MARKER"],
+    ["/names", "NAMES_MARKER"],
   ];
   for (const [route, marker] of routes) {
     const res = await fetch(`${base}${route}`);
@@ -259,11 +267,45 @@ test("clean HTML routes map to web/*.html and assets are served", async () => {
     const text = await res.text();
     assert.match(text, new RegExp(marker), route);
   }
+  const join = await fetch(`${base}/join.sh`);
+  assert.equal(join.status, 200);
+  assert.equal(
+    join.headers.get("content-type"),
+    "text/x-shellscript; charset=utf-8",
+  );
+  assert.match(await join.text(), /JOIN_MARKER/);
   const css = await fetch(`${base}/styles.css`);
   assert.equal(css.status, 200);
   assert.match(css.headers.get("content-type") || "", /text\/css/);
   const missing = await fetch(`${base}/does-not-exist`);
   assert.equal(missing.status, 404);
+});
+
+test("GET /api/names returns offline overview shape and resolve validates names", async () => {
+  const overview = await fetch(`${base}/api/names`);
+  assert.equal(overview.status, 200);
+  const json = await overview.json();
+  assert.ok("programId" in json);
+  assert.ok("configPda" in json);
+  assert.ok("burnSinkPda" in json);
+  assert.ok("treasuryPda" in json);
+  assert.equal(json.baseFeeEdge, 0);
+  assert.equal(json.shortFeeEdge, 0);
+  assert.equal(json.burnShareBps, 0);
+  assert.equal(json.totalRegistered, 0);
+  assert.equal(json.totalBurnedEdge, 0);
+  assert.equal(json.paused, false);
+  assert.deepEqual(json.names, []);
+
+  const bad = await fetch(`${base}/api/names/resolve/bad--name`);
+  assert.equal(bad.status, 400);
+
+  const badIndex = await fetch(`${base}/api/names/index`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "bad--name" }),
+  });
+  assert.equal(badIndex.status, 400);
 });
 
 test("GET /api/solana-web3.js serves the browser IIFE bundle", async () => {
@@ -315,4 +357,48 @@ test("POST /api/bridge/mainnet-rpc rejects disallowed methods and non-bridge txs
     body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "sendTransaction", params: ["not-a-tx"] }),
   });
   assert.equal(badTx.status, 400);
+});
+
+test("pq_tx_archive persists V2 transactions past ledger pruning and serves /api/pq/recent", async () => {
+  const { upsertPqTxArchive } = await import("../src/db.js");
+  const txid = "ab".repeat(32);
+  const wireBase64 = Buffer.alloc(3898, 0x42).toString("base64");
+  const inserted = upsertPqTxArchive({
+    txid,
+    slot: 165,
+    blockTime: 1798185713,
+    wireBytes: 3898,
+    wireBase64,
+    summary: {
+      signature: txid,
+      slot: 165,
+      status: "success",
+      confirmationStatus: "finalized",
+      fee: 5000,
+      feeEdge: 0.000005,
+      signers: [MULTISIG],
+      accounts: [MULTISIG],
+      instructions: [],
+      logs: [],
+    },
+  });
+  assert.equal(inserted, true);
+
+  const recentRes = await fetch(`${base}/api/pq/recent?limit=5`);
+  assert.equal(recentRes.status, 200);
+  const recentJson = await recentRes.json();
+  assert.ok(Array.isArray(recentJson.transactions));
+  assert.equal(recentJson.transactions[0].txid, txid);
+  assert.equal(recentJson.transactions[0].wireBytes, 3898);
+
+  // Even with live RPC unreachable/pruned, /api/explorer/tx/:txid serves the permanent V2 archive.
+  const txRes = await fetch(`${base}/api/explorer/tx/${txid}`);
+  assert.equal(txRes.status, 200);
+  const txJson = await txRes.json();
+  assert.equal(txJson.signature, txid);
+  assert.equal(txJson.version, 2);
+  assert.equal(txJson.isPostQuantum, true);
+  assert.equal(txJson.archived, true);
+  assert.equal(txJson.wireBytes, 3898);
+  assert.equal(txJson.wireBase64, wireBase64);
 });

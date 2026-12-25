@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Deterministic PQSOL PDA derivation + primordial-accounts.yml entry printer.
 //
-// Default keypair: <repo>/keys/bridge-program.json (i.e. /opt/pqsol/keys)
-// Default output: YAML entry funding the edge-bridge vault PDA with 1,000,000,000 EDGE.
+// Default keypair: <repo>/keys/bridge-program.json
+// Default output: YAML entry funding the edge-bridge vault PDA with 1,000,000,000 PQSOL.
 //
 // Usage:
 //   node derive-pda.mjs [--keypair FILE] [--amount LAMPORTS] [--format yaml|json]
@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111';
-const DEFAULT_AMOUNT = '1000000000000000000'; // 1,000,000,000 EDGE at 9 decimals
+const DEFAULT_AMOUNT = '1000000000000000000'; // 1,000,000,000 PQSOL at 9 decimals
 const MAX_U64 = 18446744073709551615n;
 
 function usage() {

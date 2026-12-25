@@ -1,6 +1,6 @@
 //! Fixed-size account layouts for `edge-amm`.
 //!
-//! Account byte offsets (little-endian):
+//! Offsets are absolute and match CONTRACT.md verbatim:
 //!
 //! `MarketConfig` (146 bytes, discriminator `EDGAMM01`)
 //!   [0..8]     discriminator
@@ -306,11 +306,11 @@ mod tests {
 
     fn sample_pool() -> Pool {
         let mut name = [0u8; 32];
-        name[..5].copy_from_slice(b"EDGEN");
+        name[..5].copy_from_slice(b"PQSOL");
         let mut symbol = [0u8; 10];
-        symbol[..4].copy_from_slice(b"EDGE");
+        symbol[..5].copy_from_slice(b"PQSOL");
         let mut uri = [0u8; 128];
-        uri[..23].copy_from_slice(b"https://pqsol.xyz/m/123");
+        uri[..21].copy_from_slice(b"https://pqsol.xyz/m/1");
         Pool {
             mint: Pubkey::new_from_array([2u8; 32]),
             creator: Pubkey::new_from_array([3u8; 32]),
@@ -332,9 +332,9 @@ mod tests {
             token_vault_bump: 252,
             name_len: 5,
             name,
-            symbol_len: 4,
+            symbol_len: 5,
             symbol,
-            uri_len: 23,
+            uri_len: 21,
             uri,
             pad: [0xCC; 10],
         }
@@ -397,13 +397,13 @@ mod tests {
         assert_eq!(buf[211], 251);
         assert_eq!(buf[212], 252);
         assert_eq!(buf[213], 5);
-        assert_eq!(&buf[214..219], b"EDGEN");
+        assert_eq!(&buf[214..219], b"PQSOL");
         assert_eq!(&buf[219..246], &[0u8; 27]);
-        assert_eq!(buf[246], 4);
-        assert_eq!(&buf[247..251], b"EDGE");
-        assert_eq!(&buf[251..257], &[0u8; 6]);
-        assert_eq!(buf[257], 23);
-        assert_eq!(&buf[258..281], b"https://pqsol.xyz/m/123");
+        assert_eq!(buf[246], 5);
+        assert_eq!(&buf[247..252], b"PQSOL");
+        assert_eq!(&buf[252..257], &[0u8; 5]);
+        assert_eq!(buf[257], 21);
+        assert_eq!(&buf[258..279], b"https://pqsol.xyz/m/1");
         assert_eq!(&buf[386..396], &[0xCC; 10]);
 
         assert_eq!(Pool::unpack(&buf).unwrap(), pool);

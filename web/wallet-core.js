@@ -10,6 +10,8 @@
   const KEY_EXTERNAL = 'edgenet:external:v1';
   const KEY_MAINNET = 'edgenet:mainnet:v1';
   const PBKDF2_ITERATIONS = 600000;
+  const PBKDF2_MIN_ITERATIONS = 100000;
+  const PBKDF2_MAX_ITERATIONS = 5000000;
   const PASS_MIN = 8;
   const PQ_SCHEME = 'ml-dsa-44';
   const SLEEP = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -21,6 +23,7 @@
   let external = null; // active external wallet connection
   let mainnetExternal = null; // Solana Mainnet external wallet connection
   let unlockedWaiters = null;
+  let unlockGeneration = 0;
   let initPromise = null;
   let notifyScheduled = false;
   const standardWallets = [];
@@ -79,6 +82,11 @@
     }
     return pq;
   }
+  function clampIterations(value) {
+    const n = Math.floor(Number(value));
+    if (!Number.isFinite(n)) return PBKDF2_ITERATIONS;
+    return Math.min(PBKDF2_MAX_ITERATIONS, Math.max(PBKDF2_MIN_ITERATIONS, n));
+  }
   function validRecord(r) {
     const base = Boolean(
       r &&
@@ -87,7 +95,9 @@
         typeof r.salt === 'string' &&
         typeof r.iv === 'string' &&
         typeof r.ciphertext === 'string' &&
-        Number(r.iterations) >= 100000
+        Number.isFinite(Number(r.iterations)) &&
+        Number(r.iterations) >= PBKDF2_MIN_ITERATIONS &&
+        Number(r.iterations) <= PBKDF2_MAX_ITERATIONS
     );
     if (!base) return false;
     if (r.version === 1) return true;
@@ -173,7 +183,7 @@
     const salt = Edge.base64ToBytes(rec.salt);
     const iv = Edge.base64ToBytes(rec.iv);
     const ciphertext = Edge.base64ToBytes(rec.ciphertext);
-    const key = await deriveKey(passphrase, salt, Number(rec.iterations) || PBKDF2_ITERATIONS);
+    const key = await deriveKey(passphrase, salt, clampIterations(rec.iterations));
     try {
       const plain = await root.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
       return new Uint8Array(plain);
@@ -361,9 +371,13 @@
         throw errorWith('Invalid backup JSON.', 'BAD_SECRET');
       }
       if (validRecord(obj)) {
+        // Decrypt and verify obj.address matches the derived key BEFORE
+        // overwriting the stored record or localStorage.
+        const decrypted = await decryptVerifiedRecord(obj, passphrase);
         record = obj;
+        unlockedSecretKey = decrypted.secretKey;
+        unlockedPqKeypair = decrypted.pqKeypair;
         writeJSON(KEY_SELF, obj);
-        await unlockSelf(passphrase);
         saveActive('self');
         notify();
         if (isPqRecord(obj)) {
@@ -419,26 +433,22 @@
     if (seed.length !== 32) throw errorWith('Stored ML-DSA-44 seed is invalid.', 'BAD_KEY');
     return seed;
   }
-  async function unlockSelf(passphrase) {
-    if (!record) throw errorWith('No self-custody wallet exists in this browser.', 'NO_SELF_WALLET');
-    if (isPqRecord(record)) {
+  async function decryptVerifiedRecord(rec, passphrase) {
+    if (isPqRecord(rec)) {
       const pq = pqLib();
-      const seed = await decryptPqSeed(record, passphrase);
+      const seed = await decryptPqSeed(rec, passphrase);
       let kp;
       try {
         kp = pq.deriveMlDsa44Keypair(seed);
       } catch {
         throw errorWith('Stored ML-DSA-44 seed is invalid.', 'BAD_KEY');
       }
-      if (kp.addressBase58 !== record.address) {
+      if (kp.addressBase58 !== rec.address) {
         throw errorWith('Decrypted seed does not match the stored address.', 'BAD_KEY');
       }
-      unlockedSecretKey = null;
-      unlockedPqKeypair = kp;
-      notify();
-      return kp.addressBase58;
+      return { pqKeypair: kp, secretKey: null, address: kp.addressBase58 };
     }
-    const secret = await decryptSecret(record, passphrase);
+    const secret = await decryptSecret(rec, passphrase);
     const sdk = await Edge.loadSolanaWeb3();
     let kp;
     try {
@@ -447,13 +457,20 @@
       throw errorWith('Stored keypair is invalid.', 'BAD_KEY');
     }
     const address = kp.publicKey.toBase58();
-    if (address !== record.address) throw errorWith('Decrypted key does not match the stored address.', 'BAD_KEY');
-    unlockedSecretKey = secret.slice();
-    unlockedPqKeypair = null;
+    if (address !== rec.address) throw errorWith('Decrypted key does not match the stored address.', 'BAD_KEY');
+    return { pqKeypair: null, secretKey: secret.slice(), address };
+  }
+  async function unlockSelf(passphrase, shouldCommit = null) {
+    if (!record) throw errorWith('No self-custody wallet exists in this browser.', 'NO_SELF_WALLET');
+    const decrypted = await decryptVerifiedRecord(record, passphrase);
+    if (typeof shouldCommit === 'function' && !shouldCommit()) return null;
+    unlockedSecretKey = decrypted.secretKey;
+    unlockedPqKeypair = decrypted.pqKeypair;
     notify();
-    return address;
+    return decrypted.address;
   }
   function lockSelf() {
+    unlockGeneration += 1;
     unlockedSecretKey = null;
     unlockedPqKeypair = null;
     notify();
@@ -931,7 +948,8 @@
       resolveFn = resolve;
       rejectFn = reject;
     });
-    const handle = { promise, reject: rejectFn };
+    const generation = ++unlockGeneration;
+    const handle = { promise, reject: rejectFn, cancelled: false, generation };
     unlockedWaiters = handle;
     const overlay = document.createElement('div');
     overlay.className = 'edge-modal';
@@ -962,8 +980,13 @@
     const close = (err) => {
       document.removeEventListener('keydown', onKey);
       overlay.remove();
-      unlockedWaiters = null;
-      if (err) rejectFn(err);
+      if (unlockedWaiters === handle) unlockedWaiters = null;
+      if (err) {
+        handle.cancelled = true;
+        handle.generation += 1;
+        unlockGeneration += 1;
+        rejectFn(err);
+      }
     };
     const onKey = (event) => {
       if (event.key === 'Escape') {
@@ -984,8 +1007,19 @@
       submit.disabled = true;
       submit.textContent = 'Unlocking…';
       errEl.hidden = true;
+      const attemptGeneration = handle.generation;
       try {
-        await unlockSelf(pass);
+        await unlockSelf(
+          pass,
+          () => !handle.cancelled && handle.generation === attemptGeneration
+        );
+        if (handle.cancelled || handle.generation !== attemptGeneration) {
+          // Cancelled while PBKDF2 was in flight: never leave keys unlocked.
+          unlockedSecretKey = null;
+          unlockedPqKeypair = null;
+          notify();
+          return;
+        }
         close(null);
         resolveFn(unlockedPqKeypair || unlockedSecretKey);
       } catch (err) {
@@ -1307,7 +1341,10 @@
         scheme: 0,
         address,
         sign: (messageBytes) => {
-          if (messageBytes.length !== compiled.messageBytes.length) {
+          if (
+            messageBytes.length !== compiled.messageBytes.length ||
+            !sameBytes(messageBytes, compiled.messageBytes)
+          ) {
             throw new Error('V2 message changed between compile and sign.');
           }
           return precomputed;

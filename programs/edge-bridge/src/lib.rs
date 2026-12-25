@@ -1,8 +1,8 @@
 #![allow(unexpected_cfgs)]
 
-//! `edge-bridge`: 2-of-2 native `$PQSOL` bridge custody program for PQSOL.
+//! `edge-bridge`: 2-of-2 native `` bridge custody program for PQSOL.
 //!
-//! Instruction tags:
+//! Instruction tags (see CONTRACT.md):
 //!   0 InitBridge         [0, mainnet_mint:32, max_release:u64, max_return:u64]
 //!   1 ReleaseToEdgenet   [1, deposit_id:32, amount_lamports:u64]
 //!   2 ReturnToMainnet    [2, amount_lamports:u64, mainnet_recipient:32]
@@ -219,18 +219,17 @@ pub fn accumulate_return(total_returned: u64, amount: u64) -> Result<u64, EdgeBr
         .ok_or(EdgeBridgeError::MathOverflow.into())
 }
 
-/// A deposit PDA is reusable only when it is nonexistent (system-owned, empty,
-/// zero lamports). A program-owned account means the deposit was processed.
+/// A deposit PDA is fresh when it is System-owned with empty data. A
+/// pre-funded (dust) System account is still fresh; the dust-safe initializer
+/// tops it up to rent before allocating. A program-owned or non-empty account
+/// means the deposit was processed.
 pub fn deposit_is_fresh(
     owner: &Pubkey,
-    lamports: u64,
+    _lamports: u64,
     data_is_empty: bool,
-    program_id: &Pubkey,
+    _program_id: &Pubkey,
 ) -> Result<(), EdgeBridgeError> {
-    if owner == program_id {
-        return Err(EdgeBridgeError::AlreadyProcessed);
-    }
-    if owner != &system_program::ID || !data_is_empty || lamports != 0 {
+    if owner != &system_program::ID || !data_is_empty {
         return Err(EdgeBridgeError::AlreadyProcessed);
     }
     Ok(())
@@ -293,6 +292,9 @@ fn check_vault(
     Ok(bump)
 }
 
+/// Dust-safe PDA initialization: top up any pre-funded lamports to rent, then
+/// allocate and assign with the PDA signer seeds. Unlike `create_account`, this
+/// tolerates a third party pre-funding the PDA with 1 lamport.
 fn create_program_account<'a>(
     payer: &AccountInfo<'a>,
     target: &AccountInfo<'a>,
@@ -302,17 +304,27 @@ fn create_program_account<'a>(
     signer_seeds: &[&[u8]],
 ) -> ProgramResult {
     require_system_program(system_program_ai)?;
-    let lamports = Rent::get()?.minimum_balance(space);
-    let ix = system_instruction::create_account(
-        payer.key,
-        target.key,
-        lamports,
-        space as u64,
-        program_id,
-    );
+    let rent_min = Rent::get()?.minimum_balance(space);
+    let current = target.lamports();
+    if current < rent_min {
+        system_transfer(
+            payer,
+            target,
+            system_program_ai,
+            rent_min - current,
+            None,
+        )?;
+    }
+    let allocate_ix = system_instruction::allocate(target.key, space as u64);
     invoke_signed(
-        &ix,
-        &[payer.clone(), target.clone(), system_program_ai.clone()],
+        &allocate_ix,
+        &[target.clone(), system_program_ai.clone()],
+        &[signer_seeds],
+    )?;
+    let assign_ix = system_instruction::assign(target.key, program_id);
+    invoke_signed(
+        &assign_ix,
+        &[target.clone(), system_program_ai.clone()],
         &[signer_seeds],
     )
 }
@@ -904,19 +916,40 @@ mod tests {
             deposit_is_fresh(&pid, 1_000_000, false, &pid),
             Err(EdgeBridgeError::AlreadyProcessed)
         );
-        // Non-empty or funded system account is not fresh.
+        // Non-empty system account is not fresh.
         assert_eq!(
             deposit_is_fresh(&system_program::ID, 0, false, &pid),
             Err(EdgeBridgeError::AlreadyProcessed)
         );
+        // Pre-funded (dust) system account is still fresh.
         assert_eq!(
             deposit_is_fresh(&system_program::ID, 1, true, &pid),
-            Err(EdgeBridgeError::AlreadyProcessed)
+            Ok(())
         );
         // Foreign owner.
         let other = Pubkey::new_from_array([55u8; 32]);
         assert_eq!(
             deposit_is_fresh(&other, 0, true, &pid),
+            Err(EdgeBridgeError::AlreadyProcessed)
+        );
+    }
+
+    #[test]
+    fn deposit_freshness_accepts_prefunded_system_pda() {
+        let pid = program_id();
+        // A System-owned, empty-data PDA with pre-funded lamports > 0 is fresh.
+        assert_eq!(
+            deposit_is_fresh(&system_program::ID, 5_000_000, true, &pid),
+            Ok(())
+        );
+        // Program-owned accounts are rejected even with empty data.
+        assert_eq!(
+            deposit_is_fresh(&pid, 0, true, &pid),
+            Err(EdgeBridgeError::AlreadyProcessed)
+        );
+        // Non-empty System accounts are rejected.
+        assert_eq!(
+            deposit_is_fresh(&system_program::ID, 5_000_000, false, &pid),
             Err(EdgeBridgeError::AlreadyProcessed)
         );
     }

@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Bridge $PQSOL 1:1 · PQSOL</title>
     <meta name="description" content="Two-way 1:1 $PQSOL bridge between Solana Mainnet SPL and PQSOL L1 native $PQSOL." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="PQSOL" />
+    <meta property="og:title" content="Bridge $PQSOL 1:1 · PQSOL" />
+    <meta property="og:description" content="Two-way 1:1 $PQSOL bridge between Solana Mainnet SPL and PQSOL L1 native $PQSOL." />
+    <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/fonts.css" />
     <link rel="stylesheet" href="/style.css" />
@@ -19,121 +28,116 @@
       <div id="mintStrip" class="solc-strip"></div>
       <main class="page">
         <div class="wrap inner">
-          <div class="page-head">
-            <div>
+          <section class="bridge-page">
+            <div class="bridge-copy">
+              <a class="bridge-back" href="/network#reserves">← Vault reserves</a>
               <h1>Bridge $PQSOL</h1>
-              <p class="lead">Deposit SPL $PQSOL from Solana Mainnet to get native $PQSOL for gas and trading. Return it to Mainnet at the same 1:1 rate.</p>
-              <p class="hint" id="bridgeModeNote" role="status">Check the recipient address before you sign.</p>
-            </div>
-          </div>
+              <p class="bridge-intro">Move $PQSOL between Solana Mainnet and PQSOL at a 1:1 rate.</p>
+              <p class="bridge-mode hint" id="bridgeModeNote" role="status">Check the recipient address before you sign.</p>
+              <div class="bridge-rule"></div>
+              <h2>How the bridge works</h2>
+              <p><strong>Deposit.</strong> The 2-of-2 multisig vault locks SPL $PQSOL on Mainnet. Both signers authorize the SBPFv3 program <code>edge-bridge</code> to release the same amount from the native vault. A separate <code>ProcessedDeposit</code> PDA records each deposit so it can’t pay out twice.</p>
+              <p><strong>Return.</strong> Native $PQSOL goes back into the vault. Both signers then unlock your SPL $PQSOL on Mainnet. The bridge converts between 6 and 9 decimals using integers: one raw SPL unit equals exactly 1,000 native lamports.</p>
+              <p><a href="/markets">Trade native $PQSOL</a> or <a href="/launchpad">launch a token</a> on PQSOL. <a href="/docs#bridge">Bridge security and transparency</a>.</p>
 
-          <div class="bridge-layout">
-            <form id="transferForm" class="panel-card" novalidate>
-              <div class="between">
-                <div class="segmented" role="group" aria-label="Bridge direction">
-                  <button type="button" id="dirDeposit" aria-pressed="true">Deposit → PQSOL</button>
-                  <button type="button" id="dirReturn" aria-pressed="false">Return → Mainnet</button>
-                </div>
-                <button type="button" class="icon-btn" id="flipDir" aria-label="Flip bridge direction" title="Flip direction">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h17l-4-4M21 16H4l4 4"/></svg>
-                </button>
-              </div>
-
-              <div class="networks" aria-live="polite">
-                <div class="networks-side">
-                  <img id="srcIcon" src="/assets/solana.svg" alt="" />
-                  <div><b id="srcTitle">Solana Mainnet</b><span id="srcSub">SPL $PQSOL · 6 decimals</span></div>
-                </div>
-                <span class="badge badge-violet" id="rateBadge">1 : 1</span>
-                <div class="networks-side" style="justify-content:flex-end;text-align:right">
-                  <div><b id="dstTitle">PQSOL</b><span id="dstSub">Native $PQSOL · 9 decimals</span></div>
-                  <img id="dstIcon" src="/assets/edge-mark.svg" alt="" />
-                </div>
-              </div>
-
-              <label class="field" for="bridgeAmount">Amount (PQSOL)
-                <div class="input-wrap">
-                  <input id="bridgeAmount" inputmode="decimal" autocomplete="off" placeholder="0.001" required />
-                  <span class="field-suffix">PQSOL</span>
-                </div>
-              </label>
-              <p class="hint" id="amountHint">Minimum 0.001 $PQSOL. Enter up to 6 decimal places.</p>
-
-              <div id="depositFields" class="stack mt">
-                <div class="panel">
-                  <div class="between">
-                    <div>
-                      <div class="label">Solana Mainnet wallet</div>
-                      <div id="mainnetWalletAddress" class="mono tiny" style="margin-top:6px">Not connected</div>
-                    </div>
-                    <button type="button" class="button btn-sm" id="connectMainnetBtn">Connect wallet</button>
-                  </div>
-                  <div id="mainnetWalletList" class="wallet-list" hidden></div>
-                  <p class="hint" id="mainnetWalletNote">Use Phantom or Solflare to sign on Mainnet. Keep some SOL for network fees. Need a receiving address? <a href="/wallet">Open your PQSOL wallet</a>.</p>
-                </div>
-                <label class="field">PQSOL recipient<input id="edgenetRecipient" autocomplete="off" spellcheck="false" required placeholder="Base58 PQSOL address" /></label>
-              </div>
-
-              <div id="returnFields" class="stack mt" hidden>
-                <div class="panel">
-                  <div class="between">
-                    <div>
-                      <div class="label">PQSOL wallet</div>
-                      <div id="edgenetWalletAddress" class="mono tiny" style="margin-top:6px">Not connected</div>
-                    </div>
-                    <a class="button btn-sm" href="/wallet">Manage wallet</a>
-                  </div>
-                  <p class="hint" id="edgenetWalletNote">Sign the return on PQSOL. Wallet Standard users don’t need to switch networks.</p>
-                </div>
-                <label class="field">Solana Mainnet recipient<input id="mainnetRecipient" autocomplete="off" spellcheck="false" required placeholder="Base58 Solana Mainnet address" /></label>
-              </div>
-
-              <div class="facts" aria-live="polite">
-                <div>Exchange rate <b>1 SPL $PQSOL = 1 native $PQSOL</b></div>
-                <div>You send <b id="youSend">—</b></div>
-                <div>You receive <b id="youReceive">—</b></div>
-                <div>On-chain amounts <b id="youUnits">—</b></div>
-              </div>
-
-              <p class="error-text" id="bridgeError" role="alert" hidden></p>
-              <div id="bridgeResult" class="result-box" style="margin-top:14px" hidden></div>
-
-              <div class="actions">
-                <button type="submit" class="button button-primary full" id="bridgeSubmit">Deposit $PQSOL → PQSOL</button>
-                <button type="button" class="button" id="bridgeReset" hidden>Start new transfer</button>
-              </div>
-            </form>
-
-            <aside class="side-stack">
-              <section class="panel-card">
+              <section class="bridge-history" aria-labelledby="historyTitle">
                 <div class="between">
-                  <p class="label">Live vault reserve</p>
-                  <span class="badge badge-soft-mint" id="solvencyBadge">1 : 1</span>
-                </div>
-                <div class="balance-value" id="reserveNative">—</div>
-                <p class="pane-note">Native $PQSOL remaining in the <a id="bridgeVaultLink" href="/network#reserves">Bridge Vault PDA</a></p>
-                <div class="facts" id="bridgeFacts"></div>
-                <div class="actions">
-                  <a class="button btn-sm" href="/bridge-programs.json" target="_blank" rel="noopener">bridge-programs.json</a>
-                  <button type="button" class="button btn-sm" id="refreshBridge">Refresh</button>
-                </div>
-              </section>
-
-              <section class="panel-card">
-                <div class="card-head">
-                  <h2>Recent transfers</h2>
-                  <button type="button" class="button btn-sm" id="refreshHistory">Refresh</button>
+                  <h2 id="historyTitle">Recent transfers</h2>
+                  <button type="button" class="button-quiet" id="refreshHistory">Refresh</button>
                 </div>
                 <div id="bridgeHistory" class="history-list"><div class="loading">Loading transfers…</div></div>
               </section>
-            </aside>
-          </div>
+            </div>
 
-          <section class="explain-card">
-            <h2>How the bridge works</h2>
-            <p class="body"><strong>Deposit.</strong> The 2-of-2 multisig vault locks SPL $PQSOL on Mainnet. Both signers authorize the SBPFv3 program <code>edge-bridge</code> to release the same amount from the native vault. A separate <code>ProcessedDeposit</code> PDA records each deposit so it can’t pay out twice.</p>
-            <p class="body"><strong>Return.</strong> Native $PQSOL goes back into the vault. Both signers then unlock your SPL $PQSOL on Mainnet. The bridge converts between 6 and 9 decimals using integers: one raw SPL unit equals exactly 1,000 native lamports.</p>
-            <p class="body"><a class="pane-link" href="/docs#bridge">Bridge security &amp; transparency</a></p>
+            <div class="bridge-column">
+              <div class="bridge-assets" role="group" aria-label="Bridge direction">
+                <button type="button" id="dirDeposit" aria-pressed="true">Deposit → PQSOL</button>
+                <button type="button" id="dirReturn" aria-pressed="false">Return → Mainnet</button>
+              </div>
+
+              <form id="transferForm" class="bridge-ticket" novalidate>
+                <div class="bridge-route" aria-live="polite">
+                  <div>
+                    <small>From</small>
+                    <span class="bridge-chain"><img id="srcIcon" src="/assets/solana.svg" alt="" /><b id="srcTitle">Solana Mainnet</b></span>
+                    <span class="bridge-sub" id="srcSub">SPL $PQSOL · 6 decimals</span>
+                  </div>
+                  <button type="button" class="bridge-flip" id="flipDir" aria-label="Flip bridge direction" title="Flip direction">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h17l-4-4M21 16H4l4 4"/></svg>
+                  </button>
+                  <div>
+                    <small>To</small>
+                    <span class="bridge-chain"><img id="dstIcon" src="/assets/edge-mark.svg" alt="" /><b id="dstTitle">PQSOL</b></span>
+                    <span class="bridge-sub" id="dstSub">Native $PQSOL · 9 decimals</span>
+                  </div>
+                </div>
+
+                <label class="bridge-funds" for="bridgeAmount">Send</label>
+                <div class="bridge-amount">
+                  <input id="bridgeAmount" inputmode="decimal" autocomplete="off" placeholder="0" required />
+                  <strong>PQSOL</strong>
+                </div>
+                <p class="hint" id="amountHint">Minimum 10 $PQSOL. Enter up to 6 decimal places.</p>
+
+                <div id="depositFields" class="bridge-fields">
+                  <div class="bridge-signer">
+                    <div class="between">
+                      <div>
+                        <small>Solana Mainnet wallet</small>
+                        <div id="mainnetWalletAddress" class="mono tiny">Not connected</div>
+                      </div>
+                      <button type="button" class="button btn-sm" id="connectMainnetBtn">Connect wallet</button>
+                    </div>
+                    <div id="mainnetWalletList" class="wallet-list" hidden></div>
+                    <p class="hint" id="mainnetWalletNote">Use Phantom or Solflare to sign on Mainnet. Keep some SOL for network fees. Need a receiving address? <a href="/wallet">Open your PQSOL wallet</a>.</p>
+                  </div>
+                  <label class="field">PQSOL recipient<input id="edgenetRecipient" autocomplete="off" spellcheck="false" required placeholder="Base58 PQSOL address" /></label>
+                </div>
+
+                <div id="returnFields" class="bridge-fields" hidden>
+                  <div class="bridge-signer">
+                    <div class="between">
+                      <div>
+                        <small>PQSOL wallet</small>
+                        <div id="edgenetWalletAddress" class="mono tiny">Not connected</div>
+                      </div>
+                      <a class="button btn-sm" href="/wallet">Manage wallet</a>
+                    </div>
+                    <p class="hint" id="edgenetWalletNote">Sign the return on PQSOL. Wallet Standard users don’t need to switch networks.</p>
+                  </div>
+                  <label class="field">Solana Mainnet recipient<input id="mainnetRecipient" autocomplete="off" spellcheck="false" required placeholder="Base58 Solana Mainnet address" /></label>
+                </div>
+
+                <div class="bridge-quote" aria-live="polite">
+                  <div><span>Receive</span><strong id="youReceive">—</strong></div>
+                  <div><span>Send</span><strong id="youSend">—</strong></div>
+                  <div><span>On-chain amounts</span><strong id="youUnits">—</strong></div>
+                  <div><span>Rate</span><strong>1 SPL $PQSOL = 1 native $PQSOL</strong></div>
+                </div>
+
+                <p class="error-text" id="bridgeError" role="alert" hidden></p>
+                <div id="bridgeResult" class="result-box" hidden></div>
+
+                <div class="bridge-submit">
+                  <button type="submit" class="button button-primary full" id="bridgeSubmit">Deposit $PQSOL → PQSOL</button>
+                  <button type="button" class="button full" id="bridgeReset" hidden>Start new transfer</button>
+                </div>
+              </form>
+
+              <section class="bridge-mint" aria-labelledby="reserveTitle">
+                <div class="between">
+                  <small id="reserveTitle">Live vault reserve</small>
+                  <span class="badge badge-soft-mint" id="solvencyBadge">1 : 1</span>
+                </div>
+                <div class="bridge-reserve" id="reserveNative">—</div>
+                <p class="hint">Native $PQSOL remaining in the <a id="bridgeVaultLink" href="/network#reserves">Bridge Vault PDA</a>.</p>
+                <div class="facts" id="bridgeFacts"></div>
+                <div class="bridge-mint-links">
+                  <a href="/bridge-programs.json" target="_blank" rel="noopener">Program IDs (JSON)</a>
+                  <button type="button" class="button-quiet" id="refreshBridge">Refresh</button>
+                </div>
+              </section>
+            </div>
           </section>
         </div>
       </main>

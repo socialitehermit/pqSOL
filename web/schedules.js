@@ -546,11 +546,11 @@
       ? `${fmt.units(inputs.amountLamports, 9, { maxFrac: 9 })} $PQSOL`
       : '—';
     $('sumConditions').textContent = conditionSummaryText(inputs);
-    $('sumRevocable').textContent = inputs.cancellable ? 'Cancellable by sender before claim' : 'Irrevocable — recipient guaranteed';
+    $('sumRevocable').textContent = inputs.cancellable ? 'Cancellable by sender before claim' : 'Irrevocable, recipient guaranteed';
     $('sumScheduleId').textContent = state.scheduleId.toString();
     $('revocableHint').textContent = inputs.cancellable
       ? 'Sender can cancel and reclaim the locked $PQSOL before the schedule is claimed.'
-      : 'Irrevocable escrow — recipient is guaranteed once conditions hold.';
+      : 'Irrevocable. The recipient is paid once every condition holds.';
     renderSummaryPda();
   }
   function renderMemoCount() {
@@ -563,7 +563,7 @@
     const active = W.getActive();
     const host = $('schedWallet');
     if (!active?.address) {
-      host.textContent = 'No wallet connected — create or connect on the Wallet page';
+      host.textContent = 'No wallet connected. Create or connect one on the Wallet page.';
       return;
     }
     const badge = active.type === 'self' ? 'badge-soft-mint' : 'badge';

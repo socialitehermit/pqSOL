@@ -29,12 +29,18 @@ function upstreamJson(payload) {
 }
 
 test("allowlist includes exactly the public methods and rejects admin/airdrop", () => {
-  assert.equal(RPC_ALLOWED_METHODS.length, 26);
+  assert.equal(RPC_ALLOWED_METHODS.length, 37);
   assert.equal(isAllowedRpcMethod("getSlot"), true);
+  assert.equal(isAllowedRpcMethod("getSupply"), true);
+  assert.equal(isAllowedRpcMethod("getInflationRate"), true);
+  assert.equal(isAllowedRpcMethod("getClusterNodes"), true);
+  assert.equal(isAllowedRpcMethod("getHighestSnapshotSlot"), true);
+  assert.equal(isAllowedRpcMethod("getIdentity"), true);
+  assert.equal(isAllowedRpcMethod("getVoteAccounts"), true);
   assert.equal(isAllowedRpcMethod("sendTransaction"), true);
   assert.equal(isAllowedRpcMethod("requestAirdrop"), false);
-  assert.equal(isAllowedRpcMethod("getClusterNodes"), false);
   assert.equal(isAllowedRpcMethod("setAccount"), false);
+  assert.equal(isAllowedRpcMethod("setLogFilter"), false);
   assert.equal(isAllowedRpcMethod("__proto__"), false);
 });
 
@@ -119,7 +125,7 @@ test("requestAirdrop and admin methods are rejected without calling upstream", a
   });
   const app = await startApp(router);
   t.after(() => app.close());
-  for (const method of ["requestAirdrop", "getClusterNodes", "setAccount", "getLeaderSchedule"]) {
+  for (const method of ["requestAirdrop", "setLogFilter", "setAccount", "getLeaderSchedule"]) {
     const res = await fetch(app.url, {
       method: "POST",
       headers: { "content-type": "application/json" },

@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Launchpad · PQSOL</title>
     <meta name="description" content="Launch a native bonding-curve token paired with $PQSOL on PQSOL. Fixed 1B supply, graduated AMM, 80% of fees burned forever." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="PQSOL" />
+    <meta property="og:title" content="Launchpad · PQSOL" />
+    <meta property="og:description" content="Launch a native bonding-curve token paired with $PQSOL on PQSOL. Fixed 1B supply, graduated AMM, 80% of fees burned forever." />
+    <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/fonts.css" />
     <link rel="stylesheet" href="/style.css" />
@@ -22,7 +31,6 @@
           <div class="page-head">
             <div>
               <h1>Launch a token</h1>
-              <p class="lead">For 1,000 $PQSOL plus rent and network fees, open a market that trades from the first block. Supply is fixed at 1 billion. Nobody can mint more.</p>
             </div>
           </div>
 
@@ -32,10 +40,10 @@
                 <h2>Token details</h2>
               </div>
               <div class="field-row">
-                <label class="field">Name<input id="tokenName" maxlength="32" required placeholder="e.g. Quantum Bodega" autocomplete="off" /></label>
-                <label class="field">Symbol<input id="tokenSymbol" maxlength="10" required placeholder="QBOD" autocomplete="off" style="text-transform:uppercase" /></label>
+                <label class="field">Name<input id="tokenName" maxlength="32" required placeholder="e.g. Lattice Cat" autocomplete="off" /></label>
+                <label class="field">Symbol<input id="tokenSymbol" maxlength="10" required placeholder="LCAT" autocomplete="off" style="text-transform:uppercase" /></label>
               </div>
-              <label class="field" style="margin-top:14px">Description<textarea id="tokenDescription" maxlength="500" rows="3" placeholder="Short description stored with token metadata"></textarea></label>
+              <label class="field" style="margin-top:14px">Description<textarea id="tokenDescription" maxlength="500" rows="3" placeholder="What is this token about?"></textarea></label>
 
               <fieldset style="border:0;padding:0;margin:16px 0 0;min-width:0">
                 <legend style="font-size:12.5px;font-weight:500;padding:0">Artwork (square WebP, ≤ 75 KiB)</legend>
@@ -54,19 +62,12 @@
                 <p class="error-text" id="artError" role="alert" hidden></p>
               </fieldset>
 
-              <div class="field-row" style="margin-top:16px">
+              <div style="margin-top:16px">
                 <label class="field">Initial buy (optional, $PQSOL)
                   <div class="input-wrap">
                     <input id="initialBuy" inputmode="decimal" autocomplete="off" placeholder="0" />
                     <span class="field-suffix">PQSOL</span>
                   </div>
-                </label>
-                <label class="field">Initial buy slippage
-                  <select id="slippageBps">
-                    <option value="100">1% (100 bps)</option>
-                    <option value="300" selected>3% (300 bps)</option>
-                    <option value="500">5% (500 bps)</option>
-                  </select>
                 </label>
               </div>
               <p class="hint" id="initialBuyHint">No initial buy. You can still buy on the token page right after launch.</p>
@@ -83,8 +84,7 @@
                   <div>Initial buy <b id="feeInitialBuy">—</b></div>
                   <div>Trade fee <b id="feeTrade">—</b></div>
                   <div>Trade fee burned <b id="feeTradeBurn">—</b></div>
-                  <div>Est. tokens received <b id="feeTokensOut">—</b></div>
-                  <div>Min tokens out <b id="feeMinOut">—</b></div>
+                  <div><span id="feeTokensLabel">Tokens received</span> <b id="feeTokensOut">—</b></div>
                 </div>
                 <p class="hint" style="margin:0">Paid in native <span class="mono">$PQSOL</span>. The launch fee is split between the burn sink and treasury using the on-chain burn share. Additional <span class="mono">$PQSOL</span> covers mint/pool rent and transaction fees.</p>
               </div>
@@ -111,7 +111,6 @@
                 <div class="between">
                   <h2>From launch to locked liquidity</h2>
                 </div>
-                <p class="body">Trading starts on a constant-product bonding curve. At 500,000 $PQSOL in real reserves, it becomes a locked AMM pool automatically. You never have to migrate liquidity, and nobody can pull it.</p>
                 <div class="facts">
                   <div>Total supply <b>1,000,000,000</b></div>
                   <div>Token decimals <b>6</b></div>
@@ -122,7 +121,7 @@
                   <div>Trade fee <b id="ruleTradeFee">—</b></div>
                   <div>Burn share <b id="ruleBurnShare">—</b></div>
                 </div>
-                <p class="body">Half of each launch and swap fee goes to the <a href="/network#fees">permanent burn sink</a>. The other half goes to the protocol treasury. <a href="/docs#monetary">Check the split</a>.</p>
+                <p class="body">80% of each launch and swap fee goes to the <a href="/network#fees">permanent burn sink</a>. The other 20% goes to the protocol treasury. <a href="/docs#monetary">Check the split</a>.</p>
               </section>
 
               <section class="panel-card">
@@ -131,7 +130,7 @@
                   <h3 id="posterName">Your token</h3>
                   <span id="posterSymbol">$SYMBOL</span>
                 </div>
-                <p class="hint">PQSOL hosts the square WebP and metadata for your token page.</p>
+                <p class="hint">This is how your token appears on its market page.</p>
               </section>
             </aside>
           </div>

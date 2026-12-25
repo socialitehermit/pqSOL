@@ -17,7 +17,8 @@ export class RateLimiter {
     this.buckets = new Map();
   }
 
-  consume(key = "unknown") {
+  consume(key = "unknown", cost = 1) {
+    const weight = Math.max(1, Math.floor(Number(cost) || 1));
     const now = this.now();
     if (this.buckets.size > this.maxBuckets) this.sweep(now);
     let bucket = this.buckets.get(key);
@@ -25,8 +26,8 @@ export class RateLimiter {
       bucket = { count: 0, resetAt: now + this.windowMs };
       this.buckets.set(key, bucket);
     }
-    bucket.count += 1;
-    const allowed = bucket.count <= this.max;
+    const allowed = bucket.count + weight <= this.max;
+    if (allowed) bucket.count += weight;
     const remaining = Math.max(0, this.max - bucket.count);
     const retryAfterSeconds =
       allowed ? 0 : Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));

@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Docs · PQSOL ($PQSOL)</title>
     <meta name="description" content="PQSOL documentation: getting started, self-custody wallet recovery, 1:1 $PQSOL bridge, native AMM launchpad, public RPC for bots, Validator #2, and live network reference." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="PQSOL" />
+    <meta property="og:title" content="Docs · PQSOL ($PQSOL)" />
+    <meta property="og:description" content="PQSOL documentation: getting started, self-custody wallet recovery, 1:1 $PQSOL bridge, native AMM launchpad, public RPC for bots, Validator #2, and live network reference." />
+    <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" type="image/svg+xml" href="/assets/edge-mark.svg" />
     <link rel="stylesheet" href="/fonts.css" />
     <link rel="stylesheet" href="/style.css" />
@@ -59,7 +68,7 @@
                 Already use a Solana wallet? Connect it directly via Wallet Standard. PQSOL uses <code>solana:signTransaction</code> only, verifies that the signed message bytes match the original transaction, and broadcasts directly to the PQSOL RPC. No network switch is required in your extension.
               </p>
               <p>
-                If you <a href="/wallet">create a browser wallet</a>, Web Crypto encrypts your Ed25519 key locally with PBKDF2 (600,000 SHA-256 iterations) and AES-256-GCM before saving it to <code>localStorage</code>. No server receives your private key.
+                If you <a href="/wallet">create a browser wallet</a>, Web Crypto encrypts your ML-DSA-44 post-quantum seed (default) or Ed25519 key locally with PBKDF2 (600,000 SHA-256 iterations) and AES-256-GCM before saving it to <code>localStorage</code>. No server receives your private key.
               </p>
               <aside>
                 <strong>Keep your backup offline.</strong> Clearing browser storage deletes the local encrypted record. Export your encrypted backup JSON or raw secret keypair from <a href="/wallet">Wallet</a> before bridging real $PQSOL.
@@ -79,7 +88,7 @@
                 </div>
                 <div>
                   <dt>Return to Solana Mainnet</dt>
-                  <dd>Sign <code>edge-bridge::ReturnToMainnet</code> on PQSOL with your Solana Mainnet recipient address. Amounts must be at least <code>0.001 PQSOL</code> and divisible by <code>1,000 lamports</code> (6-decimal precision). Once finalized, the 2-of-2 Mainnet multisig unlocks SPL $PQSOL 1:1.</dd>
+                  <dd>Sign <code>edge-bridge::ReturnToMainnet</code> on PQSOL with your Solana Mainnet recipient address. Amounts must be at least <code>10 PQSOL</code> and divisible by <code>1,000 lamports</code> (6-decimal precision). Once finalized, the 2-of-2 Mainnet multisig unlocks SPL $PQSOL 1:1.</dd>
                 </div>
                 <div>
                   <dt>Replay protection</dt>
@@ -146,7 +155,7 @@
 
               <h3 id="starter">Node.js quickstart</h3>
               <p>
-                Run the starter with Node 20 or later to verify the genesis hash and read the latest finalized slot. Pass a transaction signature to inspect its confirmation status.
+                Run the starter with Node 20 or later (zero dependencies) to verify the genesis hash, read live slot speed, find the latest finalized V2 ML-DSA-44 transaction, and parse its <code>0x82</code> wire bytes right in your terminal.
               </p>
               <div class="kit-code">
                 <div>
@@ -154,6 +163,7 @@
                   <button type="button" class="text-action" id="docsCopyStarter" data-copy="">Copy starter</button>
                 </div>
                 <pre>node pqsol.mjs
+node pqsol.mjs inspect V2_TXID
 node pqsol.mjs status SIGNATURE</pre>
               </div>
               <details class="kit-extra">
@@ -166,29 +176,46 @@ node pqsol.mjs status SIGNATURE</pre>
                 The public gateway accepts JSON-RPC requests up to 256 KiB (batches up to 10 requests), rate-limited per IP. Admin methods and <code>requestAirdrop</code> are strictly blocked. Agave 5 does not expose secondary-index scans (<code>getProgramAccounts</code> / <code>getTokenAccountsByOwner</code>); use <a href="/api/markets">/api/markets</a> and <a href="/api/explorer/recent">/api/explorer/*</a> or derive PDAs/ATAs directly with <code>getMultipleAccounts</code>.
               </p>
               <ul class="rpc-methods">
-                <li>getHealth, getVersion, getGenesisHash, getSlot, getBlockHeight, getEpochInfo, getLatestBlockhash, isBlockhashValid</li>
-                <li>getBalance, getAccountInfo, getMultipleAccounts, getMinimumBalanceForRentExemption, getTokenAccountBalance, getTokenSupply, getTokenLargestAccounts</li>
-                <li>getSignaturesForAddress, getSignatureStatuses, getTransaction, getBlock, getBlocks, getRecentPerformanceSamples</li>
-                <li>getFeeForMessage, simulateTransaction, sendTransaction</li>
+                <li>getHealth, getVersion, getGenesisHash, getIdentity, getClusterNodes, getVoteAccounts, getHighestSnapshotSlot</li>
+                <li>getSupply, getInflationRate, getEpochSchedule, getEpochInfo, getSlot, getSlotLeader, getBlockHeight, getBlockTime, getTransactionCount</li>
+                <li>getLatestBlockhash, isBlockhashValid, getBalance, getAccountInfo, getMultipleAccounts, getMinimumBalanceForRentExemption</li>
+                <li>getTokenAccountBalance, getTokenSupply, getTokenLargestAccounts, getSignaturesForAddress, getSignatureStatuses</li>
+                <li>getTransaction, getBlock, getBlocks, getRecentPerformanceSamples, getRecentPrioritizationFees, getFeeForMessage, simulateTransaction, sendTransaction</li>
               </ul>
+
+              <h3>WebSocket subscriptions</h3>
+              <p>
+                Real-time Solana PubSub subscriptions (<code>slotSubscribe</code>, <code>logsSubscribe</code>, <code>accountSubscribe</code>, <code>signatureSubscribe</code>) are live on the same endpoint over WebSockets (<code id="docsWsUrl">wss://pqsol.xyz/rpc</code>).
+              </p>
 
               <h3>Solana CLI &amp; SBPFv3 deployment</h3>
               <p>
-                PQSOL activates SIMD-0500 at Slot 0, requiring programs to compile to SBPFv3 (<code>--arch v3</code>).
+                PQSOL activates SIMD-0500 at Slot 0, requiring programs to compile to SBPFv3 (<code>--arch v3</code>). Anyone can deploy permissionlessly — standard SPL Token, Token-2022 (with native on-chain metadata), Associated Token Account, Memo, and Address Lookup Tables are pre-installed at Slot 0.
               </p>
               <div class="kit-code">
                 <div>
-                  <span>CLI setup &amp; build</span>
+                  <span>CLI setup, audit &amp; deploy</span>
                   <button type="button" class="text-action" id="docsCliCopy" data-copy="">Copy</button>
                 </div>
                 <pre id="docsCliPre"></pre>
               </div>
+
+              <h3>Post-Quantum ML-DSA-44 (Transaction V2 / SIMD-0759)</h3>
+              <p>
+                PQSOL activates <code>enable_tx_v1</code>, <code>increase_tx_v1_size_limit</code>, and <code>enable_tx_v2</code> at Slot 0. Post-quantum addresses are deterministic PDAs of the ML-DSA-44 public key, and V2 transactions return a 64-character hex BLAKE3 transaction ID.
+              </p>
+              <dl class="guide-dl">
+                <div><dt>Key derivation</dt><dd><code>xi = sha256("solana-ml-dsa-44-key-derive-v1" || seed32)</code> → FIPS-204 <code>ML-DSA-44</code> keypair (1,312 B pubkey, 2,420 B signature).</dd></div>
+                <div><dt>Address PDA</dt><dd><code>findProgramAddressSync(["typed-signer", 0x01, sha256(pubkey)], SystemProgram)</code>.</dd></div>
+                <div><dt>Signing &amp; wire format</dt><dd>V2 message prefix <code>0x82</code> with config mask bits <code>0b1100</code> (<code>computeUnitLimit</code> + <code>loadedAccountsDataSizeLimit</code>), signed with FIPS-204 context = 32-byte address.</dd></div>
+                <div><dt>Reading V2 txs via RPC</dt><dd>Pass <code>maxSupportedTransactionVersion: 2</code> to <code>getTransaction</code> and <code>getBlock</code> (raw JSON-RPC or <code>@solana/kit</code>).</dd></div>
+              </dl>
             </section>
 
             <section id="consensus">
-              <h2>Consensus &amp; finality</h2>
+              <h2>Consensus, fees &amp; finality</h2>
               <p>
-                PQSOL runs Agave <code>5.0.0-alpha.2</code> with Alpenglow/Votor consensus and 200ms target slots from slot 0. A slot is a chance to produce a block, not a guarantee of finality. Use <code>finalized</code> commitment when you need a settled result.
+                PQSOL runs Agave <code>5.0.0-alpha.2</code> with Alpenglow/Votor consensus and 200ms target slots from slot 0. Base L1 gas is Solana's standard uniform <strong><code>0.000005 $PQSOL</code> (5,000 lamports) per signature</strong>, split <strong>50% burned / 50% to the block-producing validator</strong> (plus 100% of priority fees to the block producer), with 0% inflation.
               </p>
               <p>
                 PQSOL currently runs a single bootstrap validator. Every slot, blockhash, and program log is inspectable live in the explorer.
@@ -200,24 +227,51 @@ node pqsol.mjs status SIGNATURE</pre>
             </section>
 
             <section id="validators">
-              <h2>Validator #2</h2>
-              <p class="intro">
-                Independent operators can replay the PQSOL ledger from genesis or snapshots, verify every finalized block, and join the validator set.
-              </p>
-              <aside>
-                <strong>Hardware &amp; client requirements:</strong> 12+ CPU cores, 32+ GiB RAM, 200+ GiB NVMe SSD, and Agave <code>5.0.0-alpha.2</code> built from pinned commit <code>4a6dd2f873daba301e5e67733742a0cde7295a42</code>.
-              </aside>
+              <h2>Run a Validator or RPC Node</h2>
               <div class="kit-code">
                 <div>
-                  <span>agave-validator join command</span>
+                  <span>one-command installer · full/RPC node by default</span>
+                  <button type="button" class="text-action" id="docsJoinCopy" data-copy="curl -sSL https://pqsol.xyz/join.sh | bash">Copy</button>
+                </div>
+                <pre id="docsJoinPre">curl -sSL https://pqsol.xyz/join.sh | bash</pre>
+              </div>
+              <p class="intro">
+                Anyone can sync a full PQSOL node directly from the live bootstrap validator via public gossip and snapshots — no permission or invite required.
+              </p>
+              <aside>
+                <strong>Hardware &amp; client requirements:</strong> 12+ CPU cores, 32+ GiB RAM, 200+ GiB NVMe SSD, open ports <code>8201/tcp+udp</code> and <code>8202–8300/udp</code>, and Agave <code>5.0.0-alpha.2</code> built from pinned commit <code>4a6dd2f873daba301e5e67733742a0cde7295a42</code>.
+              </aside>
+              <dl class="guide-dl">
+                <div><dt>Gossip entrypoint</dt><dd><code id="docsGossipEntrypoint">pqsol.xyz:8201</code></dd></div>
+                <div><dt>Known validator</dt><dd><code id="docsKnownValidator">Loading…</code></dd></div>
+                <div><dt>Genesis &amp; snapshots</dt><dd><a href="/genesis.tar.bz2" id="docsGenesisLink">genesis.tar.bz2</a> · <a href="/snapshot.tar.bz2" id="docsSnapshotLink">snapshot.tar.bz2</a> · <a href="/incremental-snapshot.tar.bz2" id="docsIncrSnapshotLink">incremental-snapshot.tar.bz2</a></dd></div>
+              </dl>
+              <h3>Option 1 — Non-voting full / RPC node (syncs immediately)</h3>
+              <p>
+                Replays every block, verifies ML-DSA-44 and Ed25519 state transitions independently, and exposes a local RPC on <code>127.0.0.1:8899</code> with zero stake required.
+              </p>
+              <div class="kit-code">
+                <div>
+                  <span>agave-validator full / RPC node</span>
+                  <button type="button" class="text-action" id="docsRpcNodeCopy" data-copy="">Copy</button>
+                </div>
+                <pre id="docsRpcNodeCmd"></pre>
+              </div>
+              <h3>Option 2 — Voting validator</h3>
+              <p>
+                Generate durable identity, vote, stake, and withdrawer keypairs offline with <code>solana-keygen new</code>, sync from snapshots, and delegate <code>$PQSOL</code> stake to your vote account. PQSOL has 0% inflation, so voting validators secure consensus and earn transaction fees rather than newly minted tokens.
+              </p>
+              <div class="kit-code">
+                <div>
+                  <span>agave-validator voting validator</span>
                   <button type="button" class="text-action" id="docsValidatorCopy" data-copy="">Copy</button>
                 </div>
                 <pre id="docsValidatorCmd"></pre>
               </div>
               <ol>
                 <li>Generate durable identity, vote, stake, and withdrawer keypairs with <code>solana-keygen new</code> (keep backups offline).</li>
-                <li>Start <code>agave-validator</code> pinned to the expected genesis hash and shred version above, wait for snapshot download and catch-up.</li>
-                <li>Verify sync against the public RPC before requesting stake delegation.</li>
+                <li>Start <code>agave-validator</code> pinned to the known validator, expected genesis hash, and shred version above; wait for genesis + snapshot download and catch-up.</li>
+                <li>Confirm <code>curl http://127.0.0.1:8899/health</code> returns <code>ok</code> before creating a vote account and delegating <code>$PQSOL</code> stake.</li>
               </ol>
             </section>
 

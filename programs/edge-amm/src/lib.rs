@@ -2,7 +2,7 @@
 
 //! `edge-amm`: PQSOL native launchpad + constant-product AMM DEX.
 //!
-//! Instruction tags:
+//! Instruction tags (see CONTRACT.md):
 //!   0 InitMarketConfig [0, launch_fee:u64, trade_fee_bps:u16,
 //!                       burn_share_bps:u16, graduation_edge:u64,
 //!                       virtual_edge:u64]
@@ -1381,15 +1381,15 @@ mod tests {
     #[test]
     fn parse_create_market_valid_and_exact_consumption() {
         let data = create_market_data(
-            b"Edgenet Token",
-            b"EDGE",
+            b"PQSOL Token",
+            b"PQSOL",
             b"https://pqsol.xyz/m/1",
             5_000_000,
             123,
         );
         let parsed = parse_create_market(&data).unwrap();
-        assert_eq!(parsed.name, b"Edgenet Token");
-        assert_eq!(parsed.symbol, b"EDGE");
+        assert_eq!(parsed.name, b"PQSOL Token");
+        assert_eq!(parsed.symbol, b"PQSOL");
         assert_eq!(parsed.uri, b"https://pqsol.xyz/m/1");
         assert_eq!(parsed.initial_buy_edge_lamports, 5_000_000);
         assert_eq!(parsed.min_tokens_out, 123);

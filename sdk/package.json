@@ -1,0 +1,33 @@
+{
+  "name": "@pqsol/sdk",
+  "version": "1.0.0",
+  "description": "PQSOL mainnet-0 SDK: SIMD-0759 ML-DSA-44 V2 transactions, bridge/AMM/escrow instruction builders, and RPC client.",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md",
+    "examples",
+    "test"
+  ],
+  "scripts": {
+    "test": "node --test test/sdk.test.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.1",
+    "@noble/post-quantum": "^0.8.1",
+    "@solana/web3.js": "^1.98.0"
+  }
+}

@@ -37,8 +37,10 @@ import {
   resolveBridgeProgramId,
   resolveCosignerPubkey,
   resolveGenesisHash,
+  resolveNamesProgramId,
   readDeployFile,
 } from "./config.js";
+import { deriveNamesConfigPda } from "./names.js";
 import {
   BRIDGE_CONFIG_SIZE,
   MIN_BRIDGE_LAMPORTS,
@@ -58,8 +60,10 @@ import {
   U64_MAX,
   base58Encode,
   createConnection,
+  fetchTransactionWithV2,
   formatDecimal,
   httpError,
+  isValidEdgenetTxSig,
   parseDecimalToRaw,
   parseU64,
   sha256,
@@ -84,7 +88,7 @@ export const NATIVE_DECIMALS = 9;
 export const MAINNET_DECIMALS = 6;
 export const TOTAL_SUPPLY_SPL_RAW = 1_000_000_000_000_000n;
 export const GENESIS_RESERVE_LAMPORTS = 1_000_000_000_000_000_000n;
-export const MIN_BRIDGE_SPL_RAW = 1_000n;
+export const MIN_BRIDGE_SPL_RAW = 10_000_000n;
 export const DEPOSIT_MEMO_PREFIX = "edge:1:";
 export const MEMO_PROGRAM_ID = new PublicKey(
   "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
@@ -112,7 +116,7 @@ export function lamportsToSplRaw(lamports) {
 export function validateBridgeLamports(value, field = "amountLamports") {
   const lamports = parseU64(value, field, { allowZero: false });
   if (lamports < MIN_BRIDGE_LAMPORTS) {
-    throw httpError(400, "minimum bridge amount is 0.001 PQSOL (1_000_000 lamports)");
+    throw httpError(400, "minimum bridge amount is 10 PQSOL (10_000_000_000 lamports)");
   }
   lamportsToSplRaw(lamports);
   return lamports;
@@ -122,7 +126,7 @@ export function parseBridgeAmountEdge(amountEdge) {
   const lamports = parseDecimalToRaw(amountEdge, 9, "amountEdge");
   if (lamports <= 0n) throw httpError(400, "amountEdge must be positive");
   if (lamports < MIN_BRIDGE_LAMPORTS) {
-    throw httpError(400, "minimum bridge amount is 0.001 PQSOL");
+    throw httpError(400, "minimum bridge amount is 10 PQSOL");
   }
   lamportsToSplRaw(lamports);
   return lamports;
@@ -522,6 +526,19 @@ export function createBridgeService(options = {}) {
   };
   let edgenetConnection = cfg.edgenetConnection;
   let mainnetConnection = cfg.mainnetConnection;
+  const redeemInFlight = new Set();
+  const returnInFlight = new Set();
+  let unlockMutex = Promise.resolve();
+
+  /** Serializes live Mainnet unlocks so vault balance checks cannot race. */
+  function withUnlockMutex(fn) {
+    const run = unlockMutex.then(fn, fn);
+    unlockMutex = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
 
   function getDbHandle() {
     return cfg.db ?? getDb();
@@ -824,7 +841,7 @@ export function createBridgeService(options = {}) {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           tx = await getMainnetConnection().getTransaction(lockSig, {
-            commitment: "confirmed",
+            commitment: "finalized",
             maxSupportedTransactionVersion: 0,
           });
         } catch (err) {
@@ -847,40 +864,66 @@ export function createBridgeService(options = {}) {
     }
 
     validateBridgeLamports(lamports);
-    if (findBridgeTransferByLockSig(lockSig, db)) {
-      throw httpError(409, "deposit already redeemed");
+    const existing = findBridgeTransferByLockSig(lockSig, db);
+    if (existing) {
+      if (existing.status === "completed" || existing.status === "submitted") {
+        throw httpError(409, "deposit already redeemed");
+      }
+      if (existing.edgenetRecipient && existing.edgenetRecipient !== recipientText) {
+        throw httpError(409, "deposit already redeemed");
+      }
+      if (redeemInFlight.has(lockSig)) {
+        throw httpError(409, "deposit already in progress");
+      }
     }
+    if (redeemInFlight.has(lockSig)) {
+      throw httpError(409, "deposit already in progress");
+    }
+    redeemInFlight.add(lockSig);
+    try {
     const programKey = resolveProgramKey();
     const authority = getAuthorityKeypair();
     const cosignerPubkey = await getCosignerPubkey();
     if (authority.publicKey.equals(cosignerPubkey)) {
       throw httpError(503, "co-signer must be a different key than the authority");
     }
-    if (findBridgeTransferByLockSig(lockSig, db)) {
-      throw httpError(409, "deposit already redeemed");
-    }
     let transfer;
-    try {
-      transfer = insertBridgeTransfer(
+    if (existing) {
+      transfer = updateBridgeTransfer(
+        existing.id,
         {
-          direction: "deposit",
-          mainnetMint: mainnetMintText,
+          status: "pending",
+          error: null,
           amountSplRaw: splRaw,
           amountLamports: lamports,
           mainnetSender: senderText,
-          edgenetRecipient: recipientText,
-          mainnetLockTxSig: lockSig,
-          status: "pending",
-          createdAt: cfg.now(),
           updatedAt: cfg.now(),
         },
         db,
       );
-    } catch (err) {
-      if (String(err?.message || "").includes("UNIQUE")) {
-        throw httpError(409, "deposit already redeemed");
+    } else {
+      try {
+        transfer = insertBridgeTransfer(
+          {
+            direction: "deposit",
+            mainnetMint: mainnetMintText,
+            amountSplRaw: splRaw,
+            amountLamports: lamports,
+            mainnetSender: senderText,
+            edgenetRecipient: recipientText,
+            mainnetLockTxSig: lockSig,
+            status: "pending",
+            createdAt: cfg.now(),
+            updatedAt: cfg.now(),
+          },
+          db,
+        );
+      } catch (err) {
+        if (String(err?.message || "").includes("UNIQUE")) {
+          throw httpError(409, "deposit already redeemed");
+        }
+        throw err;
       }
-      throw err;
     }
 
     try {
@@ -971,6 +1014,9 @@ export function createBridgeService(options = {}) {
       );
       throw err;
     }
+    } finally {
+      redeemInFlight.delete(lockSig);
+    }
   }
 
   async function returnToMainnet({ returnTxSig } = {}) {
@@ -978,21 +1024,32 @@ export function createBridgeService(options = {}) {
       throw httpError(400, "returnTxSig is required");
     }
     const sig = returnTxSig.trim();
-    if (!TX_SIG_PATTERN.test(sig)) {
-      throw httpError(400, "returnTxSig must be a base58 transaction signature");
+    if (!isValidEdgenetTxSig(sig)) {
+      throw httpError(400, "returnTxSig must be a base58 signature or 64-char hex V2 transaction ID");
     }
     const db = getDbHandle();
-    if (findBridgeTransferByReturnSig(sig, db)) {
-      throw httpError(409, "return already released");
+    const existingReturn = findBridgeTransferByReturnSig(sig, db);
+    if (existingReturn) {
+      if (
+        existingReturn.status === "completed" ||
+        existingReturn.status === "submitted"
+      ) {
+        throw httpError(409, "return already released");
+      }
     }
+    if (returnInFlight.has(sig)) {
+      throw httpError(409, "return already in progress");
+    }
+    returnInFlight.add(sig);
+    try {
     const programKey = resolveProgramKey();
     const conn = getEdgenetConnection();
     let tx = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        tx = await conn.getTransaction(sig, {
+        tx = await fetchTransactionWithV2(conn, sig, {
           commitment: "finalized",
-          maxSupportedTransactionVersion: 0,
+          timeoutMs: cfg.rpcTimeoutMs,
         });
       } catch (err) {
         throw httpError(502, `PQSOL RPC unavailable: ${err?.message || "error"}`);
@@ -1011,31 +1068,46 @@ export function createBridgeService(options = {}) {
     const mainnetMintText = params.mint.toBase58();
     const recipientText = parsed.mainnetRecipient;
 
-    if (findBridgeTransferByReturnSig(sig, db)) {
-      throw httpError(409, "return already released");
-    }
     let transfer;
-    try {
-      transfer = insertBridgeTransfer(
+    if (existingReturn) {
+      if (existingReturn.mainnetRecipient !== recipientText) {
+        throw httpError(409, "return already released");
+      }
+      transfer = updateBridgeTransfer(
+        existingReturn.id,
         {
-          direction: "return",
-          mainnetMint: mainnetMintText,
+          status: "pending",
+          error: null,
           amountSplRaw: splRaw,
           amountLamports: lamports,
-          edgenetUser: parsed.user,
-          mainnetRecipient: recipientText,
-          edgenetReturnTxSig: sig,
-          status: "pending",
-          createdAt: cfg.now(),
+          mainnetMint: mainnetMintText,
           updatedAt: cfg.now(),
         },
         db,
       );
-    } catch (err) {
-      if (String(err?.message || "").includes("UNIQUE")) {
-        throw httpError(409, "return already released");
+    } else {
+      try {
+        transfer = insertBridgeTransfer(
+          {
+            direction: "return",
+            mainnetMint: mainnetMintText,
+            amountSplRaw: splRaw,
+            amountLamports: lamports,
+            edgenetUser: parsed.user,
+            mainnetRecipient: recipientText,
+            edgenetReturnTxSig: sig,
+            status: "pending",
+            createdAt: cfg.now(),
+            updatedAt: cfg.now(),
+          },
+          db,
+        );
+      } catch (err) {
+        if (String(err?.message || "").includes("UNIQUE")) {
+          throw httpError(409, "return already released");
+        }
+        throw err;
       }
-      throw err;
     }
 
     try {
@@ -1065,6 +1137,7 @@ export function createBridgeService(options = {}) {
         return { status: "completed", transfer };
       }
 
+      return await withUnlockMutex(async () => {
       const operator = loadKeypairFile(cfg.mainnetKeyPath, {
         createIfMissing: false,
       });
@@ -1195,6 +1268,7 @@ export function createBridgeService(options = {}) {
         db,
       );
       return { status: "completed", transfer };
+      });
     } catch (err) {
       updateBridgeTransfer(
         transfer.id,
@@ -1206,6 +1280,9 @@ export function createBridgeService(options = {}) {
         db,
       );
       throw err;
+    }
+    } finally {
+      returnInFlight.delete(sig);
     }
   }
 
@@ -1326,8 +1403,10 @@ export function bridgeProgramsInfo() {
   const simulate = SIMULATE_MAINNET;
   const bridgeProgramText = resolveBridgeProgramId() || null;
   const ammProgramText = resolveAmmProgramId() || null;
+  const namesProgramText = resolveNamesProgramId() || null;
   let bridgeKey = null;
   let ammKey = null;
+  let namesKey = null;
   try {
     if (bridgeProgramText) bridgeKey = new PublicKey(bridgeProgramText);
   } catch {
@@ -1337,6 +1416,11 @@ export function bridgeProgramsInfo() {
     if (ammProgramText) ammKey = new PublicKey(ammProgramText);
   } catch {
     ammKey = null;
+  }
+  try {
+    if (namesProgramText) namesKey = new PublicKey(namesProgramText);
+  } catch {
+    namesKey = null;
   }
   let params = null;
   try {
@@ -1361,6 +1445,8 @@ export function bridgeProgramsInfo() {
     genesisHash: resolveGenesisHash() || null,
     bridgeProgramId: bridgeKey ? bridgeKey.toBase58() : bridgeProgramText,
     ammProgramId: ammKey ? ammKey.toBase58() : ammProgramText,
+    namesProgramId: namesKey ? namesKey.toBase58() : namesProgramText,
+    namesConfigPda: namesKey ? deriveNamesConfigPda(namesKey).toBase58() : null,
     bridgeConfigPda: bridgeKey ? deriveBridgeConfigPda(bridgeKey).toBase58() : null,
     bridgeVaultPda: bridgeKey ? deriveBridgeVaultPda(bridgeKey).toBase58() : null,
     bridgeVaultSeed: "edge-bridge-vault",
@@ -1391,6 +1477,8 @@ export function bridgeProgramsInfo() {
     mainnetMultisig: mainnet.multisig,
     bridgeProgramId: edgenet.bridgeProgramId,
     ammProgramId: edgenet.ammProgramId,
+    namesProgramId: edgenet.namesProgramId,
+    namesConfigPda: edgenet.namesConfigPda,
     bridgeConfigPda: edgenet.bridgeConfigPda,
     bridgeVaultPda: edgenet.bridgeVaultPda,
     mainnet,
@@ -1407,7 +1495,7 @@ export function bridgeProgramsInfo() {
       rate: "1:1",
       conversion: "lamports = spl_raw * 1000",
       minBridgeLamports: MIN_BRIDGE_LAMPORTS.toString(),
-      minBridgeEdge: "0.001",
+      minBridgeEdge: "10",
       mainnetDecimals: MAINNET_DECIMALS,
       nativeDecimals: NATIVE_DECIMALS,
     },

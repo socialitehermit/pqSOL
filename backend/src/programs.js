@@ -11,7 +11,7 @@ import { U64_MAX, httpError } from "./util.js";
 /*
  * Exact binary layouts, instruction builders/decoders, PDA helpers and u128
  * constant-product math for the two PQSOL L1 programs. Byte-for-byte match
- * with the on-chain SBPFv3 programs.
+ * with CONTRACT.md.
  */
 
 function invalid(message) {
@@ -169,7 +169,7 @@ export const BRIDGE_RELEASE_DATA_SIZE = 41;
 export const BRIDGE_RETURN_DATA_SIZE = 41;
 export const BRIDGE_UPDATE_CONFIG_DATA_SIZE = 50;
 
-export const MIN_BRIDGE_LAMPORTS = 1_000_000n;
+export const MIN_BRIDGE_LAMPORTS = 10_000_000_000n;
 export const LAMPORTS_PER_SPL_RAW = 1000n;
 
 export function deriveBridgeConfigPda(programId) {
@@ -1211,7 +1211,7 @@ export function poolActiveReserves(pool = {}) {
 }
 
 /**
- * Buy quote using the exact integer formula from edge-amm:
+ * Buy quote using the exact integer formula from CONTRACT.md:
  *   fee = edgeIn * tradeFeeBps / 10_000
  *   burnFee = fee * burnShareBps / 10_000
  *   netEdge = edgeIn - fee

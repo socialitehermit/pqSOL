@@ -109,6 +109,27 @@ CREATE TABLE IF NOT EXISTS known_markets (
   discovered_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pq_tx_archive (
+  txid TEXT PRIMARY KEY,
+  slot INTEGER NOT NULL,
+  block_time INTEGER,
+  wire_bytes INTEGER NOT NULL,
+  wire_base64 TEXT NOT NULL,
+  summary_json TEXT NOT NULL,
+  archived_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pq_tx_archive_slot
+  ON pq_tx_archive (slot DESC, archived_at DESC);
+
+CREATE TABLE IF NOT EXISTS known_names (
+  name TEXT PRIMARY KEY,
+  owner TEXT,
+  target TEXT,
+  first_seen INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS known_names_first_seen
+  ON known_names (first_seen DESC, name ASC);
+
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -598,5 +619,140 @@ export function listKnownMarketMints(db = getDb()) {
     .prepare("SELECT mint FROM known_markets ORDER BY discovered_at ASC")
     .all()
     .map((row) => row.mint);
+}
+
+/* ------------------------------------------------------------------ */
+/* known .pq names (edge-names index across ledger pruning)            */
+/* ------------------------------------------------------------------ */
+
+function mapKnownName(row) {
+  if (!row) return null;
+  return {
+    name: row.name,
+    owner: row.owner ?? null,
+    target: row.target ?? null,
+    firstSeen: Number(row.first_seen),
+  };
+}
+
+/**
+ * Inserts or refreshes a known .pq name. Accepts either
+ * `rememberName({ name, owner, target, firstSeen }, db)` or
+ * `rememberName(name, owner, target, db)`. `first_seen` is preserved on update.
+ */
+export function rememberName(entry, ownerOrDb, target, db = getDb()) {
+  let row;
+  if (typeof entry === "string") {
+    if (ownerOrDb && typeof ownerOrDb.prepare === "function") {
+      db = ownerOrDb;
+      row = { name: entry, owner: target ?? null, target: null };
+    } else {
+      row = { name: entry, owner: ownerOrDb ?? null, target: target ?? null };
+    }
+  } else if (entry && typeof entry === "object") {
+    row = entry;
+    if (ownerOrDb && typeof ownerOrDb.prepare === "function") db = ownerOrDb;
+  } else {
+    throw new TypeError("rememberName expects a name or entry object");
+  }
+  if (typeof row.name !== "string" || !row.name) return null;
+  const firstSeen = Number.isFinite(row.firstSeen) ? row.firstSeen : nowMs();
+  db.prepare(
+    `INSERT INTO known_names (name, owner, target, first_seen)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(name) DO UPDATE SET
+       owner = COALESCE(excluded.owner, known_names.owner),
+       target = COALESCE(excluded.target, known_names.target)`,
+  ).run(row.name, row.owner ?? null, row.target ?? null, firstSeen);
+  const saved = db
+    .prepare("SELECT * FROM known_names WHERE name = ?")
+    .get(row.name);
+  return mapKnownName(saved);
+}
+
+export function listKnownNames(options = {}, maybeDb) {
+  let db = maybeDb;
+  let limit = 200;
+  if (options && typeof options.prepare === "function") {
+    db = options;
+  } else if (options && typeof options === "object") {
+    if (Number.isFinite(options.limit)) limit = options.limit;
+    if (options.db) db = options.db;
+  }
+  const handle = db ?? getDb();
+  const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 200));
+  return handle
+    .prepare(
+      "SELECT * FROM known_names ORDER BY first_seen DESC, name ASC LIMIT ?",
+    )
+    .all(safeLimit)
+    .map(mapKnownName);
+}
+
+/* ------------------------------------------------------------------ */
+/* pq_tx_archive (persists finalized V2 ML-DSA-44 txs past pruning)    */
+/* ------------------------------------------------------------------ */
+
+function mapPqArchiveRow(row) {
+  if (!row) return null;
+  let summary = {};
+  try {
+    summary = JSON.parse(row.summary_json || "{}");
+  } catch {
+    summary = {};
+  }
+  return {
+    txid: row.txid,
+    slot: Number(row.slot),
+    blockTime: row.block_time === null || row.block_time === undefined ? null : Number(row.block_time),
+    wireBytes: Number(row.wire_bytes),
+    wireBase64: row.wire_base64,
+    summary,
+    archivedAt: Number(row.archived_at),
+  };
+}
+
+export function upsertPqTxArchive(entry, db = getDb()) {
+  if (!entry || typeof entry.txid !== "string" || !entry.txid || typeof entry.wireBase64 !== "string") {
+    return false;
+  }
+  const now = nowMs();
+  const result = db
+    .prepare(
+      `INSERT INTO pq_tx_archive (txid, slot, block_time, wire_bytes, wire_base64, summary_json, archived_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(txid) DO UPDATE SET
+         slot = excluded.slot,
+         block_time = COALESCE(excluded.block_time, pq_tx_archive.block_time),
+         wire_bytes = excluded.wire_bytes,
+         wire_base64 = excluded.wire_base64,
+         summary_json = excluded.summary_json`,
+    )
+    .run(
+      entry.txid.toLowerCase(),
+      Number(entry.slot ?? 0),
+      entry.blockTime === undefined || entry.blockTime === null ? null : Number(entry.blockTime),
+      Number(entry.wireBytes ?? 0),
+      entry.wireBase64,
+      JSON.stringify(entry.summary ?? {}),
+      now,
+    );
+  return Number(result.changes) > 0;
+}
+
+export function getPqTxArchive(txid, db = getDb()) {
+  if (typeof txid !== "string" || !txid) return null;
+  const row = db
+    .prepare("SELECT * FROM pq_tx_archive WHERE txid = ?")
+    .get(txid.toLowerCase());
+  return mapPqArchiveRow(row);
+}
+
+export function listPqTxArchive({ limit = 20, db = getDb() } = {}) {
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 20));
+  return db
+    .prepare("SELECT * FROM pq_tx_archive ORDER BY slot DESC, archived_at DESC LIMIT ?")
+    .all(safeLimit)
+    .map(mapPqArchiveRow);
 }
 

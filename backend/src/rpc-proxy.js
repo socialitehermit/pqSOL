@@ -8,6 +8,7 @@ import {
   RPC_TIMEOUT_MS,
 } from "./config.js";
 import { RateLimiter, clientIp } from "./rate-limit.js";
+import { readTextCapped } from "./util.js";
 
 /*
  * Public JSON-RPC proxy mounted at POST /rpc.
@@ -21,8 +22,18 @@ export const RPC_ALLOWED_METHODS = Object.freeze([
   "getHealth",
   "getVersion",
   "getGenesisHash",
+  "getIdentity",
+  "getClusterNodes",
+  "getVoteAccounts",
+  "getHighestSnapshotSlot",
+  "getSupply",
+  "getInflationRate",
+  "getEpochSchedule",
   "getSlot",
+  "getSlotLeader",
   "getBlockHeight",
+  "getBlockTime",
+  "getTransactionCount",
   "getEpochInfo",
   "getLatestBlockhash",
   "isBlockhashValid",
@@ -41,6 +52,7 @@ export const RPC_ALLOWED_METHODS = Object.freeze([
   "getBlock",
   "getBlocks",
   "getRecentPerformanceSamples",
+  "getRecentPrioritizationFees",
   "getFeeForMessage",
   "simulateTransaction",
   "sendTransaction",
@@ -51,6 +63,8 @@ const ALLOWED_METHOD_SET = new Set(RPC_ALLOWED_METHODS);
 export function isAllowedRpcMethod(method) {
   return typeof method === "string" && ALLOWED_METHOD_SET.has(method);
 }
+
+const UPSTREAM_MAX_BYTES = 4 * 1024 * 1024;
 
 function rpcError(id, code, message) {
   return {
@@ -81,26 +95,20 @@ export function createRpcProxyRouter({
   });
   const router = express.Router();
 
-  function rateCheck(req, res, next) {
-    const result = limiter.consume(clientIp(req));
+  function chargeLimit(req, res, cost) {
+    const result = limiter.consume(clientIp(req), cost);
     res.set("X-RateLimit-Limit", String(limiter.max));
     res.set("X-RateLimit-Remaining", String(result.remaining));
-    if (!result.allowed) {
-      res.set("Retry-After", String(result.retryAfterSeconds));
-      return sendRpcError(
-        res,
-        429,
-        null,
-        -32005,
-        "rate limit exceeded",
-      );
-    }
-    return next();
+    return result;
+  }
+
+  function rejectLimited(res, result) {
+    res.set("Retry-After", String(result.retryAfterSeconds));
+    return sendRpcError(res, 429, null, -32005, "rate limit exceeded");
   }
 
   router.post(
     "/rpc",
-    rateCheck,
     express.raw({ type: () => true, limit: maxBodyBytes }),
     async (req, res) => {
       const raw = Buffer.isBuffer(req.body)
@@ -148,6 +156,12 @@ export function createRpcProxyRouter({
         items = [payload];
       }
 
+      // Each item in a batch consumes one token.
+      const limitResult = chargeLimit(req, res, items.length);
+      if (!limitResult.allowed) {
+        return rejectLimited(res, limitResult);
+      }
+
       for (const item of items) {
         if (!item || typeof item !== "object" || Array.isArray(item)) {
           return sendRpcError(res, 400, null, -32600, "invalid request");
@@ -190,7 +204,7 @@ export function createRpcProxyRouter({
             "content-type": "application/json",
             accept: "application/json",
           },
-          body: raw,
+          body: JSON.stringify(payload),
           signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
         });
       } catch (err) {
@@ -205,17 +219,20 @@ export function createRpcProxyRouter({
 
       let text;
       try {
-        text =
-          typeof upstreamResponse.text === "function"
-            ? await upstreamResponse.text()
-            : JSON.stringify(await upstreamResponse.json());
+        text = await readTextCapped(
+          upstreamResponse,
+          UPSTREAM_MAX_BYTES,
+          "upstream RPC response too large",
+        );
       } catch (err) {
         return sendRpcError(
           res,
           502,
           null,
           -32000,
-          `upstream RPC returned an unreadable response: ${err?.message || "error"}`,
+          err?.tooLarge
+            ? "upstream RPC response too large"
+            : `upstream RPC returned an unreadable response: ${err?.message || "error"}`,
         );
       }
       const status =
@@ -224,9 +241,10 @@ export function createRpcProxyRouter({
         upstreamResponse.status <= 599
           ? upstreamResponse.status
           : 200;
-      const contentType =
-        upstreamResponse.headers?.get?.("content-type") || "application/json";
-      res.status(status).type(contentType).send(text);
+      res.status(status);
+      res.set("Content-Type", "application/json");
+      res.set("X-Content-Type-Options", "nosniff");
+      res.send(text);
     },
   );
 

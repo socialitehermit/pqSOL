@@ -100,8 +100,8 @@ export const EDGENET_SHRED_VERSION = (() => {
 /* Chains                                                              */
 /* ------------------------------------------------------------------ */
 
-// false = real Mainnet SPL / 2-of-2 multisig transactions (default)
-// true  = simulated Mainnet side (explicit opt-in for offline local tests)
+// true  = simulated Mainnet side (opt-in for local testing; PQSOL is real)
+// false = real Mainnet SPL / 2-of-2 multisig transactions (fail closed)
 export const SIMULATE_MAINNET = bool(process.env.SIMULATE_MAINNET, false);
 
 export const EDGENET_RPC_URL = text(
@@ -122,6 +122,7 @@ export const MAINNET_BRIDGE_MULTISIG = text(
 export const MAINNET_BRIDGE_VAULT = text(process.env.MAINNET_BRIDGE_VAULT);
 export const EDGE_BRIDGE_PROGRAM_ID = text(process.env.EDGE_BRIDGE_PROGRAM_ID);
 export const EDGE_AMM_PROGRAM_ID = text(process.env.EDGE_AMM_PROGRAM_ID);
+export const NAMES_PROGRAM_ID = text(process.env.NAMES_PROGRAM_ID);
 export const EDGENET_AUTHORITY_PUBKEY = text(
   process.env.EDGENET_AUTHORITY_PUBKEY || process.env.EDGE_AUTHORITY_PUBKEY,
 );
@@ -139,7 +140,7 @@ export const DATA_DIR = resolvePath(
 );
 export const DB_PATH = resolveDbPath(
   process.env.DB_PATH,
-  path.join(DATA_DIR, "edgenet.db"),
+  path.join(DATA_DIR, "pqsol.db"),
 );
 export const COSIGNER_DB_PATH = resolveDbPath(
   process.env.COSIGNER_DB_PATH,
@@ -207,6 +208,7 @@ export const METADATA_RATE_LIMIT_MAX = num(
   10,
 );
 export const API_RATE_LIMIT_MAX = num(process.env.API_RATE_LIMIT_MAX, 300);
+export const NAMES_RATE_LIMIT_MAX = num(process.env.NAMES_RATE_LIMIT_MAX, 30);
 export const RPC_MAX_BATCH = num(process.env.RPC_MAX_BATCH, 10);
 export const RPC_MAX_BODY_BYTES = num(
   process.env.RPC_MAX_BODY_BYTES,
@@ -282,6 +284,15 @@ export function resolveAmmProgramId() {
     deploy?.programs?.amm,
     deploy?.ammProgram,
     deploy?.launchpadProgramId,
+  ]);
+}
+
+export function resolveNamesProgramId() {
+  const deploy = readDeployFile();
+  return firstText([
+    NAMES_PROGRAM_ID,
+    deploy?.namesProgramId,
+    deploy?.edgeNames?.programId,
   ]);
 }
 

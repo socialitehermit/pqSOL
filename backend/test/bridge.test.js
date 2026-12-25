@@ -67,14 +67,14 @@ test("6 <-> 9 decimal conversion is exact and divisibility is enforced", () => {
   assert.throws(() => lamportsToSplRaw(999n), /divisible by 1000/);
   assert.throws(() => splRawToLamports(U64_MAX_OVER()), /u64/);
 
-  assert.equal(parseBridgeAmountEdge("0.001"), 1_000_000n);
-  assert.equal(parseBridgeAmountEdge("1.5"), 1_500_000_000n);
-  assert.equal(parseBridgeAmountEdge(0.25), 250_000_000n);
-  assert.throws(() => parseBridgeAmountEdge("0.0001"), /minimum/);
+  assert.equal(parseBridgeAmountEdge("10"), 10_000_000_000n);
+  assert.equal(parseBridgeAmountEdge("12.5"), 12_500_000_000n);
+  assert.equal(parseBridgeAmountEdge(10.25), 10_250_000_000n);
+  assert.throws(() => parseBridgeAmountEdge("9.999"), /minimum/);
   assert.throws(() => parseBridgeAmountEdge("0.0000001"), /minimum|decimal places|divisible/);
-  assert.throws(() => parseBridgeAmountEdge("1.0000001"), /decimal places|divisible/);
-  assert.equal(validateBridgeLamports(1_000_000n), 1_000_000n);
-  assert.throws(() => validateBridgeLamports(1_000_001n), /divisible/);
+  assert.throws(() => parseBridgeAmountEdge("10.0000001"), /decimal places|divisible/);
+  assert.equal(validateBridgeLamports(10_000_000_000n), 10_000_000_000n);
+  assert.throws(() => validateBridgeLamports(10_000_000_001n), /divisible/);
   assert.throws(() => validateBridgeLamports(500_000n), /minimum/);
   assert.equal(formatEdge(1_500_000_000n), "1.5");
   assert.equal(formatEdge(1_000_000n), "0.001");
@@ -182,7 +182,7 @@ function makeCosignerClient() {
 
 test("simulated deposit -> redeem -> return flow, replay protection", async () => {
   const returnTxSig = base58Encode(Buffer.alloc(64, 9));
-  const returnAmount = 2_000_000_000n; // 2 EDGE
+  const returnAmount = 20_000_000_000n; // 20 PQSOL
   const { connection, state, configPda, vaultPda } = makeMockEdgenet({
     returnTxSig,
     returnUser: USER,
@@ -207,10 +207,10 @@ test("simulated deposit -> redeem -> return flow, replay protection", async () =
   const prepared = await service.prepareDeposit({
     mainnetSender: USER.toBase58(),
     edgenetRecipient: RECIPIENT.toBase58(),
-    amountEdge: "1.25",
+    amountEdge: "12.5",
   });
-  assert.equal(prepared.amountLamports, "1250000000");
-  assert.equal(prepared.amountSplRaw, "1250000");
+  assert.equal(prepared.amountLamports, "12500000000");
+  assert.equal(prepared.amountSplRaw, "12500000");
   assert.equal(prepared.memo, `edge:1:${RECIPIENT.toBase58()}`);
   assert.equal(prepared.simulated, true);
   assert.match(prepared.simLockTxSig, /^sim_/);
@@ -228,8 +228,8 @@ test("simulated deposit -> redeem -> return flow, replay protection", async () =
   });
   assert.equal(redeemed.status, "completed");
   assert.equal(redeemed.transfer.direction, "deposit");
-  assert.equal(redeemed.transfer.amountLamports, "1250000000");
-  assert.equal(redeemed.transfer.amountSplRaw, "1250000");
+  assert.equal(redeemed.transfer.amountLamports, "12500000000");
+  assert.equal(redeemed.transfer.amountSplRaw, "12500000");
   assert.equal(redeemed.transfer.mainnetLockTxSig, prepared.simLockTxSig);
   assert.equal(redeemed.transfer.edgenetRecipient, RECIPIENT.toBase58());
   assert.match(redeemed.transfer.edgenetReleaseTxSig, /^[1-9A-HJ-NP-Za-km-z]{64,88}$/);
@@ -242,7 +242,7 @@ test("simulated deposit -> redeem -> return flow, replay protection", async () =
   assert.equal(releaseIx.data.length, 41);
   assert.equal(releaseIx.data[0], 1);
   assert.deepEqual(Buffer.from(releaseIx.data.subarray(1, 33)), depositId);
-  assert.equal(releaseIx.data.readBigUInt64LE(33), 1_250_000_000n);
+  assert.equal(releaseIx.data.readBigUInt64LE(33), 12_500_000_000n);
   assert.equal(releaseIx.keys.length, 7);
   assert.ok(releaseIx.keys[0].pubkey.equals(AUTHORITY.publicKey));
   assert.ok(releaseIx.keys[1].pubkey.equals(COSIGNER.publicKey));
@@ -253,7 +253,7 @@ test("simulated deposit -> redeem -> return flow, replay protection", async () =
   // Cosigner was asked with matching bindings.
   assert.equal(cosigner.requests[0].pathname, "/cosign/edgenet-release");
   assert.equal(cosigner.requests[0].body.mainnetLockTxSig, prepared.simLockTxSig);
-  assert.equal(cosigner.requests[0].body.amountLamports, "1250000000");
+  assert.equal(cosigner.requests[0].body.amountLamports, "12500000000");
 
   // 3. Replay of the same lock tx is rejected.
   await assert.rejects(
@@ -268,7 +268,7 @@ test("simulated deposit -> redeem -> return flow, replay protection", async () =
   const prepared2 = await service.prepareDeposit({
     mainnetSender: USER.toBase58(),
     edgenetRecipient: RECIPIENT.toBase58(),
-    amountEdge: "0.001",
+    amountEdge: "10",
   });
   await assert.rejects(
     () =>
@@ -285,7 +285,7 @@ test("simulated deposit -> redeem -> return flow, replay protection", async () =
   assert.equal(returned.status, "completed");
   assert.equal(returned.transfer.direction, "return");
   assert.equal(returned.transfer.amountLamports, returnAmount.toString());
-  assert.equal(returned.transfer.amountSplRaw, "2000000");
+  assert.equal(returned.transfer.amountSplRaw, "20000000");
   assert.equal(returned.transfer.edgenetUser, USER.toBase58());
   assert.equal(returned.transfer.mainnetRecipient, MAINNET_RECIPIENT.toBase58());
   assert.equal(returned.transfer.edgenetReturnTxSig, returnTxSig);
@@ -306,7 +306,7 @@ test("simulated deposit -> redeem -> return flow, replay protection", async () =
 });
 
 test("return inspector rejects mismatched EDGE_RETURN log", () => {
-  const amountLamports = 5_000_000n;
+  const amountLamports = 15_000_000_000n;
   const returnUser = USER;
   const tx = new Transaction({ feePayer: returnUser, recentBlockhash: ZERO_BLOCKHASH });
   tx.add(

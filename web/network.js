@@ -1,9 +1,10 @@
 /* Live PQSOL L1 telemetry: chain health, epoch, genesis, reserve, burn sink, programs. */
 (() => {
   const Edge = window.Edge;
-  const { apiGet, rpcCall, fmt, escapeHtml, copyPill, addressLink, isValidAddress } = Edge;
+  const { apiGet, rpcCall, rpcUrl, fmt, escapeHtml, copyPill, addressLink, txLink, shortAddr, isValidAddress } = Edge;
   const $ = (id) => document.getElementById(id);
   let burnSinkPda = '';
+  let lastPqSampleAt = 0;
 
   function setText(id, value) {
     const el = $(id);
@@ -107,6 +108,88 @@
     }
   }
 
+  async function refreshPqTelemetry(force = false) {
+    if (!force && Date.now() - lastPqSampleAt < 12000) return;
+    lastPqSampleAt = Date.now();
+    const rpc = typeof rpcUrl === 'function' ? rpcUrl() : 'https://pqsol.xyz/rpc';
+    const benchCmd = `curl -s ${rpc} -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getRecentPerformanceSamples","params":[5]}'`;
+    if ($('pqBenchCmd')) $('pqBenchCmd').textContent = benchCmd;
+    if ($('pqBenchCopy')) $('pqBenchCopy').setAttribute('data-copy', benchCmd);
+
+    try {
+      const [samplesRes, procRes, finRes, sigsRes] = await Promise.allSettled([
+        rpcCall('getRecentPerformanceSamples', [5]),
+        rpcCall('getSlot', [{ commitment: 'processed' }]),
+        rpcCall('getSlot', [{ commitment: 'finalized' }]),
+        rpcCall('getSignaturesForAddress', ['11111111111111111111111111111111', { limit: 40, commitment: 'finalized' }]),
+      ]);
+
+      let avgMs = null;
+      if (samplesRes.status === 'fulfilled' && Array.isArray(samplesRes.value) && samplesRes.value.length) {
+        const s0 = samplesRes.value[0];
+        const slots = Number(s0.numSlots);
+        const secs = Number(s0.samplePeriodSecs);
+        if (slots > 0 && secs > 0) {
+          avgMs = (secs * 1000) / slots;
+          setText('pqSlotMs', `${Math.round(avgMs)} ms (target 200 ms)`);
+          setText('pqSlotsWindow', `${fmt.num(slots)} slots / ${secs}s`);
+        }
+      }
+
+      if (procRes.status === 'fulfilled' && finRes.status === 'fulfilled') {
+        const proc = Number(procRes.value);
+        const fin = Number(finRes.value);
+        if (Number.isFinite(proc) && Number.isFinite(fin)) {
+          const lag = Math.max(0, proc - fin);
+          const msEst = avgMs ? ` (~${Math.round(lag * avgMs)} ms)` : '';
+          setText('pqFinalityLag', `${fmt.num(lag)} ${lag === 1 ? 'slot' : 'slots'}${msEst}`);
+        }
+      }
+
+      let shownV2 = false;
+      if (sigsRes.status === 'fulfilled' && Array.isArray(sigsRes.value)) {
+        const v2Entry = sigsRes.value.find((e) => !e.err && /^[0-9a-f]{64}$/.test(e.signature || ''));
+        if (v2Entry) {
+          const tx = await rpcCall('getTransaction', [
+            v2Entry.signature,
+            { encoding: 'base64', maxSupportedTransactionVersion: 2, commitment: 'finalized' },
+          ]);
+          const b64 = tx?.transaction?.[0];
+          if (tx?.version === 2 && typeof b64 === 'string') {
+            const wireBytes = atob(b64).length;
+            setText('pqWireObserved', `${fmt.num(wireBytes)} B`);
+            setText('pqWireRatio', `${(wireBytes / 215).toFixed(1)}× (vs 215 B Ed25519)`);
+            const el = $('pqLatestV2');
+            if (el) {
+              el.innerHTML = `<a href="${txLink(v2Entry.signature)}" class="mono">${escapeHtml(shortAddr(v2Entry.signature, 6, 6))}</a> <span class="muted">slot ${fmt.slot(tx.slot)}</span>`;
+            }
+            shownV2 = true;
+          }
+        }
+      }
+      if (!shownV2) {
+        try {
+          const arch = await apiGet('/api/pq/recent?limit=1');
+          const first = arch?.transactions?.[0];
+          if (first?.txid && first?.wireBytes) {
+            setText('pqWireObserved', `${fmt.num(first.wireBytes)} B`);
+            setText('pqWireRatio', `${(first.wireBytes / 215).toFixed(1)}× (vs 215 B Ed25519)`);
+            const el = $('pqLatestV2');
+            if (el) {
+              el.innerHTML = `<a href="${txLink(first.txid)}" class="mono">${escapeHtml(shortAddr(first.txid, 6, 6))}</a> <span class="muted">slot ${fmt.slot(first.slot)} (archived)</span>`;
+            }
+            shownV2 = true;
+          }
+        } catch {}
+      }
+      if (!shownV2) {
+        setText('pqWireObserved', '3,898 B (standard 1-signer)');
+        setText('pqWireRatio', '18.1× (vs 215 B Ed25519)');
+        setText('pqLatestV2', 'None archived yet');
+      }
+    } catch {}
+  }
+
   async function refresh() {
     try {
       const [netRes, statusRes, marketsRes] = await Promise.allSettled([apiGet('/api/network'), apiGet('/api/bridge/status'), apiGet('/api/markets')]);
@@ -116,14 +199,16 @@
       if (config?.burnSinkPda) burnSinkPda = config.burnSinkPda;
       renderNetwork(net, status, config);
       refreshBurnSink();
+      refreshPqTelemetry(false);
     } catch (err) {
       $('networkStatus').textContent = 'Unavailable';
       $('networkStatus').className = 'badge badge-danger';
     }
   }
 
-  $('refreshNetwork').addEventListener('click', refresh);
+  $('refreshNetwork').addEventListener('click', () => { refresh(); refreshPqTelemetry(true); });
   refresh();
+  refreshPqTelemetry(true);
   setInterval(() => { if (!document.hidden) refresh(); }, 5000);
   setInterval(() => { if (!document.hidden) refreshBurnSink(); }, 12000);
 })();

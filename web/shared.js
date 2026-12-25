@@ -29,9 +29,9 @@
     lamportsPerEdge: 1_000_000_000n,
     splRawPerEdge: 1_000_000n,
     lamportsPerSplRaw: 1000n,
-    minBridgeLamports: 1_000_000n,
-    minBridgeSplRaw: 1000n,
-    minBridgeEdge: '0.001',
+    minBridgeLamports: 10_000_000_000n,
+    minBridgeSplRaw: 10_000_000n,
+    minBridgeEdge: '10',
     totalTwinSupplyEdge: '1000000000',
     totalTwinSupplySplRaw: 1_000_000_000_000_000n,
     totalTokenSupplyRaw: 1_000_000_000_000_000n,
@@ -644,7 +644,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Binary instruction encoders                                       */
+  /* Binary instruction encoders (CONTRACT.md byte-for-byte)             */
   /* ------------------------------------------------------------------ */
 
   function encodeReturnToMainnet(amountLamports, mainnetRecipient) {
@@ -1141,8 +1141,8 @@
   async function buildReturnToMainnetTx(options = {}) {
     const { amountLamports, mainnetRecipient, feePayer, bridgeProgramId } = options;
     const amount = toU64(amountLamports, 'amountLamports');
-    if (amount < EDGE.minBridgeLamports) throw new Error('Minimum bridge amount is 0.001 PQSOL.');
-    if (amount % EDGE.lamportsPerSplRaw !== 0n) throw new Error('Amount must be a multiple of 0.001 PQSOL (1 SPL raw unit).');
+    if (amount < EDGE.minBridgeLamports) throw new Error('Minimum bridge amount is 10 PQSOL.');
+    if (amount % EDGE.lamportsPerSplRaw !== 0n) throw new Error('Amount must be a multiple of 0.000001 PQSOL (1 SPL raw unit).');
     if (!isValidAddress(mainnetRecipient)) throw new Error('Invalid Solana Mainnet recipient address.');
     if (!isValidAddress(feePayer)) throw new Error('Connect a PQSOL wallet first.');
     if (!isValidAddress(bridgeProgramId)) throw new Error('Bridge program ID is unavailable.');
@@ -1535,9 +1535,9 @@
 
   const NAV_ITEMS = [
     { key: 'markets', href: '/markets', label: 'Markets' },
+    { key: 'ecosystem', href: '/ecosystem', label: 'Ecosystem' },
     { key: 'launchpad', href: '/launchpad', label: 'Launchpad' },
     { key: 'bridge', href: '/bridge', label: 'Bridge' },
-    { key: 'schedules', href: '/schedules', label: 'Schedules' },
     { key: 'explorer', href: '/explorer', label: 'Explorer' },
     { key: 'network', href: '/network', label: 'Network' },
     { key: 'docs', href: '/docs', label: 'Docs' },
@@ -1546,6 +1546,7 @@
   function isRouteActive(href, path) {
     if (href === '/markets') return path === '/markets' || path.startsWith('/coin/');
     if (href === '/explorer') return path === '/explorer' || path.startsWith('/explorer/');
+    if (href === '/ecosystem') return path === '/ecosystem' || path === '/schedules';
     return path === href || path.startsWith(`${href}/`);
   }
 
@@ -1605,6 +1606,7 @@
     ${brandHtml()}
     <nav class="foot-links" aria-label="Footer">
       <a href="/markets">Markets</a>
+      <a href="/ecosystem">Ecosystem</a>
       <a href="/launchpad">Launchpad</a>
       <a href="/bridge">Bridge</a>
       <a href="/schedules">Schedules</a>
