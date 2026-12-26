@@ -1,4 +1,5 @@
-/* PQSOL Developer Docs — Dedicated documentation tabs for all 9 ecosystem apps (100% source-verified). */
+/* PQSOL Developer Docs — Dedicated tabs for all 9 ecosystem apps.
+ * Plain, human explanations paired with exact source-verified references. */
 (() => {
   window.PQSOL_DOCS_TABS = window.PQSOL_DOCS_TABS || [];
 
@@ -6,8 +7,7 @@
     rpc: 'https://pqsol.xyz/rpc',
     genesis: '5CBW3bqeDjRyN49hdLoCycZGhUgTRcwBw3PZgkmd1yCF',
     shred: '5209',
-    agaveCommit: '5405d4ec0fa881ade66c0d1fa3a4273300b04924',
-    agaveRepo: 'https://github.com/socialitehermit/pqsol-agave',
+    agaveCommit: 'e06f5f3c071417afe930072b3552606fe4b0cddf',
     entrypoint: 'pqsol.xyz:8201',
     knownVal: 'CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb',
     mainnetMint: 'kDSSosY1N6kYikrfgfLUnE587xqgXKZtdKjeXAupump',
@@ -33,7 +33,6 @@
     grantsWallet: '9SmCyd1TBA7ysXCVi3BCdwM2CDHaUitGZjkTpvHPtrYQ',
     foundationWallet: '1479c5ep2ycYTZmHRcUEosLn6Lzpg2J24HPhg2tdYcS',
     bootstrapVote: 'g4Jd7B3a1gDtRuFbYytEPngwdS7Ryva9VwtUygXToRR',
-    bootstrapStake: 'GARkdxhaeFwwFdx6bYM1LLGSkB4ydbrN7YSK9Fwvf9F9',
   };
 
   window.PQSOL_DOCS_TABS.push(
@@ -43,62 +42,64 @@
       label: 'Lattice Wallet',
       title: 'Lattice Wallet',
       kicker: 'SELF-CUSTODY WALLET',
-      desc: 'Browser-native FIPS-204 ML-DSA-44 keystore encrypted with PBKDF2-SHA256 + AES-256-GCM, plus Wallet Standard support.',
+      desc: 'Post-quantum browser wallet and Wallet Standard support.',
       appHref: '/wallet',
       groups: [
         {
-          label: 'Custody & Cryptography',
+          label: 'Using & Integrating',
           pages: [
             {
               slug: 'overview',
-              title: 'Architecture & Threat Model',
-              summary: 'Client-side ML-DSA-44 custody with zero server key access, tab-scoped unlock sessions, and external Wallet Standard signing.',
-              pills: ['ML-DSA-44', 'AES-256-GCM', 'Zero Server Custody'],
+              title: 'How Lattice Wallet Works',
+              summary: 'Client-side custody for ML-DSA-44 keys with encrypted local storage and support for Phantom and Solflare.',
               keywords: 'lattice wallet signet self custody browser encrypted keypair security',
               body: `
-                <h2>Custody Model</h2>
-                <p><strong>Lattice Wallet</strong> (<a href="/wallet">/wallet</a>) is PQSOL's non-custodial browser wallet supporting native <strong>FIPS-204 ML-DSA-44</strong> keypairs (Transaction V2) alongside external Solana Wallet Standard wallets (Phantom, Solflare).</p>
+                <h2>Two ways to sign on PQSOL</h2>
+                <p><a href="/wallet">Lattice Wallet</a> lets you use PQSOL in two ways: either generate a native post-quantum <strong>ML-DSA-44</strong> wallet right inside your browser, or connect an existing Solana wallet like Phantom or Solflare.</p>
+                <p>When you create an ML-DSA-44 wallet in Lattice, key generation, encryption, and transaction signing all run locally in your browser via WebCrypto and <code>pq-bundle.js</code>. Your seed phrase and passphrase never touch a server.</p>
+
+                <h2>How sessions and locking work</h2>
                 <ul>
-                  <li><strong>Keys never leave your device:</strong> Key generation, encryption, decryption, and ML-DSA-44 signing run 100% client-side in WebCrypto and <code>pq-bundle.js</code>. No seed or passphrase is ever transmitted over HTTP or WebSocket.</li>
-                  <li><strong>Persistent encrypted rest storage:</strong> Only the encrypted ciphertext record (<code>edgenet:self:v1</code>) is written to <code>localStorage</code>.</li>
-                  <li><strong>Tab-scoped unlocked session:</strong> While unlocked, the active session secret stays isolated inside <code>sessionStorage</code> (<code>edgenet:self:session:v1</code>) and is wiped immediately on Lock, wallet switch, or tab close.</li>
+                  <li><strong>At rest (<code>localStorage</code>):</strong> Only your encrypted vault blob (key <code>edgenet:self:v1</code>) is saved to disk. Without your passphrase, the stored ciphertext is unreadable.</li>
+                  <li><strong>While unlocked (<code>sessionStorage</code>):</strong> Unlocking your wallet decrypts the 32-byte seed into the current browser tab's <code>sessionStorage</code> (<code>edgenet:self:session:v1</code>) so you do not have to retype your passphrase on every page click.</li>
+                  <li><strong>Automatic wipe:</strong> Clicking Lock, switching to an external wallet, or closing the browser tab clears the unlocked secret from memory immediately.</li>
                 </ul>
+
                 <div class="docs-callout is-warn">
-                  <strong>Back Up Your Seed Before Clearing Browser Data</strong>
-                  Because no server holds your keypair, clearing site storage permanently deletes your local encrypted record. Always export your <code>v: 2</code> JSON backup or <code>ml-dsa-44:&lt;seedHex&gt;</code> recovery string before funding an address.
+                  <strong>Save a backup before funding</strong>
+                  Because no server stores your seed, clearing browser site data deletes your local encrypted vault. Export your JSON backup or <code>ml-dsa-44:&lt;seedHex&gt;</code> recovery string right after creating a wallet.
                 </div>
               `,
             },
             {
               slug: 'key-derivation',
-              title: 'ML-DSA-44 Key & PDA Derivation',
-              summary: 'Deterministic 32-byte seed expansion into 1,312-byte ML-DSA-44 public keys and System-Program PDA addresses.',
-              pills: ['32-Byte Seed', '1,312 B Pubkey', '2,560 B Secret', 'PDA Address'],
-              keywords: 'key derivation xi sha256 typed-signer pda ml-dsa-44 keygen',
+              title: 'Key Derivation & Backups',
+              summary: 'How a 32-byte seed becomes an ML-DSA-44 keypair and 32-byte PQSOL address, plus supported backup formats.',
+              keywords: 'key derivation xi sha256 typed-signer pda ml-dsa-44 keygen backup',
               body: `
-                <h2>Deterministic Derivation Pipeline</h2>
-                <p>Lattice Wallet uses the exact SIMD-0759 key derivation standard shared with <code>@pqsol/sdk</code> and Agave 5:</p>
-                <pre data-lang="javascript · deterministic ML-DSA-44 keygen">// Input: 32-byte cryptographically random seed (WebCrypto getRandomValues)
-const domain = new TextEncoder().encode('solana-ml-dsa-44-key-derive-v1');
-const xi = sha256(concatBytes(domain, seed32));
+                <h2>From 32-byte seed to on-chain address</h2>
+                <p>Lattice Wallet follows the same deterministic derivation path used by <code>@pqsol/sdk</code> and Agave 5, so any wallet created in the browser imports cleanly into Node.js scripts and back again:</p>
+                <pre data-lang="javascript">// 1. Hash the 32-byte seed with the SIMD-0759 domain label
+const xi = sha256(concatBytes(utf8('solana-ml-dsa-44-key-derive-v1'), seed32));
 
-// FIPS-204 ML-DSA-44 KeyGen_internal(xi)
+// 2. Run FIPS-204 ML-DSA-44 KeyGen (produces 1,312 B public key, 2,560 B secret key)
 const { publicKey, secretKey } = ml_dsa44.keygen(xi);
-// publicKey: 1,312 bytes | secretKey: 2,560 bytes
 
-// Canonical 32-byte on-chain address + bump
+// 3. Derive the 32-byte System Program PDA address + bump
 const [address, bump] = PublicKey.findProgramAddressSync(
-  [new TextEncoder().encode('typed-signer'), Uint8Array.of(0x01), sha256(publicKey)],
+  [utf8('typed-signer'), Uint8Array.of(0x01), sha256(publicKey)],
   SystemProgram.programId
 );</pre>
-                <h2>Export &amp; Recovery Formats</h2>
+
+                <h2>Backup &amp; import formats</h2>
+                <p>Lattice Wallet supports three import and export formats:</p>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>Format</th><th>Structure</th><th>Use Case</th></tr></thead>
+                    <thead><tr><th>Format</th><th>Example / Shape</th><th>When to use</th></tr></thead>
                     <tbody>
-                      <tr><td>Prefixed Seed String</td><td><code>ml-dsa-44:&lt;64-hex-chars&gt;</code></td><td>Compact text backup &amp; 1-paste re-import</td></tr>
-                      <tr><td>V2 Keypair JSON</td><td><code>{"v":2,"scheme":"ml-dsa-44","address":"...","seedHex":"...","publicKeyHex":"..."}</code></td><td>Archival backup &amp; CLI/SDK interoperability</td></tr>
-                      <tr><td>Legacy Ed25519</td><td>64-byte JSON array or Base58 secret</td><td>Supported for legacy import &amp; Q-day migration</td></tr>
+                      <tr><td>Prefixed seed string</td><td><code>ml-dsa-44:&lt;64-hex-chars&gt;</code></td><td>Fastest format for password managers and copy-paste recovery.</td></tr>
+                      <tr><td>V2 Keypair JSON</td><td><code>{"v":2,"scheme":"ml-dsa-44","address":"...","seedHex":"...","publicKeyHex":"..."}</code></td><td>Archival file backup and sharing with <code>@pqsol/sdk</code> scripts.</td></tr>
+                      <tr><td>Legacy Ed25519</td><td>64-byte JSON array or Base58 secret</td><td>Importing an older Solana keypair so you can migrate it to ML-DSA-44.</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -107,26 +108,25 @@ const [address, bump] = PublicKey.findProgramAddressSync(
             {
               slug: 'keystore',
               title: 'Encrypted Keystore Schema',
-              summary: 'PBKDF2-SHA256 (600,000 iterations) + AES-256-GCM envelope stored in localStorage.',
-              pills: ['PBKDF2 600k', 'AES-256-GCM', 'NFKC Passphrase'],
+              summary: 'How Lattice encrypts your seed in browser storage using PBKDF2-SHA256 and AES-256-GCM.',
               keywords: 'keystore pbkdf2 600000 aes-256-gcm localstorage ciphertext iv salt',
               body: `
-                <h2>WebCrypto Encryption Parameters</h2>
+                <h2>Encryption parameters</h2>
+                <p>Every browser wallet is encrypted with the browser's built-in WebCrypto API before touching <code>localStorage</code>:</p>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>Parameter</th><th>Value</th></tr></thead>
+                    <thead><tr><th>Setting</th><th>Value</th></tr></thead>
                     <tbody>
-                      <tr><td>KDF</td><td><code>PBKDF2-SHA256</code></td></tr>
-                      <tr><td>Default Iterations</td><td><code>600,000</code> (clamped valid range: <code>100,000</code> – <code>5,000,000</code>)</td></tr>
-                      <tr><td>Passphrase Normalization</td><td>Unicode <code>NFKC</code>, minimum length <code>8</code> characters</td></tr>
-                      <tr><td>Salt / IV</td><td><code>16-byte</code> random salt · <code>12-byte</code> random AES-GCM IV</td></tr>
-                      <tr><td>Cipher</td><td><code>AES-256-GCM</code> (authenticated encryption)</td></tr>
-                      <tr><td>Plaintext Payload (v2)</td><td>UTF-8 JSON <code>{"v":2,"scheme":"ml-dsa-44","seedHex":"..."}</code></td></tr>
+                      <tr><td>Key derivation (KDF)</td><td><code>PBKDF2-SHA256</code></td></tr>
+                      <tr><td>Iterations</td><td><code>600,000</code> (accepts <code>100,000</code> to <code>5,000,000</code> on import)</td></tr>
+                      <tr><td>Passphrase rules</td><td>Unicode <code>NFKC</code> normalized, minimum 8 characters</td></tr>
+                      <tr><td>Cipher &amp; nonce</td><td><code>AES-256-GCM</code> with a fresh 16-byte salt and 12-byte random IV</td></tr>
+                      <tr><td>Encrypted payload (v2)</td><td>UTF-8 JSON: <code>{"v":2,"scheme":"ml-dsa-44","seedHex":"..."}</code></td></tr>
                     </tbody>
                   </table>
                 </div>
 
-                <h2>Stored Record Format (<code>edgenet:self:v1</code>)</h2>
+                <h2>Stored JSON envelope</h2>
                 <pre data-lang="json">{
   "version": 2,
   "v": 2,
@@ -138,23 +138,23 @@ const [address, bump] = PublicKey.findProgramAddressSync(
   "cipher": "AES-256-GCM",
   "salt": "&lt;base64 16 bytes&gt;",
   "iv": "&lt;base64 12 bytes&gt;",
-  "ciphertext": "&lt;base64 AES-256-GCM output + auth tag&gt;",
+  "ciphertext": "&lt;base64 ciphertext + GCM tag&gt;",
   "createdAt": "2026-12-26T00:00:00.000Z"
 }</pre>
               `,
             },
             {
               slug: 'wallet-standard',
-              title: 'Wallet Standard & External Signers',
-              summary: 'How Phantom and Solflare sign PQSOL transactions safely via solana:signTransaction without misrouting to Solana Mainnet.',
-              pills: ['Wallet Standard', 'solana:signTransaction', 'Phantom / Solflare'],
-              keywords: 'wallet standard phantom solflare signTransaction signAndSendTransaction dual key',
+              title: 'Phantom & Solflare Integration',
+              summary: 'Why Lattice only uses solana:signTransaction with external wallets so transactions never misroute to Solana Mainnet.',
+              keywords: 'wallet standard phantom solflare signTransaction signAndSendTransaction',
               body: `
-                <h2>Why PQSOL Uses <code>solana:signTransaction</code> Only</h2>
-                <p>Browser wallets like Phantom and Solflare default to broadcasting <code>signAndSendTransaction</code> payloads to Solana Mainnet. Lattice Wallet strictly calls <code>solana:signTransaction</code> to obtain the raw signed bytes, then broadcasts directly to <code>${C.rpc}</code>.</p>
+                <h2>How external wallets talk to PQSOL</h2>
+                <p>Solana browser extensions like Phantom and Solflare do not let websites switch their internal RPC network. If an app calls <code>signAndSendTransaction</code>, the wallet extension broadcasts the transaction straight to Solana Mainnet instead of PQSOL.</p>
+                <p>To prevent misrouted transactions, Lattice Wallet only calls <code>solana:signTransaction</code>. The external wallet signs the PQSOL transaction locally and hands the signed bytes back to the app, which then sends them directly to <code>${C.rpc}</code>.</p>
                 <ul>
-                  <li>Keep the same account selected when bridging between Solana Mainnet and PQSOL.</li>
-                  <li>External Ed25519 wallets can transact on LocusPad, BasisDEX, Latch, PQNS, and StakePQ, or sign the classical side of a <a href="/docs/core/dual-key-migration">Dual-Key Q-Day Sweep</a> into an ML-DSA-44 address.</li>
+                  <li>Keep the same account selected in Phantom or Solflare when bridging between Solana Mainnet and PQSOL.</li>
+                  <li>External Ed25519 wallets work across TorusBridge, LocusPad, BasisDEX, Latch, PQNS, and StakePQ, and can sign the source side of a <a href="/docs/pqsol/dual-key-migration">dual-key migration</a> into an ML-DSA-44 address.</li>
                 </ul>
               `,
             },
@@ -167,90 +167,84 @@ const [address, bump] = PublicKey.findProgramAddressSync(
     {
       id: 'torus-bridge',
       label: 'TorusBridge',
-      title: 'TorusBridge (1:1)',
-      kicker: 'CROSS-CHAIN BRIDGE',
-      desc: '1:1 Solana Mainnet SPL ↔ PQSOL native gas bridge with L1 SBPFv3 replay protection and a Solana Mainnet 2-of-2 XMSS-SHA256 PQ Vault.',
+      title: 'TorusBridge',
+      kicker: '1:1 BRIDGE',
+      desc: 'Move PQSOL 1:1 between Solana Mainnet and PQSOL L1.',
       appHref: '/bridge',
       groups: [
         {
-          label: 'Bridge Architecture',
+          label: 'Bridge Guide & Specs',
           pages: [
             {
               slug: 'overview',
-              title: '1:1 Architecture & Decimal Math',
-              summary: 'Exact integer 1:1 conversion between 6-decimal Solana Mainnet SPL $PQSOL and 9-decimal native L1 lamports.',
-              pills: ['1:1 Peg', '6 ↔ 9 Decimals', '1B Genesis Vault'],
+              title: 'How TorusBridge Works',
+              summary: 'Lock-and-release 1:1 transfers between 6-decimal Solana Mainnet SPL PQSOL and 9-decimal PQSOL L1.',
               keywords: 'torusbridge span 1:1 bridge decimals lamports spl vault peg',
               body: `
-                <h2>1:1 Reserve Backing</h2>
-                <p><strong>TorusBridge</strong> (<a href="/bridge">/bridge</a>) moves <code>$PQSOL</code> 1:1 between Solana Mainnet (SPL mint <code>${C.mainnetMint}</code>, 6 decimals) and PQSOL L1 (native gas coin, 9 decimals). At Slot 0, all <code>1,000,000,000 $PQSOL</code> were seeded into the System-owned <code>BridgeVault</code> PDA (<code>${C.bridgeVault}</code>).</p>
-                <ul>
-                  <li><strong>Deposit (Mainnet → PQSOL):</strong> You lock SPL <code>$PQSOL</code> into the Mainnet XMSS vault ATA (<code>${C.mainnetVaultAta}</code>) with Memo <code>edge:1:&lt;pqsolRecipient&gt;</code>. Once confirmed, the 2-of-2 ML-DSA-44 relayer/co-signer calls <code>edge-bridge::ReleaseToEdgenet</code> to release identical native <code>$PQSOL</code>.</li>
-                  <li><strong>Return (PQSOL → Mainnet):</strong> You call <code>edge-bridge::ReturnToMainnet</code> on PQSOL L1, returning native <code>$PQSOL</code> to <code>BridgeVault</code>. Both signers then submit 2-of-2 <strong>XMSS-SHA256</strong> signatures to <code>edge-mainnet-vault</code> on Solana Mainnet to unlock your SPL <code>$PQSOL</code>.</li>
-                </ul>
+                <h2>One fixed supply across two chains</h2>
+                <p><a href="/bridge">TorusBridge</a> connects Solana Mainnet and PQSOL at a fixed 1:1 rate. At genesis, all 1,000,000,000 native PQSOL were placed inside the L1 bridge vault. Tokens only enter circulation on PQSOL when an equal amount of SPL PQSOL is locked on Solana Mainnet.</p>
+                <ol>
+                  <li><strong>Deposit (Mainnet to PQSOL):</strong> You lock SPL PQSOL in the Mainnet vault ATA along with a Memo instruction containing <code>edge:1:&lt;your-pqsol-address&gt;</code>. After Mainnet finality, the 2-of-2 ML-DSA-44 bridge signers call <code>ReleaseToEdgenet</code> on PQSOL to pay out the matching native PQSOL.</li>
+                  <li><strong>Return (PQSOL to Mainnet):</strong> You call <code>ReturnToMainnet</code> on PQSOL, sending native PQSOL back into the L1 vault and specifying your Solana Mainnet recipient address. After L1 finality, the 2-of-2 signers submit two XMSS-SHA256 signatures to the Mainnet vault program to unlock your SPL tokens.</li>
+                </ol>
 
-                <h2>Exact Integer Decimal Conversion</h2>
-                <pre data-lang="javascript · exact integer bridge math">// 1 raw SPL unit (10^-6 PQSOL) === 1,000 native lamports (10^-9 PQSOL)
+                <h2>Exact decimal conversion</h2>
+                <p>Solana Mainnet SPL PQSOL uses <strong>6 decimals</strong>, while native PQSOL uses <strong>9 decimals</strong> (just like SOL). All bridge math uses exact integers with zero floating-point rounding:</p>
+                <pre data-lang="javascript">// 1 raw SPL unit (0.000001 PQSOL) equals 1,000 native lamports
 const lamports = splRaw * 1000n;
-const splRaw   = lamports / 1000n; // MUST satisfy: lamports % 1000n === 0n
+const splRaw   = lamports / 1000n; // Return amounts must be divisible by 1,000
 
-// Enforced protocol minimums:
-// Min deposit: 1,000 SPL raw = 1,000,000 lamports (0.001 PQSOL)
-// Min return:  10,000,000,000 lamports (10 PQSOL)</pre>
+// Minimum transfer amounts:
+// Deposit (Mainnet -> PQSOL): 0.001 PQSOL (1,000 SPL raw = 1,000,000 lamports)
+// Return  (PQSOL -> Mainnet): 10 PQSOL (10,000,000,000 lamports)</pre>
               `,
             },
             {
               slug: 'edge-bridge',
-              title: 'L1 Program: edge-bridge',
-              summary: 'Complete SBPFv3 specification for edge-bridge: PDAs, BridgeConfig (147 B), ProcessedDeposit (56 B), and Instructions Tags 0–3.',
-              pills: ['SBPFv3', 'edge-bridge', '4 Instructions', 'Replay PDAs'],
+              title: 'L1 Program (edge-bridge)',
+              summary: 'PDAs, account byte layouts, and instruction reference for the PQSOL L1 bridge program.',
               keywords: 'edge-bridge BridgeConfig ProcessedDeposit ReleaseToEdgenet ReturnToMainnet PDAs',
               body: `
                 <h2>Program &amp; PDAs</h2>
                 <p>Program ID: <code>${C.bridgeProg}</code></p>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>PDA</th><th>Seeds</th><th>Owner / Size</th><th>Deployed Address</th></tr></thead>
+                    <thead><tr><th>Account</th><th>PDA Seeds</th><th>Size &amp; Owner</th><th>Purpose</th></tr></thead>
                     <tbody>
-                      <tr><td><code>BridgeConfig</code></td><td><code>[b"edge-bridge-config"]</code></td><td><code>edge-bridge</code> · 147 B</td><td><code>${C.bridgeConfig}</code></td></tr>
-                      <tr><td><code>BridgeVault</code></td><td><code>[b"edge-bridge-vault"]</code></td><td><code>SystemProgram</code> · 0 B</td><td><code>${C.bridgeVault}</code></td></tr>
-                      <tr><td><code>ProcessedDeposit</code></td><td><code>[b"deposit", sha256(mainnet_sig)]</code></td><td><code>edge-bridge</code> · 56 B</td><td>Per deposit</td></tr>
+                      <tr><td><code>BridgeConfig</code></td><td><code>[b"edge-bridge-config"]</code></td><td>147 B · <code>edge-bridge</code></td><td>Stores authority, cosigner, mint, transfer caps, totals, and pause flag.</td></tr>
+                      <tr><td><code>BridgeVault</code></td><td><code>[b"edge-bridge-vault"]</code></td><td>0 B · System Program</td><td>Holds locked native PQSOL reserve; signed out via <code>invoke_signed</code>.</td></tr>
+                      <tr><td><code>ProcessedDeposit</code></td><td><code>[b"deposit", sha256(mainnet_sig)]</code></td><td>56 B · <code>edge-bridge</code></td><td>Created on every release so a Mainnet deposit can never be replayed.</td></tr>
                     </tbody>
                   </table>
                 </div>
 
-                <h2>Binary Account Layouts (Little-Endian)</h2>
-                <h3><code>BridgeConfig</code> (147 bytes · Discriminator <code>EDGBRG01</code>)</h3>
+                <h2>Account layouts (little-endian)</h2>
+                <h3><code>BridgeConfig</code> (147 bytes, discriminator <code>EDGBRG01</code>)</h3>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
                     <thead><tr><th>Offset</th><th>Field</th><th>Type</th></tr></thead>
                     <tbody>
-                      <tr><td><code>0..8</code></td><td><code>discriminator</code></td><td><code>[u8; 8] = b"EDGBRG01"</code></td></tr>
-                      <tr><td><code>8..40</code></td><td><code>authority</code></td><td><code>Pubkey</code> (ML-DSA-44 L1 authority)</td></tr>
-                      <tr><td><code>40..72</code></td><td><code>cosigner</code></td><td><code>Pubkey</code> (ML-DSA-44 L1 co-signer)</td></tr>
-                      <tr><td><code>72..104</code></td><td><code>mainnet_mint</code></td><td><code>Pubkey</code></td></tr>
-                      <tr><td><code>104..112</code></td><td><code>max_release_lamports</code></td><td><code>u64 LE</code></td></tr>
-                      <tr><td><code>112..120</code></td><td><code>max_return_lamports</code></td><td><code>u64 LE</code></td></tr>
-                      <tr><td><code>120..128</code></td><td><code>total_released</code></td><td><code>u64 LE</code></td></tr>
-                      <tr><td><code>128..136</code></td><td><code>total_returned</code></td><td><code>u64 LE</code></td></tr>
-                      <tr><td><code>136..144</code></td><td><code>release_count</code></td><td><code>u64 LE</code></td></tr>
-                      <tr><td><code>144..147</code></td><td><code>paused, config_bump, vault_bump</code></td><td><code>u8, u8, u8</code></td></tr>
+                      <tr><td><code>0..8</code></td><td><code>discriminator</code></td><td><code>b"EDGBRG01"</code></td></tr>
+                      <tr><td><code>8..40</code></td><td><code>authority</code></td><td>Pubkey (L1 ML-DSA-44 operator)</td></tr>
+                      <tr><td><code>40..72</code></td><td><code>cosigner</code></td><td>Pubkey (L1 ML-DSA-44 co-signer)</td></tr>
+                      <tr><td><code>72..104</code></td><td><code>mainnet_mint</code></td><td>Pubkey</td></tr>
+                      <tr><td><code>104..120</code></td><td><code>max_release_lamports</code>, <code>max_return_lamports</code></td><td><code>u64</code>, <code>u64</code></td></tr>
+                      <tr><td><code>120..144</code></td><td><code>total_released</code>, <code>total_returned</code>, <code>release_count</code></td><td><code>u64</code>, <code>u64</code>, <code>u64</code></td></tr>
+                      <tr><td><code>144..147</code></td><td><code>paused</code>, <code>config_bump</code>, <code>vault_bump</code></td><td><code>u8</code>, <code>u8</code>, <code>u8</code></td></tr>
                     </tbody>
                   </table>
                 </div>
+                <p><code>ProcessedDeposit</code> (56 bytes): <code>[0..8] b"EDGDEP01"</code>, <code>[8..40] deposit_id</code>, <code>[40..48] amount_lamports (u64)</code>, <code>[48..56] processed_slot (u64)</code>.</p>
 
-                <h3><code>ProcessedDeposit</code> (56 bytes · Discriminator <code>EDGDEP01</code>)</h3>
-                <p><code>[0..8] b"EDGDEP01"</code> · <code>[8..40] deposit_id ([u8; 32])</code> · <code>[40..48] amount_lamports (u64)</code> · <code>[48..56] processed_slot (u64)</code>.</p>
-
-                <h2>Instructions (Tag Byte 0–3)</h2>
+                <h2>Instructions</h2>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th><th>Required Accounts &amp; Logs</th></tr></thead>
+                    <thead><tr><th>Tag</th><th>Name</th><th>Data Layout</th><th>Accounts &amp; Emitted Log</th></tr></thead>
                     <tbody>
-                      <tr><td><code>0</code></td><td><code>InitBridge</code></td><td><code>[0, mainnet_mint(32), max_release(u64), max_return(u64)]</code> (49 B)</td><td><code>authority(s,w), cosigner(s), config_pda(w), vault_pda, system</code></td></tr>
-                      <tr><td><code>1</code></td><td><code>ReleaseToEdgenet</code></td><td><code>[1, deposit_id(32), amount_lamports(u64)]</code> (41 B)</td><td><code>authority(s,w), cosigner(s), config(w), vault(w), processed_deposit(w), recipient(w), system</code><br />Log: <code>EDGE_RELEASE:&lt;recipient&gt;:&lt;lamports&gt;:&lt;spl_raw&gt;</code></td></tr>
-                      <tr><td><code>2</code></td><td><code>ReturnToMainnet</code></td><td><code>[2, amount_lamports(u64), mainnet_recipient(32)]</code> (41 B)</td><td><code>user(s,w), config(w), vault(w), system</code><br />Log: <code>EDGE_RETURN:&lt;user&gt;:&lt;mainnet_recipient&gt;:&lt;lamports&gt;:&lt;spl_raw&gt;</code></td></tr>
-                      <tr><td><code>3</code></td><td><code>UpdateConfig</code></td><td><code>[3, paused(u8), max_release(u64), max_return(u64), mainnet_mint(32)]</code> (50 B)</td><td><code>authority(s), cosigner(s), config(w)</code></td></tr>
+                      <tr><td><code>0</code></td><td><code>InitBridge</code></td><td><code>[0, mainnet_mint(32), max_release(u64), max_return(u64)]</code></td><td>Authority (signer, writable), cosigner (signer), config PDA (writable), vault PDA, System Program.</td></tr>
+                      <tr><td><code>1</code></td><td><code>ReleaseToEdgenet</code></td><td><code>[1, deposit_id(32), amount_lamports(u64)]</code></td><td>Authority, cosigner, config PDA, vault PDA, processed deposit PDA, recipient, System Program.<br />Log: <code>EDGE_RELEASE:&lt;recipient&gt;:&lt;lamports&gt;:&lt;spl_raw&gt;</code></td></tr>
+                      <tr><td><code>2</code></td><td><code>ReturnToMainnet</code></td><td><code>[2, amount_lamports(u64), mainnet_recipient(32)]</code></td><td>User (signer, writable), config PDA (writable), vault PDA (writable), System Program.<br />Log: <code>EDGE_RETURN:&lt;user&gt;:&lt;mainnet_recipient&gt;:&lt;lamports&gt;:&lt;spl_raw&gt;</code></td></tr>
+                      <tr><td><code>3</code></td><td><code>UpdateConfig</code></td><td><code>[3, paused(u8), max_release(u64), max_return(u64), mainnet_mint(32)]</code></td><td>Authority (signer), cosigner (signer), config PDA (writable).</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -258,24 +252,34 @@ const splRaw   = lamports / 1000n; // MUST satisfy: lamports % 1000n === 0n
             },
             {
               slug: 'mainnet-xmss',
-              title: 'Mainnet XMSS-SHA256 Vault',
-              summary: 'Immutable Solana Mainnet 2-of-2 Post-Quantum PDA Vault verifying two full 256-bit XMSS-SHA256 signatures on-chain via sol_sha256.',
-              pills: ['Solana Mainnet', 'XMSS-SHA256', 'Zero Ed25519 Custody', 'WOTS+ w=16'],
+              title: 'Mainnet XMSS Vault',
+              summary: 'How TorusBridge secures SPL PQSOL on Solana Mainnet with post-quantum XMSS-SHA256 signatures verified on-chain.',
               keywords: 'edge-mainnet-vault xmss sha256 wots merkle root UnlockProposal VaultConfig ProcessedReturn 6400',
               body: `
-                <h2>Zero Ed25519 Custody on Solana Mainnet</h2>
-                <p>Even on Solana Mainnet (which natively uses Ed25519), TorusBridge locks SPL <code>$PQSOL</code> inside an ATA (<code>${C.mainnetVaultAta}</code>) owned strictly by a PDA (<code>${C.mainnetVaultAuth}</code>) of <strong><code>edge-mainnet-vault</code></strong> (<code>${C.mainnetVaultProg}</code>). The Solana Mainnet Ed25519 transaction payer is purely an unprivileged gas relayer with zero custody authority.</p>
-                <p>Unlocking tokens requires on-chain verification of <strong>two independent 256-bit XMSS-SHA256 signatures</strong> (<code>WOTS+ w=16, L=67</code>, Height-10 Merkle tree = 1,024 one-time leaves per root epoch, plus atomic 2-of-2 <code>ExecuteRotateRoots</code> for unlimited lifetime).</p>
+                <h2>Why a normal Solana multisig was not enough</h2>
+                <p>Solana Mainnet only verifies Ed25519 signatures at the base protocol layer. If TorusBridge held locked SPL PQSOL in a standard Ed25519 multisig on Mainnet, the bridge's Mainnet custody would still depend on elliptic-curve cryptography.</p>
+                <p>Instead, TorusBridge locks SPL PQSOL inside a Token Account whose owner is a PDA of <strong><code>edge-mainnet-vault</code></strong> (<code>${C.mainnetVaultProg}</code>). To move tokens out, the program verifies <strong>two independent 256-bit XMSS-SHA256 signatures</strong> right inside the Solana contract using the <code>sol_sha256</code> syscall. The Ed25519 wallet submitting the transaction only pays Solana gas; it has zero custody authority over the vault.</p>
 
-                <h2>Account Layouts &amp; PDAs</h2>
+                <h2>Why unlocks use a staging proposal account</h2>
+                <p>Each XMSS-SHA256 signature (WOTS+ with <code>w=16, L=67</code> and a Height-10 Merkle tree of 1,024 leaves) is <strong>2,468 bytes</strong>. Two signatures total 4,936 bytes, which is larger than Solana Mainnet's 1,232-byte transaction limit.</p>
+                <p>To handle this cleanly on Mainnet, every unlock follows a 4-step flow:</p>
+                <ol>
+                  <li><code>OpenProposal</code> allocates a 5,147-byte <code>UnlockProposal</code> staging account for a specific return transaction and recipient.</li>
+                  <li><code>WriteSig</code> uploads both 2,468-byte XMSS signatures in chunks across small Mainnet transactions.</li>
+                  <li><code>ExecuteUnlock</code> verifies both signatures against the stored Merkle roots, marks both one-time leaf indices as spent in on-chain bitmaps, creates a permanent <code>ProcessedReturn</code> PDA, and transfers SPL PQSOL to the recipient.</li>
+                  <li><code>CloseProposal</code> closes the staging account and reclaims its rent.</li>
+                </ol>
+                <p>Before either 1,024-leaf tree runs low, both signers authorize <code>ExecuteRotateRoots</code> to roll over to fresh Merkle roots for unlimited lifetime.</p>
+
+                <h2>Accounts &amp; PDAs</h2>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>Account</th><th>PDA Seeds</th><th>Disc / Size</th><th>Purpose</th></tr></thead>
+                    <thead><tr><th>Account</th><th>PDA Seeds</th><th>Size</th><th>Purpose</th></tr></thead>
                     <tbody>
-                      <tr><td><code>VaultConfig</code></td><td><code>[b"pq-vault-config"]</code></td><td><code>PQMVLT01</code> · 491 B</td><td>Stores <code>root_a</code>, <code>seed_a</code>, <code>root_b</code>, <code>seed_b</code>, two 1,024-bit used-leaf bitmaps, epoch, unlock limits</td></tr>
-                      <tr><td><code>VaultAuthority</code></td><td><code>[b"pq-vault-authority"]</code></td><td>PDA signer</td><td>Exclusive owner of the Mainnet SPL vault ATA</td></tr>
-                      <tr><td><code>UnlockProposal</code></td><td><code>[b"pq-proposal", payer, proposal_id]</code></td><td><code>PQMPRP01</code> · 5,147 B</td><td>Staging buffer for chunked upload of two <code>2,468 B</code> XMSS signatures</td></tr>
-                      <tr><td><code>ProcessedReturn</code></td><td><code>[b"pq-processed", return_tx_id]</code></td><td><code>PQMDON01</code> · 80 B</td><td>Permanent replay protection per PQSOL return txid</td></tr>
+                      <tr><td><code>VaultConfig</code></td><td><code>[b"pq-vault-config"]</code></td><td>491 B (<code>PQMVLT01</code>)</td><td>Stores both XMSS roots &amp; seeds, two 1,024-bit used-leaf bitmaps, epoch, and unlock cap.</td></tr>
+                      <tr><td><code>VaultAuthority</code></td><td><code>[b"pq-vault-authority"]</code></td><td>PDA signer</td><td>Exclusive owner of the Mainnet SPL vault token account.</td></tr>
+                      <tr><td><code>UnlockProposal</code></td><td><code>[b"pq-proposal", payer, proposal_id]</code></td><td>5,147 B (<code>PQMPRP01</code>)</td><td>Temporary staging buffer holding both uploaded 2,468-byte XMSS signatures.</td></tr>
+                      <tr><td><code>ProcessedReturn</code></td><td><code>[b"pq-processed", return_tx_id]</code></td><td>80 B (<code>PQMDON01</code>)</td><td>Prevents any PQSOL return transaction from ever unlocking twice.</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -283,19 +287,19 @@ const splRaw   = lamports / 1000n; // MUST satisfy: lamports % 1000n === 0n
                 <h2>Instructions (Tags 0–5)</h2>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data</th></tr></thead>
+                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th></tr></thead>
                     <tbody>
                       <tr><td><code>0</code></td><td><code>InitVault</code></td><td><code>[0, root_a(32), seed_a(32), root_b(32), seed_b(32), max_unlock_raw(u64), mint_decimals(u8)]</code></td></tr>
-                      <tr><td><code>1</code></td><td><code>OpenProposal</code></td><td><code>[1, proposal_id(32), kind(u8: 1=Unlock, 2=Rotate), payload_len(u8), payload]</code></td></tr>
+                      <tr><td><code>1</code></td><td><code>OpenProposal</code></td><td><code>[1, proposal_id(32), kind(1=Unlock, 2=Rotate), payload_len(u8), payload]</code></td></tr>
                       <tr><td><code>2</code></td><td><code>WriteSig</code></td><td><code>[2, signer_slot(0=A, 1=B), offset(u16 LE), chunk_bytes]</code></td></tr>
-                      <tr><td><code>3</code></td><td><code>ExecuteUnlock</code></td><td><code>[3]</code> — verifies both 2,468 B XMSS sigs over <code>PQSOL_MAINNET_UNLOCK_V1</code> digest, marks leaves used, unlocks SPL</td></tr>
-                      <tr><td><code>4</code></td><td><code>ExecuteRotateRoots</code></td><td><code>[4]</code> — verifies both XMSS sigs over <code>PQSOL_MAINNET_ROTATE_V1</code>, atomically rotates roots &amp; clears bitmaps</td></tr>
-                      <tr><td><code>5</code></td><td><code>CloseProposal</code></td><td><code>[5]</code> — reclaims rent from staging proposal account</td></tr>
+                      <tr><td><code>3</code></td><td><code>ExecuteUnlock</code></td><td><code>[3]</code> (verifies both XMSS signatures over domain <code>PQSOL_MAINNET_UNLOCK_V1</code>)</td></tr>
+                      <tr><td><code>4</code></td><td><code>ExecuteRotateRoots</code></td><td><code>[4]</code> (verifies both XMSS signatures over domain <code>PQSOL_MAINNET_ROTATE_V1</code>)</td></tr>
+                      <tr><td><code>5</code></td><td><code>CloseProposal</code></td><td><code>[5]</code> (reclaims rent from staging proposal)</td></tr>
                     </tbody>
                   </table>
                 </div>
 
-                <h2>Custom Program Error Codes (<code>VaultError</code>)</h2>
+                <h2>Custom error codes</h2>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
                     <thead><tr><th>Code</th><th>Error</th><th>Code</th><th>Error</th></tr></thead>
@@ -316,61 +320,62 @@ const splRaw   = lamports / 1000n; // MUST satisfy: lamports % 1000n === 0n
             },
             {
               slug: 'relay-api',
-              title: 'Bridge REST API & Flow',
-              summary: 'Step-by-step HTTP API for preparing Mainnet deposits, redeeming L1 $PQSOL, and executing Mainnet returns.',
-              pills: ['REST API', '30 req/min', 'Memo edge:1:'],
+              title: 'Bridge REST API',
+              summary: 'Automate Mainnet-to-PQSOL deposits and PQSOL-to-Mainnet returns over HTTP.',
               keywords: 'bridge api prepare-deposit redeem return history memo',
               body: `
-                <h2>1. Prepare &amp; Redeem a Mainnet Deposit</h2>
-                <pre data-lang="javascript · deposit flow">// Step 1: Request unsigned Mainnet SPL transferChecked + Memo("edge:1:<recipient>")
+                <h2>Deposit flow (Solana Mainnet to PQSOL)</h2>
+                <pre data-lang="javascript">// 1. Ask the backend to build an unsigned Mainnet SPL deposit + memo transaction
 const prep = await fetch('https://pqsol.xyz/api/bridge/prepare-deposit', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
-    mainnetSender: '&lt;YOUR_MAINNET_PUBKEY&gt;',
-    pqsolRecipient: '&lt;YOUR_PQSOL_ML_DSA_44_OR_ED25519_ADDRESS&gt;',
+    mainnetSender: '&lt;YOUR_MAINNET_WALLET&gt;',
+    pqsolRecipient: '&lt;YOUR_PQSOL_ADDRESS&gt;',
     amountPqsol: '100',
   }),
 }).then((r) => r.json());
 
-// Step 2: Sign prep.transactionBase64 on Solana Mainnet and broadcast -> lockTxSig
+// 2. Sign prep.transactionBase64 on Solana Mainnet and wait for finality -> lockTxSig
 
-// Step 3: Trigger 2-of-2 L1 ReleaseToEdgenet
-const redeemed = await fetch('https://pqsol.xyz/api/bridge/redeem', {
+// 3. Submit lockTxSig so both signers verify finality and release native PQSOL
+const result = await fetch('https://pqsol.xyz/api/bridge/redeem', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({ lockTxSig, pqsolRecipient }),
 }).then((r) => r.json());</pre>
 
-                <h2>2. Return Native $PQSOL to Solana Mainnet</h2>
-                <pre data-lang="javascript · @pqsol/sdk return flow">import { PqsolClient, buildReturnToMainnetInstruction, buildSignedV2Transaction } from '@pqsol/sdk';
+                <h2>Return flow (PQSOL to Solana Mainnet)</h2>
+                <pre data-lang="javascript">import { buildReturnToMainnetInstruction } from '@pqsol/sdk';
 
+// 1. Build and send ReturnToMainnet on PQSOL L1 (min 10 PQSOL, divisible by 1,000 lamports)
 const ix = buildReturnToMainnetInstruction({
   user: keypair.addressBase58,
-  amountLamports: 100_000_000_000n, // 100 PQSOL (must be >= 10 PQSOL & divisible by 1000)
-  mainnetRecipient: '&lt;MAINNET_SOLANA_WALLET&gt;',
+  amountLamports: 100_000_000_000n,
+  mainnetRecipient: '&lt;YOUR_MAINNET_WALLET&gt;',
 });
-// Broadcast V2 tx -> returnTxSig, then notify relayer:
-await fetch('https://pqsol.xyz/api/bridge/return', {
+// Wait for L1 finality -> returnTxSig
+
+// 2. Trigger the 2-of-2 Mainnet XMSS vault unlock
+const unlock = await fetch('https://pqsol.xyz/api/bridge/return', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({ returnTxSig }),
-});</pre>
+}).then((r) => r.json());</pre>
               `,
             },
             {
               slug: 'security',
-              title: 'Security & 2-of-2 Quorum',
-              summary: 'Post-quantum 2-of-2 signing architecture, replay PDAs, and independent co-signer verification.',
-              pills: ['2-of-2 ML-DSA-44', '2-of-2 XMSS', 'Replay PDAs'],
-              keywords: 'bridge security quorum cosigner authority replay protection audit',
+              title: 'Security Model',
+              summary: '2-of-2 post-quantum custody on both chains, independent co-signer verification, and replay protection.',
+              keywords: 'bridge security quorum cosigner authority replay protection',
               body: `
-                <h2>End-to-End Post-Quantum Custody</h2>
+                <h2>Defense in depth on both sides</h2>
                 <ul>
-                  <li><strong>PQSOL L1 side:</strong> Controlled by 2-of-2 ML-DSA-44 signers — Authority <code>${C.l1Auth}</code> and independent Co-signer <code>${C.l1Cosigner}</code>. Neither key can release funds alone.</li>
-                  <li><strong>Solana Mainnet side:</strong> Controlled by 2-of-2 XMSS-SHA256 Merkle roots — Root A <code>${C.xmssRootA.slice(0, 16)}…</code> and Root B <code>${C.xmssRootB.slice(0, 16)}…</code>. One-time leaf bitmaps prevent signature reuse on-chain.</li>
-                  <li><strong>Replay protection on both chains:</strong> Every deposit creates an immutable <code>ProcessedDeposit</code> PDA on PQSOL; every return creates an immutable <code>ProcessedReturn</code> PDA on Solana Mainnet.</li>
-                  <li><strong>Fail-closed verification:</strong> Both the operator and the co-signer independently query RPC finality, parse transfer amounts/mints/memos, and refuse any mismatch before signing.</li>
+                  <li><strong>PQSOL L1 custody:</strong> Releases require both the L1 authority (<code>${C.l1Auth}</code>) and the independent co-signer (<code>${C.l1Cosigner}</code>) to sign an ML-DSA-44 V2 transaction.</li>
+                  <li><strong>Solana Mainnet custody:</strong> Unlocks require two independent XMSS-SHA256 signatures verified on-chain by <code>edge-mainnet-vault</code>. Spent leaf indices are permanently marked in on-chain bitmaps.</li>
+                  <li><strong>Independent verification:</strong> The co-signer runs as a separate process with its own database and RPC checks. It verifies finality, token mint, vault address, amount, and memo before signing anything.</li>
+                  <li><strong>On-chain replay protection:</strong> Every deposit creates a permanent <code>ProcessedDeposit</code> PDA on PQSOL; every return creates a permanent <code>ProcessedReturn</code> PDA on Mainnet.</li>
                 </ul>
               `,
             },
@@ -385,122 +390,120 @@ await fetch('https://pqsol.xyz/api/bridge/return', {
       label: 'LocusPad',
       title: 'LocusPad',
       kicker: 'TOKEN LAUNCHPAD',
-      desc: 'Single-transaction fair-launch token creation on edge-amm: fixed 1B supply, permanently revoked mint authority, and automatic 500k $PQSOL graduation.',
+      desc: 'Permissionless fair-launch token creation on PQSOL.',
       appHref: '/launchpad',
       groups: [
         {
-          label: 'Launchpad Protocol',
+          label: 'Launchpad Guide',
           pages: [
             {
               slug: 'overview',
-              title: 'Fair-Launch Token Lifecycle',
-              summary: 'Atomic mint creation, 1B fixed supply, revoked mint authority, 1,000 $PQSOL launch fee (80% burned), and 500k graduation.',
-              pills: ['edge-amm', '1B Fixed Supply', '80% Burned', '500k Graduation'],
+              title: 'How LocusPad Works',
+              summary: 'Launch a fixed-supply token in one transaction with revoked mint authority and automatic graduation at 500,000 PQSOL.',
               keywords: 'locuspad flint launchpad token launch 1000 pqsol burn mint authority revoked',
               body: `
-                <h2>One-Transaction Atomic Launch</h2>
-                <p><strong>LocusPad</strong> (<a href="/launchpad">/launchpad</a>) launches native SPL tokens paired with <code>$PQSOL</code> via <code>edge-amm</code> (<code>${C.ammProg}</code>). Every launch enforces identical fair-launch invariants on-chain:</p>
+                <h2>Fair-launch rules enforced in code</h2>
+                <p><a href="/launchpad">LocusPad</a> runs on the <code>edge-amm</code> program (<code>${C.ammProg}</code>). When a creator launches a token, one single transaction sets up the mint, pool, and optional first buy with the same rules for everyone:</p>
                 <ul>
-                  <li><strong>Fixed 1,000,000,000 supply (6 decimals):</strong> Minted directly into the pool's <code>TokenVault</code> PDA.</li>
-                  <li><strong>Permanently revoked mint authority:</strong> In the same instruction, <code>edge-amm</code> executes <code>SetAuthority(MintTokens, None)</code>. Nobody can ever mint additional supply.</li>
-                  <li><strong>Launch fee:</strong> <code>1,000 $PQSOL</code> (<code>1,000,000,000,000</code> lamports) — split <strong>80% (800 $PQSOL)</strong> to the permanent <code>BurnSink</code> PDA and <strong>20% (200 $PQSOL)</strong> to Protocol <code>Treasury</code>.</li>
-                  <li><strong>Optional atomic initial buy:</strong> Creators can purchase an initial allocation in the exact same transaction with zero slippage frontrunning.</li>
+                  <li><strong>Fixed 1,000,000,000 supply (6 decimals):</strong> The entire supply is minted directly into the pool's token vault.</li>
+                  <li><strong>Mint authority revoked at creation:</strong> Inside the same instruction, the program revokes mint authority to <code>None</code>. Neither the creator nor the protocol can ever mint more tokens.</li>
+                  <li><strong>1,000 PQSOL launch fee:</strong> Split 80% (800 PQSOL) to the permanent <code>BurnSink</code> and 20% (200 PQSOL) to the protocol treasury.</li>
+                  <li><strong>Instant trading from block 1:</strong> As soon as the launch transaction confirms, anyone can buy and sell on <a href="/markets">BasisDEX</a>.</li>
                 </ul>
               `,
             },
             {
               slug: 'create-market',
-              title: 'CreateMarket Instruction Spec',
-              summary: 'Exact binary instruction layout and all 12 accounts required by edge-amm Tag 1 (CreateMarket).',
-              pills: ['Tag 1', '12 Accounts', 'SBPFv3'],
+              title: 'CreateMarket Instruction',
+              summary: 'Exact instruction layout and account list for launching a token via edge-amm Tag 1.',
               keywords: 'CreateMarket tag 1 accounts instruction layout edge-amm',
               body: `
-                <h2>Instruction Data (Tag <code>1</code>)</h2>
-                <pre data-lang="layout · little-endian">[1u8,
+                <h2>Instruction data (Tag <code>1</code>)</h2>
+                <pre data-lang="layout">[1u8,
   name_len(u8, max 32),   name_bytes[name_len],
   symbol_len(u8, max 10), symbol_bytes[symbol_len],
   uri_len(u8, max 128),   uri_bytes[uri_len],
-  initial_buy_edge_lamports(u64 LE),
+  initial_buy_lamports(u64 LE),
   min_tokens_out(u64 LE)]</pre>
 
-                <h2>Required Accounts (12)</h2>
+                <h2>Required accounts (12)</h2>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>#</th><th>Account</th><th>Flags</th><th>Notes</th></tr></thead>
+                    <thead><tr><th>Index</th><th>Account</th><th>Flags</th><th>Role</th></tr></thead>
                     <tbody>
-                      <tr><td><code>0</code></td><td><code>creator</code></td><td>Signer, Writable</td><td>Pays rent, 1,000 $PQSOL fee, and optional initial buy</td></tr>
-                      <tr><td><code>1</code></td><td><code>config_pda</code></td><td>Writable</td><td><code>[b"amm-config"]</code> → <code>${C.ammConfig}</code></td></tr>
-                      <tr><td><code>2</code></td><td><code>burn_sink_pda</code></td><td>Writable</td><td><code>[b"amm-burn-sink"]</code> → <code>${C.burnSink}</code></td></tr>
-                      <tr><td><code>3</code></td><td><code>treasury_pda</code></td><td>Writable</td><td><code>[b"amm-treasury"]</code> → <code>${C.treasury}</code></td></tr>
-                      <tr><td><code>4</code></td><td><code>mint</code></td><td>Signer, Writable</td><td>Fresh uninitialized keypair</td></tr>
-                      <tr><td><code>5</code></td><td><code>pool_pda</code></td><td>Writable</td><td><code>[b"pool", mint]</code></td></tr>
-                      <tr><td><code>6</code></td><td><code>edge_vault_pda</code></td><td>Writable</td><td><code>[b"edge-vault", mint]</code></td></tr>
-                      <tr><td><code>7</code></td><td><code>token_vault_pda</code></td><td>Writable</td><td><code>[b"token-vault", mint]</code></td></tr>
-                      <tr><td><code>8</code></td><td><code>creator_ata</code></td><td>Writable</td><td>Required if <code>initial_buy &gt; 0</code> (off-curve ATA allowed)</td></tr>
-                      <tr><td><code>9</code></td><td><code>token_program</code></td><td>Readonly</td><td><code>TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA</code></td></tr>
-                      <tr><td><code>10</code></td><td><code>system_program</code></td><td>Readonly</td><td><code>11111111111111111111111111111111</code></td></tr>
-                      <tr><td><code>11</code></td><td><code>rent_sysvar</code></td><td>Readonly</td><td><code>SysvarRent111111111111111111111111111111111</code></td></tr>
+                      <tr><td><code>0</code></td><td><code>creator</code></td><td>Signer, Writable</td><td>Pays rent, 1,000 PQSOL launch fee, and optional initial buy.</td></tr>
+                      <tr><td><code>1</code></td><td><code>config_pda</code></td><td>Writable</td><td>Global <code>MarketConfig</code> PDA (<code>[b"amm-config"]</code>).</td></tr>
+                      <tr><td><code>2</code></td><td><code>burn_sink_pda</code></td><td>Writable</td><td>Receives 80% of the launch fee (no withdraw instruction).</td></tr>
+                      <tr><td><code>3</code></td><td><code>treasury_pda</code></td><td>Writable</td><td>Receives 20% of the launch fee.</td></tr>
+                      <tr><td><code>4</code></td><td><code>mint</code></td><td>Signer, Writable</td><td>Brand-new uninitialized SPL Token mint keypair.</td></tr>
+                      <tr><td><code>5</code></td><td><code>pool_pda</code></td><td>Writable</td><td>Pool state PDA (<code>[b"pool", mint]</code>).</td></tr>
+                      <tr><td><code>6</code></td><td><code>edge_vault_pda</code></td><td>Writable</td><td>Holds real PQSOL reserves (<code>[b"edge-vault", mint]</code>).</td></tr>
+                      <tr><td><code>7</code></td><td><code>token_vault_pda</code></td><td>Writable</td><td>SPL Token vault owned by <code>pool_pda</code> (<code>[b"token-vault", mint]</code>).</td></tr>
+                      <tr><td><code>8</code></td><td><code>creator_ata</code></td><td>Writable</td><td>Creator's token account for the initial buy (pass <code>allowOwnerOffCurve</code> for ML-DSA-44).</td></tr>
+                      <tr><td><code>9</code></td><td><code>token_program</code></td><td>Read-only</td><td>SPL Token Program.</td></tr>
+                      <tr><td><code>10</code></td><td><code>system_program</code></td><td>Read-only</td><td>System Program.</td></tr>
+                      <tr><td><code>11</code></td><td><code>rent_sysvar</code></td><td>Read-only</td><td>Rent Sysvar.</td></tr>
                     </tbody>
                   </table>
                 </div>
-                <p>Emits log: <code>EDGE_MARKET_CREATE:&lt;mint_b58&gt;:&lt;creator_b58&gt;:&lt;symbol&gt;</code>.</p>
+                <p>Emits program log: <code>EDGE_MARKET_CREATE:&lt;mint&gt;:&lt;creator&gt;:&lt;symbol&gt;</code>.</p>
               `,
             },
             {
               slug: 'bonding-curve',
-              title: 'Bonding Curve & 500k Graduation',
-              summary: 'Virtual reserve initialization, constant-product pricing, and seamless automatic graduation to a locked BasisDEX AMM.',
-              pills: ['500,000 $PQSOL', 'Zero Migration', 'Locked Liquidity'],
+              title: 'Bonding Curve & Graduation',
+              summary: 'How virtual reserves price early trades and how pools graduate into locked AMM liquidity at 500,000 PQSOL.',
               keywords: 'bonding curve virtual reserves graduation 500000 amm locked liquidity',
               body: `
-                <h2>Initial Curve Reserves</h2>
+                <h2>Starting curve state</h2>
+                <p>Every new pool starts on a constant-product bonding curve seeded with virtual reserves so trading has smooth price discovery from zero liquidity:</p>
                 <ul>
-                  <li><code>virtual_token_reserves = 1,073,000,000,000,000</code> (1.073B × 10<sup>6</sup>)</li>
-                  <li><code>real_token_reserves    = 1,000,000,000,000,000</code> (1.000B × 10<sup>6</sup>)</li>
-                  <li><code>virtual_edge_reserves  = config.virtual_edge_lamports</code> (live config: <code>176,437 $PQSOL</code>)</li>
-                  <li><code>real_edge_reserves     = 0</code></li>
+                  <li><code>virtual_token_reserves</code> = <code>1,073,000,000</code> tokens (6 decimals)</li>
+                  <li><code>real_token_reserves</code> = <code>1,000,000,000</code> tokens</li>
+                  <li><code>virtual_edge_reserves</code> = <code>176,437</code> PQSOL (configured on <code>MarketConfig</code>)</li>
+                  <li><code>real_edge_reserves</code> = <code>0</code> PQSOL</li>
                 </ul>
 
-                <h2>Automatic Graduation</h2>
-                <p>While <code>pool.graduated == 0</code>, trades price against <code>(virtual_edge_reserves, virtual_token_reserves)</code>. The instant a buy pushes <code>real_edge_reserves &gt;= 500,000 $PQSOL</code> (<code>500,000,000,000,000</code> lamports), <code>edge-amm</code> atomically flips <code>pool.graduated = 1</code>, records <code>graduated_slot</code>, and logs <code>EDGE_GRADUATE:&lt;mint&gt;:&lt;real_edge&gt;:&lt;real_token&gt;</code>.</p>
-                <p>After graduation, trading continues in the exact same pool using real reserves <code>(real_edge_reserves, real_token_reserves)</code>. Because <code>edge-amm</code> has no LP withdrawal instruction, liquidity is permanently locked on-chain.</p>
+                <h2>Automatic graduation at 500,000 PQSOL</h2>
+                <p>When a buy brings <code>real_edge_reserves</code> up to <strong>500,000 PQSOL</strong>, the program flips <code>pool.graduated = 1</code>, saves <code>graduated_slot</code>, and logs <code>EDGE_GRADUATE</code>.</p>
+                <p>There is no manual liquidity migration step and no LP tokens to pull. Trading continues in the exact same pool using real reserves (<code>real_edge_reserves</code> and <code>real_token_reserves</code>), and because <code>edge-amm</code> has no liquidity-withdrawal instruction, pool liquidity stays locked forever.</p>
               `,
             },
             {
               slug: 'metadata',
-              title: 'Metadata Upload & SDK Launch',
-              summary: 'Register square WebP token artwork via POST /api/markets/metadata and launch programmatically with @pqsol/sdk.',
-              pills: ['WebP <= 75 KiB', 'Immutable Cache', '@pqsol/sdk'],
+              title: 'Artwork Upload & SDK Launch',
+              summary: 'Store a square WebP token image via REST and launch programmatically with @pqsol/sdk.',
               keywords: 'metadata image webp upload post api markets metadata sdk launch',
               body: `
-                <h2>1. Upload Token Metadata &amp; Artwork</h2>
-                <pre data-lang="javascript · POST /api/markets/metadata">const meta = await fetch('https://pqsol.xyz/api/markets/metadata', {
+                <h2>1. Upload token artwork &amp; metadata</h2>
+                <p>Send a square WebP image (up to 75 KiB) to <code>POST /api/markets/metadata</code>. The backend validates dimensions and returns immutable URLs for both the JSON metadata and image:</p>
+                <pre data-lang="javascript">const meta = await fetch('https://pqsol.xyz/api/markets/metadata', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
     name: 'Lattice Token',
     symbol: 'LAT',
-    description: 'Post-quantum native asset on PQSOL',
-    imageDataUri: 'data:image/webp;base64,...', // square WebP <= 75 KiB
+    description: 'Post-quantum native token on PQSOL',
+    imageDataUri: 'data:image/webp;base64,...',
   }),
 }).then((r) => r.json());
-// Returns { id, uri: "https://pqsol.xyz/api/metadata/<id>.json", imageUrl }</pre>
+// -> { id, uri: "https://pqsol.xyz/api/metadata/<id>.json", imageUrl }</pre>
 
-                <h2>2. Launch via <code>@pqsol/sdk</code></h2>
-                <pre data-lang="javascript · @pqsol/sdk">import { Keypair } from '@solana/web3.js';
-import { PqsolClient, buildCreateMarketInstruction, buildSignedV2Transaction } from '@pqsol/sdk';
+                <h2>2. Launch with <code>@pqsol/sdk</code></h2>
+                <pre data-lang="javascript">import { Keypair } from '@solana/web3.js';
+import { buildCreateMarketInstruction, buildSignedV2Transaction } from '@pqsol/sdk';
 
-const mintKp = Keypair.generate();
+const mintKeypair = Keypair.generate();
 const ix = buildCreateMarketInstruction({
   creator: pqKeypair.addressBase58,
-  mint: mintKp.publicKey.toBase58(),
+  mint: mintKeypair.publicKey.toBase58(),
   name: 'Lattice Token',
   symbol: 'LAT',
   uri: meta.uri,
   initialBuyEdgeLamports: 0n,
   minTokensOut: 0n,
 });
-// Sign with both pqKeypair (ML-DSA-44) and mintKp (Ed25519 fresh mint) in a single V2 tx!</pre>
+// Sign with both pqKeypair (ML-DSA-44) and mintKeypair (Ed25519) in one V2 transaction</pre>
               `,
             },
           ],
@@ -514,67 +517,61 @@ const ix = buildCreateMarketInstruction({
       label: 'BasisDEX',
       title: 'BasisDEX',
       kicker: 'NATIVE AMM DEX',
-      desc: 'Constant-product native $PQSOL AMM on edge-amm with u128 overflow-safe math, 1% swap fee (80% burned), and live quote helpers.',
+      desc: 'Constant-product pools trading directly in native PQSOL.',
       appHref: '/markets',
       groups: [
         {
-          label: 'AMM Specification',
+          label: 'DEX Reference',
           pages: [
             {
               slug: 'overview',
-              title: 'Native AMM Overview',
-              summary: 'Every LocusPad token trades from block 1 on BasisDEX in native $PQSOL with 1% swap fee and 80% permanent burn.',
-              pills: ['edge-amm', '1% Swap Fee', '80% Burned', 'Zero LP Rug'],
+              title: 'How BasisDEX Works',
+              summary: 'Swap any LocusPad token directly against native PQSOL with no wrapped-SOL overhead and 80% fee burn.',
               keywords: 'basisdex verge dex amm swap liquidity constant product',
               body: `
-                <h2>Unified Curve + AMM Engine</h2>
-                <p><strong>BasisDEX</strong> (<a href="/markets">/markets</a>) shares the <code>edge-amm</code> SBPFv3 program (<code>${C.ammProg}</code>) with LocusPad. Every pool pairs an SPL token directly against native <code>$PQSOL</code> lamports held in a deterministic <code>EdgeVault</code> PDA.</p>
+                <h2>Direct native PQSOL swaps</h2>
+                <p><a href="/markets">BasisDEX</a> runs on the same <code>edge-amm</code> program (<code>${C.ammProg}</code>) as LocusPad. Pools hold real native PQSOL lamports in a System-owned vault PDA, so traders never need to wrap or unwrap tokens before swapping.</p>
                 <ul>
-                  <li><strong>Zero WSOL wrapping:</strong> Swaps transfer native <code>$PQSOL</code> lamports directly — no wrapped SOL account creation or closing required.</li>
-                  <li><strong>1.00% trade fee (<code>100 bps</code>):</strong> <code>80%</code> transfers directly to <code>BurnSink</code> (permanently unspendable) and <code>20%</code> transfers to <code>Treasury</code>.</li>
-                  <li><strong>Post-quantum native:</strong> Both ML-DSA-44 V2 signers and external Ed25519 wallets trade on the same pools.</li>
+                  <li><strong>1.00% swap fee:</strong> Every buy and sell pays a 100 bps fee. On-chain, 80% transfers straight to <code>BurnSink</code> and 20% transfers to the protocol treasury.</li>
+                  <li><strong>One pool from launch to graduation:</strong> Early bonding-curve markets and graduated AMM pools use the exact same <code>Buy</code> and <code>Sell</code> instructions.</li>
+                  <li><strong>Works with any wallet:</strong> Both ML-DSA-44 V2 wallets and external Ed25519 wallets trade against the same liquidity.</li>
                 </ul>
               `,
             },
             {
               slug: 'program-spec',
-              title: 'MarketConfig & Pool Layouts',
-              summary: 'Exact binary layouts for MarketConfig (146 B, EDGAMM01) and Pool (396 B, EDGPOL01), plus all 6 edge-amm PDAs.',
-              pills: ['EDGAMM01 (146 B)', 'EDGPOL01 (396 B)', '6 PDAs'],
+              title: 'PDAs & Account Layouts',
+              summary: 'Seeds and byte layouts for MarketConfig (146 bytes) and Pool (396 bytes) on edge-amm.',
               keywords: 'MarketConfig Pool binary layout offsets edge-amm pdas',
               body: `
-                <h2><code>edge-amm</code> PDAs</h2>
+                <h2>Program PDAs</h2>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>PDA</th><th>Seeds</th><th>Size</th></tr></thead>
+                    <thead><tr><th>PDA</th><th>Seeds</th><th>Role</th></tr></thead>
                     <tbody>
-                      <tr><td><code>MarketConfig</code></td><td><code>[b"amm-config"]</code></td><td><code>146 B</code> (<code>EDGAMM01</code>)</td></tr>
-                      <tr><td><code>BurnSink</code></td><td><code>[b"amm-burn-sink"]</code></td><td><code>0 B</code> (System-owned, no withdraw)</td></tr>
-                      <tr><td><code>Treasury</code></td><td><code>[b"amm-treasury"]</code></td><td><code>0 B</code> (System-owned)</td></tr>
-                      <tr><td><code>Pool</code></td><td><code>[b"pool", mint]</code></td><td><code>396 B</code> (<code>EDGPOL01</code>)</td></tr>
-                      <tr><td><code>EdgeVault</code></td><td><code>[b"edge-vault", mint]</code></td><td><code>0 B</code> (native $PQSOL reserve)</td></tr>
-                      <tr><td><code>TokenVault</code></td><td><code>[b"token-vault", mint]</code></td><td><code>165 B</code> (SPL Token account owned by <code>Pool</code>)</td></tr>
+                      <tr><td><code>MarketConfig</code></td><td><code>[b"amm-config"]</code></td><td>Global fees, graduation threshold, and cumulative volume/burn counters (146 B, <code>EDGAMM01</code>).</td></tr>
+                      <tr><td><code>BurnSink</code></td><td><code>[b"amm-burn-sink"]</code></td><td>Receives 80% of all fees. No withdrawal instruction exists.</td></tr>
+                      <tr><td><code>Treasury</code></td><td><code>[b"amm-treasury"]</code></td><td>Receives 20% of all fees.</td></tr>
+                      <tr><td><code>Pool</code></td><td><code>[b"pool", mint]</code></td><td>Per-token reserves, metadata, and graduation state (396 B, <code>EDGPOL01</code>).</td></tr>
+                      <tr><td><code>EdgeVault</code></td><td><code>[b"edge-vault", mint]</code></td><td>Holds the pool's native PQSOL lamports.</td></tr>
+                      <tr><td><code>TokenVault</code></td><td><code>[b"token-vault", mint]</code></td><td>SPL Token account holding the pool's token inventory.</td></tr>
                     </tbody>
                   </table>
                 </div>
 
-                <h2><code>Pool</code> Binary Layout (396 bytes · <code>EDGPOL01</code>)</h2>
+                <h2><code>Pool</code> binary layout (396 bytes, <code>EDGPOL01</code>)</h2>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
                     <thead><tr><th>Offset</th><th>Field</th><th>Type</th></tr></thead>
                     <tbody>
                       <tr><td><code>0..8</code></td><td><code>discriminator</code></td><td><code>b"EDGPOL01"</code></td></tr>
-                      <tr><td><code>8..40</code></td><td><code>mint</code></td><td><code>Pubkey</code></td></tr>
-                      <tr><td><code>40..72</code></td><td><code>creator</code></td><td><code>Pubkey</code></td></tr>
-                      <tr><td><code>72..104</code></td><td><code>token_vault</code></td><td><code>Pubkey</code></td></tr>
-                      <tr><td><code>104..136</code></td><td><code>edge_vault</code></td><td><code>Pubkey</code></td></tr>
-                      <tr><td><code>136..152</code></td><td><code>virtual_edge_reserves, virtual_token_reserves</code></td><td><code>u64, u64</code></td></tr>
-                      <tr><td><code>152..168</code></td><td><code>real_edge_reserves, real_token_reserves</code></td><td><code>u64, u64</code></td></tr>
-                      <tr><td><code>168..176</code></td><td><code>total_supply</code></td><td><code>u64</code> (<code>1e15</code>)</td></tr>
-                      <tr><td><code>176..192</code></td><td><code>created_slot, graduated_slot</code></td><td><code>u64, u64</code></td></tr>
-                      <tr><td><code>192..208</code></td><td><code>volume_edge, trade_count</code></td><td><code>u64, u64</code></td></tr>
-                      <tr><td><code>208..213</code></td><td><code>graduated, decimals, pool_bump, edge_vault_bump, token_vault_bump</code></td><td><code>5 × u8</code></td></tr>
-                      <tr><td><code>213..386</code></td><td><code>name_len + name[32], symbol_len + symbol[10], uri_len + uri[128]</code></td><td>length-prefixed UTF-8</td></tr>
+                      <tr><td><code>8..136</code></td><td><code>mint</code>, <code>creator</code>, <code>token_vault</code>, <code>edge_vault</code></td><td>4 × Pubkey (32 B each)</td></tr>
+                      <tr><td><code>136..152</code></td><td><code>virtual_edge_reserves</code>, <code>virtual_token_reserves</code></td><td><code>u64</code>, <code>u64</code></td></tr>
+                      <tr><td><code>152..168</code></td><td><code>real_edge_reserves</code>, <code>real_token_reserves</code></td><td><code>u64</code>, <code>u64</code></td></tr>
+                      <tr><td><code>168..176</code></td><td><code>total_supply</code></td><td><code>u64</code> (<code>1,000,000,000,000,000</code>)</td></tr>
+                      <tr><td><code>176..208</code></td><td><code>created_slot</code>, <code>graduated_slot</code>, <code>volume_edge</code>, <code>trade_count</code></td><td>4 × <code>u64</code></td></tr>
+                      <tr><td><code>208..213</code></td><td><code>graduated</code>, <code>decimals</code>, <code>pool_bump</code>, <code>edge_vault_bump</code>, <code>token_vault_bump</code></td><td>5 × <code>u8</code></td></tr>
+                      <tr><td><code>213..386</code></td><td><code>name</code> (1+32 B), <code>symbol</code> (1+10 B), <code>uri</code> (1+128 B)</td><td>Length-prefixed UTF-8</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -582,49 +579,63 @@ const ix = buildCreateMarketInstruction({
             },
             {
               slug: 'buy-sell',
-              title: 'Buy & Sell Math & Instructions',
-              summary: 'Exact u128 constant-product pricing equations, slippage guards, and instruction layouts for Buy (Tag 2) and Sell (Tag 3).',
-              pills: ['Tag 2 Buy', 'Tag 3 Sell', 'u128 Math'],
+              title: 'Buy & Sell Math',
+              summary: 'Constant-product pricing equations, slippage guards, and instruction layouts for Buy (Tag 2) and Sell (Tag 3).',
               keywords: 'buy sell swap constant product math slippage u128 fee',
               body: `
-                <h2>Exact On-Chain <code>u128</code> Pricing Math</h2>
-                <p>Active reserves are <code>(virtual_edge, virtual_token)</code> while <code>graduated == 0</code>, and <code>(real_edge, real_token)</code> once <code>graduated == 1</code>.</p>
-                <pre data-lang="rust · Buy (Tag 2: [2, edge_in_lamports:u64, min_tokens_out:u64])">fee          = (edge_in * trade_fee_bps) / 10_000;
+                <h2>Exact u128 swap equations</h2>
+                <p>Before graduation (<code>graduated == 0</code>), pricing uses <code>(virtual_edge_reserves, virtual_token_reserves)</code>. After graduation (<code>graduated == 1</code>), pricing switches to <code>(real_edge_reserves, real_token_reserves)</code>.</p>
+                <pre data-lang="rust">// Buy (Tag 2): [2u8, edge_in_lamports: u64 LE, min_tokens_out: u64 LE]
+fee          = (edge_in * trade_fee_bps) / 10_000;
 burn_fee     = (fee * burn_share_bps) / 10_000;
 treasury_fee = fee - burn_fee;
 net_edge     = edge_in - fee;
 tokens_out   = (net_edge * t_res) / (e_res + net_edge);
-// Enforced: tokens_out >= min_tokens_out && tokens_out <= real_token_reserves - 1</pre>
+// Fails if tokens_out < min_tokens_out or if pool would empty to 0 tokens</pre>
 
-                <pre data-lang="rust · Sell (Tag 3: [3, tokens_in:u64, min_edge_out:u64])">gross_edge_out = (tokens_in * e_res) / (t_res + tokens_in);
+                <pre data-lang="rust">// Sell (Tag 3): [3u8, tokens_in: u64 LE, min_edge_out: u64 LE]
+gross_edge_out = (tokens_in * e_res) / (t_res + tokens_in);
 fee            = (gross_edge_out * trade_fee_bps) / 10_000;
 burn_fee       = (fee * burn_share_bps) / 10_000;
 treasury_fee   = fee - burn_fee;
 net_edge_out   = gross_edge_out - fee;
-// Enforced: gross_edge_out <= real_edge_reserves && net_edge_out >= min_edge_out</pre>
+// Fails if gross_edge_out > real_edge_reserves or net_edge_out < min_edge_out</pre>
 
-                <p>Both instructions take 11 accounts: <code>0 trader(s,w), 1 config(w), 2 burn_sink(w), 3 treasury(w), 4 mint, 5 pool(w), 6 edge_vault(w), 7 token_vault(w), 8 trader_token_account(w), 9 token_program, 10 system_program</code>. Emits <code>EDGE_TRADE:buy|sell:&lt;mint&gt;:&lt;trader&gt;:&lt;edge&gt;:&lt;tokens&gt;:&lt;fee&gt;</code>.</p>
+                <h2>Account order (11 accounts for both Buy &amp; Sell)</h2>
+                <ol>
+                  <li><code>trader</code> (signer, writable)</li>
+                  <li><code>config_pda</code> (writable)</li>
+                  <li><code>burn_sink_pda</code> (writable)</li>
+                  <li><code>treasury_pda</code> (writable)</li>
+                  <li><code>mint</code> (read-only)</li>
+                  <li><code>pool_pda</code> (writable)</li>
+                  <li><code>edge_vault_pda</code> (writable)</li>
+                  <li><code>token_vault_pda</code> (writable)</li>
+                  <li><code>trader_token_account</code> (writable)</li>
+                  <li><code>token_program</code> (read-only)</li>
+                  <li><code>system_program</code> (read-only)</li>
+                </ol>
               `,
             },
             {
               slug: 'markets-api',
               title: 'Markets API & SDK Swaps',
-              summary: 'Fetch live pool reserves, compute exact off-chain quotes, and execute ML-DSA-44 swaps via @pqsol/sdk.',
-              pills: ['GET /api/markets', 'quoteBuy / quoteSell', 'SDK'],
+              summary: 'Fetch live pool reserves, calculate exact quotes, and submit a post-quantum swap using @pqsol/sdk.',
               keywords: 'markets api quoteBuy quoteSell buildBuyInstruction buildSellInstruction swap example',
               body: `
-                <h2>Quote &amp; Execute a Post-Quantum Swap</h2>
-                <pre data-lang="javascript · @pqsol/sdk BasisDEX swap">import { PqsolClient, quoteBuy, buildBuyInstruction, buildSignedV2Transaction } from '@pqsol/sdk';
+                <h2>Quote and swap with <code>@pqsol/sdk</code></h2>
+                <pre data-lang="javascript">import { PqsolClient, quoteBuy, buildBuyInstruction, buildSignedV2Transaction } from '@pqsol/sdk';
 
 const client = new PqsolClient('${C.rpc}');
 const { pool, config } = await client.getPool(mint);
 
-const edgeIn = 5_000_000_000n; // 5 PQSOL
-const q = quoteBuy(edgeIn, pool, config);
-const minOut = (q.tokensOut * 99n) / 100n; // 1% slippage tolerance
+// Quote a 5 PQSOL buy with 1% slippage protection
+const edgeIn = 5_000_000_000n;
+const quote = quoteBuy(edgeIn, pool, config);
+const minTokensOut = (quote.tokensOut * 99n) / 100n;
 
 const { value } = await client.rpc('getLatestBlockhash', [{ commitment: 'confirmed' }]);
-const built = buildSignedV2Transaction({
+const tx = buildSignedV2Transaction({
   feePayer: keypair.addressBase58,
   recentBlockhash: value.blockhash,
   instructions: [
@@ -632,12 +643,14 @@ const built = buildSignedV2Transaction({
       buyer: keypair.addressBase58,
       mint,
       edgeInLamports: edgeIn,
-      minTokensOut: minOut,
+      minTokensOut,
     }),
   ],
   signers: [keypair],
 });
-await client.sendV2Transaction(built);</pre>
+
+const txid = await client.sendV2Transaction(tx);
+console.log('Swap finalized:', txid);</pre>
               `,
             },
           ],
@@ -651,57 +664,52 @@ await client.sendV2Transaction(built);</pre>
       label: 'Latch',
       title: 'Latch',
       kicker: 'CONDITIONAL ESCROW',
-      desc: 'On-chain scheduled and conditional $PQSOL payments on edge-escrow gated by Unix timestamp, slot height, and recipient balance.',
+      desc: 'Time, slot, and balance-gated PQSOL payment schedules.',
       appHref: '/schedules',
       groups: [
         {
-          label: 'Escrow Specification',
+          label: 'Escrow Guide & Specs',
           pages: [
             {
               slug: 'overview',
-              title: 'Scheduled & Conditional Payments',
-              summary: 'Immutable release gates, permissionless settlement, and optional sender cancellation on edge-escrow.',
-              pills: ['edge-escrow', '3 Unlock Gates', 'Permissionless Claim'],
+              title: 'How Latch Works',
+              summary: 'Lock PQSOL on-chain with immutable release conditions and permissionless claiming.',
               keywords: 'latch cadence escrow scheduled payments vesting timelock',
               body: `
-                <h2>How Latch Works</h2>
-                <p><strong>Latch</strong> (<a href="/schedules">/schedules</a>) runs on <code>edge-escrow</code> (<code>${C.escrowProg}</code>). A sender locks native <code>$PQSOL</code> into a dedicated <code>EscrowVault</code> PDA with up to three immutable on-chain unlock conditions:</p>
+                <h2>Trustless scheduled &amp; conditional payments</h2>
+                <p><a href="/schedules">Latch</a> runs on the <code>edge-escrow</code> program (<code>${C.escrowProg}</code>). A sender locks native PQSOL inside a dedicated vault PDA and sets up to three release conditions at creation time:</p>
                 <ol>
-                  <li><strong>Timestamp gate (<code>unlock_timestamp</code>):</strong> Unix epoch seconds (<code>0</code> disables).</li>
-                  <li><strong>Slot gate (<code>unlock_slot</code>):</strong> Minimum PQSOL consensus slot (<code>0</code> disables).</li>
-                  <li><strong>Recipient balance gate (<code>min_recipient_balance</code>):</strong> Minimum recipient lamport balance required at claim time (<code>0</code> disables).</li>
+                  <li><strong>Timestamp gate:</strong> Do not unlock before a specific Unix timestamp (set to <code>0</code> to ignore).</li>
+                  <li><strong>Slot gate:</strong> Do not unlock before a target PQSOL slot height (set to <code>0</code> to ignore).</li>
+                  <li><strong>Recipient balance gate:</strong> Do not unlock until the recipient's wallet holds at least a minimum lamport balance (set to <code>0</code> to ignore).</li>
                 </ol>
-                <p>All configured conditions must hold simultaneously (logical AND). Once satisfied, <strong>anyone</strong> can submit <code>ClaimSchedule</code> to release funds straight to the recorded <code>recipient</code>.</p>
+                <p>Conditions are immutable once created and all enabled conditions must be met together. As soon as they are satisfied, <strong>anyone</strong> (the recipient, sender, or a keeper bot) can call <code>ClaimSchedule</code> to push the funds to the recipient's address. If the sender marked the schedule as cancellable, only the sender can cancel it before it is claimed.</p>
               `,
             },
             {
               slug: 'program-spec',
-              title: 'PDAs & EscrowAccount Layout',
-              summary: 'Binary layout of EscrowAccount (188 B, EDGESC01) and EscrowVault PDA derivation.',
-              pills: ['EDGESC01 (188 B)', '2 PDAs', 'UTF-8 Memo'],
+              title: 'PDAs & Account Layout',
+              summary: 'Seeds and binary offsets for EscrowAccount (188 bytes) and EscrowVault.',
               keywords: 'EscrowAccount EscrowVault EDGESC01 seeds offsets',
               body: `
                 <h2>PDAs</h2>
                 <ul>
-                  <li><code>EscrowAccount</code>: <code>[b"escrow", sender_pubkey(32), schedule_id_u64_le(8)]</code> (188 B, owned by <code>edge-escrow</code>)</li>
-                  <li><code>EscrowVault</code>: <code>[b"escrow-vault", escrow_pda(32)]</code> (0 B, owned by <code>SystemProgram</code>)</li>
+                  <li><code>EscrowAccount</code>: <code>[b"escrow", sender_pubkey, schedule_id_u64_le]</code> (188 bytes, owned by <code>edge-escrow</code>)</li>
+                  <li><code>EscrowVault</code>: <code>[b"escrow-vault", escrow_pda]</code> (0 bytes, owned by System Program, holds the locked PQSOL)</li>
                 </ul>
-                <h2><code>EscrowAccount</code> Layout (188 bytes · <code>EDGESC01</code>)</h2>
+
+                <h2><code>EscrowAccount</code> binary layout (188 bytes, <code>EDGESC01</code>)</h2>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
                     <thead><tr><th>Offset</th><th>Field</th><th>Type</th></tr></thead>
                     <tbody>
                       <tr><td><code>0..8</code></td><td><code>discriminator</code></td><td><code>b"EDGESC01"</code></td></tr>
-                      <tr><td><code>8..40</code></td><td><code>sender</code></td><td><code>Pubkey</code></td></tr>
-                      <tr><td><code>40..72</code></td><td><code>recipient</code></td><td><code>Pubkey</code></td></tr>
-                      <tr><td><code>72..80</code></td><td><code>schedule_id</code></td><td><code>u64 LE</code></td></tr>
-                      <tr><td><code>80..88</code></td><td><code>amount_lamports</code></td><td><code>u64 LE (&gt; 0)</code></td></tr>
-                      <tr><td><code>88..96</code></td><td><code>unlock_timestamp</code></td><td><code>i64 LE</code></td></tr>
-                      <tr><td><code>96..104</code></td><td><code>unlock_slot</code></td><td><code>u64 LE</code></td></tr>
-                      <tr><td><code>104..112</code></td><td><code>min_recipient_balance</code></td><td><code>u64 LE</code></td></tr>
-                      <tr><td><code>112..128</code></td><td><code>created_slot, settled_slot</code></td><td><code>u64, u64</code></td></tr>
-                      <tr><td><code>128..132</code></td><td><code>status (0=Locked,1=Claimed,2=Cancelled), cancellable, escrow_bump, vault_bump</code></td><td><code>4 × u8</code></td></tr>
-                      <tr><td><code>132..188</code></td><td><code>memo_len (0..=55), memo[55]</code></td><td>UTF-8</td></tr>
+                      <tr><td><code>8..72</code></td><td><code>sender</code>, <code>recipient</code></td><td>2 × Pubkey</td></tr>
+                      <tr><td><code>72..88</code></td><td><code>schedule_id</code>, <code>amount_lamports</code></td><td><code>u64</code>, <code>u64</code></td></tr>
+                      <tr><td><code>88..112</code></td><td><code>unlock_timestamp</code> (<code>i64</code>), <code>unlock_slot</code> (<code>u64</code>), <code>min_recipient_balance</code> (<code>u64</code>)</td><td>Release conditions</td></tr>
+                      <tr><td><code>112..128</code></td><td><code>created_slot</code>, <code>settled_slot</code></td><td><code>u64</code>, <code>u64</code></td></tr>
+                      <tr><td><code>128..132</code></td><td><code>status</code> (0=Locked, 1=Claimed, 2=Cancelled), <code>cancellable</code>, <code>escrow_bump</code>, <code>vault_bump</code></td><td>4 × <code>u8</code></td></tr>
+                      <tr><td><code>132..188</code></td><td><code>memo_len</code> (0–55), <code>memo[55]</code></td><td>UTF-8 note</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -709,18 +717,17 @@ await client.sendV2Transaction(built);</pre>
             },
             {
               slug: 'instructions',
-              title: 'Create, Claim & Cancel Instructions',
-              summary: 'Exact instruction data and account lists for Tags 0, 1, and 2 on edge-escrow.',
-              pills: ['Tag 0 Create', 'Tag 1 Claim', 'Tag 2 Cancel'],
+              title: 'Instructions (Tags 0–2)',
+              summary: 'CreateSchedule, ClaimSchedule, and CancelSchedule data layouts and accounts.',
               keywords: 'CreateSchedule ClaimSchedule CancelSchedule edge-escrow instructions',
               body: `
                 <div class="docs-table-wrap">
                   <table class="docs-table">
                     <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th><th>Accounts</th></tr></thead>
                     <tbody>
-                      <tr><td><code>0</code></td><td><code>CreateSchedule</code></td><td><code>[0, schedule_id(u64), amount(u64), unlock_ts(i64), unlock_slot(u64), min_bal(u64), cancellable(u8), memo_len(u8), memo]</code></td><td><code>sender(s,w), escrow_pda(w), vault_pda(w), system</code></td></tr>
-                      <tr><td><code>1</code></td><td><code>ClaimSchedule</code></td><td><code>[1]</code></td><td><code>claimer(s,w), escrow_pda(w), vault_pda(w), recipient(w), system</code></td></tr>
-                      <tr><td><code>2</code></td><td><code>CancelSchedule</code></td><td><code>[2]</code> (requires <code>cancellable == 1</code>)</td><td><code>sender(s,w), escrow_pda(w), vault_pda(w), system</code></td></tr>
+                      <tr><td><code>0</code></td><td><code>CreateSchedule</code></td><td><code>[0, schedule_id(u64), amount(u64), unlock_ts(i64), unlock_slot(u64), min_bal(u64), cancellable(u8), memo_len(u8), memo]</code></td><td>Sender (signer, writable), escrow PDA (writable), vault PDA (writable), System Program.</td></tr>
+                      <tr><td><code>1</code></td><td><code>ClaimSchedule</code></td><td><code>[1]</code></td><td>Claimer (signer, writable), escrow PDA (writable), vault PDA (writable), recipient (writable), System Program.</td></tr>
+                      <tr><td><code>2</code></td><td><code>CancelSchedule</code></td><td><code>[2]</code> (only when <code>cancellable == 1</code> and still Locked)</td><td>Sender (signer, writable), escrow PDA (writable), vault PDA (writable), System Program.</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -728,26 +735,26 @@ await client.sendV2Transaction(built);</pre>
             },
             {
               slug: 'api-sdk',
-              title: 'Schedules API & SDK Example',
-              summary: 'Query live Latch escrows via REST and create/claim schedules with @pqsol/sdk.',
-              pills: ['GET /api/schedules', '@pqsol/sdk'],
+              title: 'API & SDK Example',
+              summary: 'Create a time-locked payment with @pqsol/sdk and query schedules via REST.',
               keywords: 'schedules api buildCreateScheduleInstruction buildClaimScheduleInstruction',
               body: `
-                <h2>Create a Time-Locked Schedule with <code>@pqsol/sdk</code></h2>
-                <pre data-lang="javascript · @pqsol/sdk">import { buildCreateScheduleInstruction, buildSignedV2Transaction } from '@pqsol/sdk';
+                <h2>Create a schedule with <code>@pqsol/sdk</code></h2>
+                <pre data-lang="javascript">import { buildCreateScheduleInstruction } from '@pqsol/sdk';
 
 const ix = buildCreateScheduleInstruction({
   sender: keypair.addressBase58,
   recipient: recipientAddress,
   scheduleId: BigInt(Date.now()),
   amountLamports: 25_000_000_000n, // 25 PQSOL
-  unlockTimestamp: Math.floor(Date.now() / 1000) + 3600,
+  unlockTimestamp: Math.floor(Date.now() / 1000) + 3600, // 1 hour from now
   unlockSlot: 0n,
   minRecipientBalance: 0n,
   cancellable: true,
   memo: 'Milestone 1 payout',
 });</pre>
-                <h2>REST Endpoints</h2>
+
+                <h2>REST endpoints</h2>
                 <ul>
                   <li><code>GET /api/schedules?address=&lt;pubkey&gt;&amp;status=locked|claimed|cancelled</code></li>
                   <li><code>GET /api/schedules/:escrowPda</code></li>
@@ -765,24 +772,24 @@ const ix = buildCreateScheduleInstruction({
       label: 'StakePQ',
       title: 'StakePQ',
       kicker: 'NATIVE STAKING',
-      desc: 'Zero-inflation native delegation through Solana Stake Program funded per epoch by the 70 / 27 / 3 Ecosystem Fee Loop.',
+      desc: 'Zero-inflation delegation funded by protocol fees.',
       appHref: '/wallet#staking',
       groups: [
         {
-          label: 'Staking & Fee Loop',
+          label: 'Staking Guide',
           pages: [
             {
               slug: 'overview',
-              title: 'Zero-Inflation Native Staking',
-              summary: 'Delegate native $PQSOL directly to PQSOL validators without inflationary dilution.',
-              pills: ['0% Inflation', '1 $PQSOL Min', 'Native Stake Program'],
+              title: 'How StakePQ Works',
+              summary: 'Delegate native PQSOL to validators and earn real protocol fees with zero inflation.',
               keywords: 'stakepq staking delegation validator rewards zero inflation',
               body: `
-                <h2>Real Yield Without Inflation</h2>
-                <p><strong>StakePQ</strong> (<a href="/wallet#staking">/wallet</a>) uses the native Solana Stake Program (<code>Stake11111111111111111111111111111111111111</code>). Because PQSOL runs with <code>--inflation none</code>, staking rewards come strictly from real ecosystem revenues streamed per epoch from the <strong>70 / 27 / 3 Ecosystem Fee Loop</strong>.</p>
+                <h2>Staking yield without diluting supply</h2>
+                <p><a href="/wallet#staking">StakePQ</a> uses the native Solana Stake Program (<code>Stake11111111111111111111111111111111111111</code>). Because PQSOL has 0% inflation, staking rewards come from real network revenues distributed every epoch through the 70 / 27 / 3 Ecosystem Fee Loop.</p>
                 <ul>
-                  <li><strong>Minimum delegation:</strong> <code>1 $PQSOL</code> (<code>1,000,000,000</code> lamports).</li>
-                  <li><strong>Stake account rent:</strong> <code>2,282,880</code> lamports (<code>0.00228288 $PQSOL</code>), returned in full upon withdrawal.</li>
+                  <li><strong>Minimum delegation:</strong> 1 PQSOL.</li>
+                  <li><strong>Refundable account rent:</strong> <code>0.00228288 PQSOL</code> (2,282,880 lamports) per stake account, returned in full when you withdraw.</li>
+                  <li><strong>Non-custodial:</strong> Your wallet remains both staker and withdrawer authority; validators never hold your principal.</li>
                   <li><strong>Bootstrap validator vote account:</strong> <code>${C.bootstrapVote}</code></li>
                 </ul>
               `,
@@ -790,51 +797,49 @@ const ix = buildCreateScheduleInstruction({
             {
               slug: 'fee-loop',
               title: '70 / 27 / 3 Ecosystem Fee Loop',
-              summary: 'Exact basis-point allocation and public ML-DSA-44 addresses governing PQSOL protocol revenue distribution.',
-              pills: ['7000 bps Staking', '2700 bps Grants', '300 bps Ops'],
+              summary: 'How protocol fees split across validators, delegators, grants, and operations every epoch.',
               keywords: '70 27 3 fee loop stakingRewardsPool grantsBountiesWallet foundationWallet',
               body: `
-                <h2>On-Chain Fee Loop Wallets (ML-DSA-44)</h2>
+                <h2>Public ML-DSA-44 fee-loop wallets</h2>
+                <p>Inflows into the Ecosystem Fee Loop split by basis points into three transparent ML-DSA-44 accounts that anyone can audit live on <a href="/network">Network</a> or <a href="/explorer">PQScan</a>:</p>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>Share</th><th>bps</th><th>Role</th><th>Public ML-DSA-44 Address</th></tr></thead>
+                    <thead><tr><th>Share</th><th>Purpose</th><th>Public ML-DSA-44 Address</th></tr></thead>
                     <tbody>
-                      <tr><td><strong>70%</strong></td><td><code>7000</code></td><td>Validators &amp; PQ Delegators (streamed per epoch proportional to activated stake)</td><td><code>${C.stakingPool}</code></td></tr>
-                      <tr><td><strong>27%</strong></td><td><code>2700</code></td><td>Ecosystem Grants, Audits &amp; Bounties</td><td><code>${C.grantsWallet}</code></td></tr>
-                      <tr><td><strong>3%</strong></td><td><code>300</code></td><td>Foundation &amp; Core Infrastructure Ops</td><td><code>${C.foundationWallet}</code></td></tr>
+                      <tr><td><strong>70%</strong> (7,000 bps)</td><td>Validators &amp; StakePQ delegators, distributed per epoch proportional to active stake</td><td><code>${C.stakingPool}</code></td></tr>
+                      <tr><td><strong>27%</strong> (2,700 bps)</td><td>Ecosystem grants, security audits, and developer bounties</td><td><code>${C.grantsWallet}</code></td></tr>
+                      <tr><td><strong>3%</strong> (300 bps)</td><td>Foundation and core infrastructure operations</td><td><code>${C.foundationWallet}</code></td></tr>
                     </tbody>
                   </table>
                 </div>
-                <p>Note: LocusPad, BasisDEX, and PQNS enforce their own separate on-chain <strong>80% BurnSink / 20% Treasury</strong> split.</p>
+                <p>App-level fees from LocusPad, BasisDEX, and PQNS are separate: they execute their own 80% burn / 20% treasury split on-chain.</p>
               `,
             },
             {
               slug: 'stake-mechanics',
               title: 'Delegate, Deactivate & Withdraw',
-              summary: 'Standard Stake Program lifecycle for ML-DSA-44 and Ed25519 delegators.',
-              pills: ['StakeProgram', 'Epoch Activation', 'Self-Custody'],
+              summary: 'Lifecycle of a native stake account from warmup to withdrawal.',
               keywords: 'delegate deactivate withdraw stake account rent activationEpoch',
               body: `
-                <h2>Lifecycle</h2>
+                <h2>Stake account lifecycle</h2>
                 <ol>
-                  <li><strong>Create &amp; Delegate:</strong> Create a 200-byte Stake Program account funded with <code>delegation + 2,282,880</code> lamports, initialize staker/withdrawer authorities to your wallet address, and delegate to any active validator vote account.</li>
-                  <li><strong>Warmup:</strong> Stake activates at the next epoch boundary and immediately qualifies for 70% fee-loop epoch distributions.</li>
-                  <li><strong>Deactivate &amp; Withdraw:</strong> Submit <code>StakeProgram.deactivate</code>; after the cooldown epoch completes, submit <code>StakeProgram.withdraw</code> to reclaim principal + rent to your wallet.</li>
+                  <li><strong>Create &amp; delegate:</strong> Allocate a 200-byte Stake Program account funded with your delegation amount plus 2,282,880 lamports of rent, assign your wallet as staker and withdrawer, and delegate to a validator's vote account.</li>
+                  <li><strong>Activation (warmup):</strong> Your stake becomes active at the next epoch boundary and begins receiving pro-rata payouts from the 70% staking rewards pool.</li>
+                  <li><strong>Deactivate &amp; withdraw:</strong> Submit <code>StakeProgram.deactivate</code> whenever you want to unstake. Once the cooldown epoch finishes, call <code>StakeProgram.withdraw</code> to pull your full balance and rent back into your wallet.</li>
                 </ol>
               `,
             },
             {
               slug: 'staking-api',
               title: 'Staking REST API',
-              summary: 'Query live validator stakes, fee-loop balances, epoch distributions, and per-wallet stake accounts.',
-              pills: ['GET /api/staking', 'POST /api/staking/index'],
+              summary: 'Read validator stake totals, fee-loop balances, epoch payouts, and per-wallet stake accounts.',
               keywords: 'staking api accounts distributions validators',
               body: `
                 <h2>Endpoints</h2>
                 <ul>
-                  <li><code>GET /api/staking</code> — returns current epoch, <code>splitBps</code>, all 3 fee-loop wallet balances, active <code>validators[]</code>, and <code>recentDistributions[]</code> with on-chain txids.</li>
-                  <li><code>GET /api/staking/accounts/:address</code> — returns all stake accounts owned/authorized by <code>:address</code> with state (<code>activating</code>, <code>active</code>, <code>deactivating</code>, <code>inactive</code>).</li>
-                  <li><code>POST /api/staking/index</code> — body <code>{"stakeAccount": "&lt;pubkey&gt;"}</code> triggers instant indexing after delegation.</li>
+                  <li><code>GET /api/staking</code> returns the current epoch, <code>splitBps</code>, live balances for all three ML-DSA-44 pool wallets, active validators, and recent epoch distributions with on-chain transaction IDs.</li>
+                  <li><code>GET /api/staking/accounts/:address</code> lists all stake accounts controlled by <code>:address</code> along with their state (<code>activating</code>, <code>active</code>, <code>deactivating</code>, or <code>inactive</code>).</li>
+                  <li><code>POST /api/staking/index</code> accepts <code>{"stakeAccount": "&lt;pubkey&gt;"}</code> to index a newly created stake account right away.</li>
                 </ul>
               `,
             },
@@ -849,68 +854,63 @@ const ix = buildCreateScheduleInstruction({
       label: 'PQNS',
       title: 'PQNS (.pq Names)',
       kicker: 'NAME SERVICE',
-      desc: 'Permanent on-chain .pq handles and verified reverse resolution on edge-names with native ML-DSA-44 off-curve PDA support.',
+      desc: 'Permanent .pq handles and verified reverse lookups.',
       appHref: '/names',
       groups: [
         {
-          label: 'Name Service Spec',
+          label: 'Name Service Guide',
           pages: [
             {
               slug: 'overview',
-              title: '.pq Handle Rules & Burn Pricing',
-              summary: 'Permanent handles with zero renewals, strict ASCII rules, 80% fee burn, and verified reverse pointers.',
-              pills: ['edge-names', '500 / 2,500 $PQSOL', '80% Burned'],
+              title: 'How PQNS Works',
+              summary: 'Register permanent .pq handles with 80% fee burn and built-in support for off-curve ML-DSA-44 wallets.',
               keywords: 'pqns .pq names handle registration rules pricing burn',
               body: `
-                <h2>Validation &amp; Pricing Rules</h2>
-                <p><strong>PQNS</strong> (<a href="/names">/names</a>) is powered by <code>edge-names</code> (<code>${C.namesProg}</code>). Registrations are permanent (no annual expiry) and support ML-DSA-44 off-curve PDA signers natively.</p>
+                <h2>Permanent handles, no renewals</h2>
+                <p><a href="/names">PQNS</a> runs on <code>edge-names</code> (<code>${C.namesProg}</code>). You pay once to register a <code>.pq</code> name; there are no recurring renewal fees, and you can update the target address or transfer ownership at any time.</p>
                 <ul>
-                  <li><strong>Allowed syntax:</strong> <code>1..=32</code> lowercase ASCII characters <code>[a-z0-9-]</code>; no leading/trailing <code>-</code>; no consecutive <code>--</code>.</li>
-                  <li><strong>Standard names (5+ chars):</strong> <code>500 $PQSOL</code> (<code>500,000,000,000</code> lamports).</li>
-                  <li><strong>Short names (1–4 chars):</strong> <code>2,500 $PQSOL</code> (<code>2,500,000,000,000</code> lamports).</li>
-                  <li><strong>Fee split:</strong> <code>80%</code> burned permanently to <code>BurnSink</code>, <code>20%</code> to Protocol <code>Treasury</code>.</li>
+                  <li><strong>Name rules:</strong> 1 to 32 lowercase ASCII characters (<code>a–z</code>, <code>0–9</code>, and <code>-</code>). No leading or trailing hyphens, and no consecutive <code>--</code>.</li>
+                  <li><strong>Pricing:</strong> <strong>500 PQSOL</strong> for names of 5 or more characters; <strong>2,500 PQSOL</strong> for short 1–4 character names.</li>
+                  <li><strong>80% fee burn:</strong> 80% of every registration fee transfers to <code>BurnSink</code> and 20% transfers to the protocol treasury.</li>
+                  <li><strong>Post-quantum compatible:</strong> The program never asserts <code>is_on_curve()</code>, so ML-DSA-44 PDA wallets register and own names just like Ed25519 wallets.</li>
                 </ul>
               `,
             },
             {
               slug: 'program-spec',
               title: 'PDAs & Account Layouts',
-              summary: 'Binary layouts for NamesConfig (140 B), NameRecord (122 B), and ReverseRecord (74 B).',
-              pills: ['PQNAME01', 'PQNAME02', 'PQNAME03'],
+              summary: 'Seeds and binary layouts for NamesConfig, NameRecord, and ReverseRecord.',
               keywords: 'edge-names NamesConfig NameRecord ReverseRecord binary offsets',
               body: `
-                <h2>PDAs</h2>
+                <h2>Accounts &amp; PDAs</h2>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>Account</th><th>Seeds</th><th>Disc / Size</th></tr></thead>
+                    <thead><tr><th>Account</th><th>PDA Seeds</th><th>Size</th><th>Purpose</th></tr></thead>
                     <tbody>
-                      <tr><td><code>NamesConfig</code></td><td><code>[b"names-config"]</code></td><td><code>PQNAME01</code> · 140 B (<code>${C.namesConfig}</code>)</td></tr>
-                      <tr><td><code>NameRecord</code></td><td><code>[b"pq-name", lowercase_name_bytes]</code></td><td><code>PQNAME02</code> · 122 B</td></tr>
-                      <tr><td><code>ReverseRecord</code></td><td><code>[b"pq-reverse", target_pubkey(32)]</code></td><td><code>PQNAME03</code> · 74 B</td></tr>
+                      <tr><td><code>NamesConfig</code></td><td><code>[b"names-config"]</code></td><td>140 B (<code>PQNAME01</code>)</td><td>Stores authority, burn sink, treasury, fees, and total registrations/burn.</td></tr>
+                      <tr><td><code>NameRecord</code></td><td><code>[b"pq-name", lowercase_name]</code></td><td>122 B (<code>PQNAME02</code>)</td><td>Maps a <code>.pq</code> name to its <code>owner</code> and resolved <code>target</code> address.</td></tr>
+                      <tr><td><code>ReverseRecord</code></td><td><code>[b"pq-reverse", target_pubkey]</code></td><td>74 B (<code>PQNAME03</code>)</td><td>Maps an address back to its primary display name.</td></tr>
                     </tbody>
                   </table>
                 </div>
-                <h3><code>NameRecord</code> (122 B) &amp; <code>ReverseRecord</code> (74 B)</h3>
-                <p><code>NameRecord</code>: <code>[0..8] PQNAME02</code> · <code>[8..40] owner</code> · <code>[40..72] target</code> · <code>[72..80] registered_at (i64)</code> · <code>[80..88] updated_at (i64)</code> · <code>[88] name_len</code> · <code>[89..121] name[32]</code> · <code>[121] bump</code>.</p>
-                <p><code>ReverseRecord</code>: <code>[0..8] PQNAME03</code> · <code>[8..40] target</code> · <code>[40] name_len</code> · <code>[41..73] name[32]</code> · <code>[73] bump</code>. Reverse lookups are verified against the forward <code>NameRecord.target</code> so stale reverse records are ignored.</p>
+                <p>Reverse lookups always verify that the forward <code>NameRecord.target</code> still points to the queried address, so stale reverse records are automatically ignored if a name is transferred or repointed.</p>
               `,
             },
             {
               slug: 'instructions',
-              title: 'Instruction Reference (Tags 0–4)',
-              summary: 'RegisterName, UpdateTarget, TransferName, and SetReverse binary formats.',
-              pills: ['5 Instructions', 'SBPFv3'],
+              title: 'Instructions (Tags 0–4)',
+              summary: 'RegisterName, UpdateTarget, TransferName, and SetReverse formats.',
               keywords: 'RegisterName UpdateTarget TransferName SetReverse edge-names',
               body: `
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data</th><th>Accounts</th></tr></thead>
+                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th><th>Accounts</th></tr></thead>
                     <tbody>
-                      <tr><td><code>0</code></td><td><code>InitNamesConfig</code></td><td><code>[0, burn_sink(32), treasury(32), base_fee(u64), short_fee(u64), burn_bps(u16)]</code></td><td><code>authority(s,w), config(w), system</code></td></tr>
-                      <tr><td><code>1</code></td><td><code>RegisterName</code></td><td><code>[1, name_len(u8), name, target(32)]</code></td><td><code>payer(s,w), config(w), burn_sink(w), treasury(w), name_pda(w), system</code></td></tr>
-                      <tr><td><code>2</code></td><td><code>UpdateTarget</code></td><td><code>[2, name_len(u8), name, new_target(32)]</code></td><td><code>owner(s), config, name_pda(w)</code></td></tr>
-                      <tr><td><code>3</code></td><td><code>TransferName</code></td><td><code>[3, name_len(u8), name, new_owner(32)]</code></td><td><code>owner(s), config, name_pda(w)</code></td></tr>
-                      <tr><td><code>4</code></td><td><code>SetReverse</code></td><td><code>[4, name_len(u8), name]</code></td><td><code>owner(s,w), config, name_pda, reverse_pda(w), system</code></td></tr>
+                      <tr><td><code>0</code></td><td><code>InitNamesConfig</code></td><td><code>[0, burn_sink(32), treasury(32), base_fee(u64), short_fee(u64), burn_bps(u16)]</code></td><td>Authority (signer, writable), config PDA (writable), System Program.</td></tr>
+                      <tr><td><code>1</code></td><td><code>RegisterName</code></td><td><code>[1, name_len(u8), name_bytes, target(32)]</code></td><td>Payer/owner (signer, writable), config PDA, burn sink, treasury, name PDA (writable), System Program.</td></tr>
+                      <tr><td><code>2</code></td><td><code>UpdateTarget</code></td><td><code>[2, name_len(u8), name_bytes, new_target(32)]</code></td><td>Owner (signer), config PDA, name PDA (writable).</td></tr>
+                      <tr><td><code>3</code></td><td><code>TransferName</code></td><td><code>[3, name_len(u8), name_bytes, new_owner(32)]</code></td><td>Owner (signer), config PDA, name PDA (writable).</td></tr>
+                      <tr><td><code>4</code></td><td><code>SetReverse</code></td><td><code>[4, name_len(u8), name_bytes]</code></td><td>Owner (signer, writable), config PDA, name PDA, reverse PDA (writable), System Program.</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -918,14 +918,14 @@ const ix = buildCreateScheduleInstruction({
             },
             {
               slug: 'names-api',
-              title: 'Forward & Reverse Resolution API',
-              summary: 'Resolve .pq names and primary reverse handles over HTTP.',
-              pills: ['GET /api/names/resolve', 'GET /api/names/reverse'],
+              title: 'Resolution API',
+              summary: 'Resolve .pq names and look up primary reverse handles over HTTP.',
               keywords: 'names api resolve reverse lookup',
               body: `
-                <pre data-lang="shell · resolve .pq handle">curl -s https://pqsol.xyz/api/names/resolve/alice
+                <h2>Forward &amp; reverse lookups</h2>
+                <pre data-lang="shell">curl -s https://pqsol.xyz/api/names/resolve/alice
 curl -s https://pqsol.xyz/api/names/reverse/DHmqskJ6wuttWciVB8UyjpoHNYTHDSdHvLR4CtomEdAN</pre>
-                <p>After sending a <code>RegisterName</code> transaction directly from a custom client, optionally call <code>POST /api/names/index</code> with <code>{"name": "alice"}</code> to refresh the directory immediately.</p>
+                <p>If your app submits <code>RegisterName</code> directly via RPC, you can call <code>POST /api/names/index</code> with <code>{"name": "alice"}</code> so the directory reflects the registration immediately.</p>
               `,
             },
           ],
@@ -939,58 +939,56 @@ curl -s https://pqsol.xyz/api/names/reverse/DHmqskJ6wuttWciVB8UyjpoHNYTHDSdHvLR4
       label: 'PQScan',
       title: 'PQScan Explorer',
       kicker: 'BLOCK EXPLORER',
-      desc: 'Post-quantum block, V2 transaction, and account explorer with live ML-DSA-44 wire inspection and permanent SQLite archiving.',
+      desc: 'Inspect blocks, decoded V2 transactions, and archived receipts.',
       appHref: '/explorer',
       groups: [
         {
-          label: 'Explorer & Indexing',
+          label: 'Explorer Guide',
           pages: [
             {
               slug: 'overview',
-              title: 'Explorer Routes & Capabilities',
-              summary: 'Clean URLs for blocks, transactions, and accounts, plus Solscan-grade Overview/Summary sheets and byte-grid verification.',
-              pills: ['/explorer/block/:slot', '/explorer/tx/:sig', '/explorer/address/:addr'],
-              keywords: 'pqscan explorer block tx address solscan',
+              title: 'Explorer URLs & Views',
+              summary: 'Deep links for blocks, transactions, and addresses on PQScan.',
+              keywords: 'pqscan explorer block tx address',
               body: `
-                <h2>Canonical Explorer URLs</h2>
+                <h2>Direct URLs</h2>
+                <p><a href="/explorer">PQScan</a> gives every block, transaction, and account its own clean URL so you can link straight from wallets, bots, or social posts:</p>
                 <ul>
-                  <li><code>/explorer</code> — Live 200ms block strip, recent transactions, and quick jump shortcuts (Bridge Vault, Burn Sink, Program Registry).</li>
-                  <li><code>/explorer/block/:slot</code> — Slot overview, leader, epoch, rewards, compute units, programs invoked, and transaction list.</li>
-                  <li><code>/explorer/tx/:sig</code> — Decoded V0/V2 transaction, signer scheme badges, balance deltas, program logs, and interactive ML-DSA-44 byte-grid inspector.</li>
-                  <li><code>/explorer/address/:addr</code> — Native balance, owner, executable status, SPL token holdings, and signature history.</li>
+                  <li><code>/explorer</code>: Live 200ms block stream, recent transactions, and quick links to the bridge vault, burn sink, and program registry.</li>
+                  <li><code>/explorer/block/:slot</code>: Slot overview, block leader, epoch, rewards, compute units, invoked programs, and transaction table.</li>
+                  <li><code>/explorer/tx/:sig</code>: Decoded V0 or V2 transaction with balance changes, program logs, and client-side ML-DSA-44 verification.</li>
+                  <li><code>/explorer/address/:addr</code>: Native balance, account owner, SPL token holdings, and recent signature history.</li>
                 </ul>
               `,
             },
             {
               slug: 'v2-decoding',
-              title: 'V2 Wire Decoding & Verification',
-              summary: 'How PQScan parses 0x82 V2 wire payloads, extracts 1,312 B public keys & 2,420 B signatures, and verifies them in-browser.',
-              pills: ['0x82 Parser', 'In-Browser Verify', 'blake3'],
+              title: 'Client-Side V2 Verification',
+              summary: 'How PQScan parses 0x82 V2 wire bytes and verifies ML-DSA-44 signatures directly in your browser.',
               keywords: 'v2 decoding byte grid ml-dsa-44 verify pqscan wireBase64',
               body: `
-                <h2>Client-Side Cryptographic Verification</h2>
-                <p>For every V2 transaction, PQScan exposes the exact raw <code>wireBase64</code> bytes. The explorer parses the <code>0x82</code> header, slices out the message bytes and each typed signature (<code>0x00</code> Ed25519 or <code>0x01</code> ML-DSA-44), recomputes the <code>blake3</code> txid, and runs FIPS-204 verification directly in your browser (including a 1-click bit-flip tamper test).</p>
+                <h2>Independent cryptographic proof</h2>
+                <p>When you open any Transaction V2 on PQScan, the explorer fetches the raw <code>wireBase64</code> bytes rather than trusting a pre-computed "valid" flag. Right in your browser, it parses the <code>0x82</code> header, slices out the 1,312-byte public key and 2,420-byte signature, recomputes the BLAKE3 transaction ID, and runs FIPS-204 verification locally. You can even flip a single byte in the inspector to watch verification fail in real time.</p>
               `,
             },
             {
               slug: 'archive',
-              title: 'Permanent SQLite Archive',
-              summary: 'How PQScan preserves pruned historical blocks and V2 ML-DSA-44 transactions permanently in SQLite.',
-              pills: ['pq_tx_archive', 'tx_archive', 'Pruned-Slot Fallback'],
+              title: 'Permanent Historical Archive',
+              summary: 'How PQScan keeps pruned blocks and V2 receipts queryable long after validator ledger rotation.',
               keywords: 'sqlite archive pruned slot 165 pq_tx_archive permanent receipt',
               body: `
-                <h2>Surviving Validator Ledger Pruning</h2>
-                <p>High-speed 200ms validators prune older ledger slots to keep disk usage bounded. PQScan maintains two permanent SQLite archive tables (<code>pq_tx_archive</code> and <code>tx_archive</code>) storing full V2 wire bytes, decoded summaries, slots, and block times. When a client queries a pruned slot or txid via <code>/api/explorer/block/:slot</code> or <code>/api/explorer/tx/:sig</code>, the backend transparently falls back to the permanent archive.</p>
+                <h2>Surviving validator ledger pruning</h2>
+                <p>At ~5 blocks per second, validators prune older slots from local RocksDB to keep disk usage manageable. PQScan mirrors finalized transactions and V2 wire bytes into permanent SQLite archive tables (<code>tx_archive</code> and <code>pq_tx_archive</code>).</p>
+                <p>When you query an older block or transaction (such as genesis-era V2 proof slot <code>165</code>), the explorer transparently falls back to the archive so links never break.</p>
               `,
             },
             {
               slug: 'explorer-api',
-              title: 'Explorer REST API Reference',
-              summary: 'HTTP endpoints for recent blocks, block details, decoded transactions, address portfolios, and archived PQ receipts.',
-              pills: ['5 Endpoints', '300 req/min'],
+              title: 'Explorer REST API',
+              summary: 'HTTP endpoints for recent blocks, decoded transactions, addresses, and archived V2 proofs.',
               keywords: 'explorer api recent block tx address pq recent',
               body: `
-                <pre data-lang="shell · PQScan REST API">curl -s https://pqsol.xyz/api/explorer/recent
+                <pre data-lang="shell">curl -s https://pqsol.xyz/api/explorer/recent
 curl -s https://pqsol.xyz/api/explorer/block/165
 curl -s https://pqsol.xyz/api/explorer/tx/&lt;TXID_OR_SIG&gt;
 curl -s https://pqsol.xyz/api/explorer/address/${C.bridgeVault}
@@ -1006,54 +1004,52 @@ curl -s 'https://pqsol.xyz/api/pq/recent?limit=10'</pre>
     {
       id: 'pqnode',
       label: 'PQNode',
-      title: 'PQNode (Validators & RPC)',
-      kicker: 'NODE INFRASTRUCTURE',
-      desc: 'Run a non-voting PQSOL RPC node or voting Agave 5 validator with our 1-command Ubuntu installer.',
+      title: 'PQNode',
+      kicker: 'VALIDATORS & RPC NODES',
+      desc: 'Run a private PQSOL RPC node or voting validator.',
       appHref: '/network',
       groups: [
         {
-          label: 'Node Operations',
+          label: 'Running a Node',
           pages: [
             {
               slug: 'overview',
-              title: 'RPC Node vs Voting Validator',
-              summary: 'Join PQSOL Mainnet-0 consensus or host an unfiltered private JSON-RPC / WebSocket node.',
-              pills: ['Agave 5.0.0-alpha.2', 'Open Consensus', 'Ubuntu 22.04/24.04'],
+              title: 'RPC Node vs Validator',
+              summary: 'Choose between hosting a private non-voting RPC node or joining consensus as a voting validator.',
               keywords: 'pqnode validator rpc node join consensus agave 5',
               body: `
-                <h2>Anyone Can Join PQSOL Mainnet-0</h2>
-                <p>PQSOL is an open Agave 5 network. You can run either:</p>
+                <h2>Two node modes</h2>
+                <p>Anyone can run a PQSOL node on Ubuntu 22.04 or 24.04. Pick the mode that fits what you are doing:</p>
                 <ul>
-                  <li><strong>Non-Voting Full / RPC Node (default):</strong> Syncs full state from gossip &amp; snapshots, exposes local unfiltered HTTP (<code>:8899</code>) and WebSocket (<code>:8900</code>) RPC with zero rate limits, and needs zero <code>$PQSOL</code> stake.</li>
-                  <li><strong>Voting Validator:</strong> Participates in consensus, earns a proportional share of the <strong>70% Ecosystem Fee Loop</strong>, and accepts delegations from <a href="/docs/stakepq/overview">StakePQ</a> users.</li>
+                  <li><strong>Non-voting RPC node (default):</strong> Syncs full state from gossip and snapshots, exposes local HTTP (<code>:8899</code>) and WebSocket (<code>:8900</code>) RPC with no rate limits or method restrictions, and requires zero staked PQSOL.</li>
+                  <li><strong>Voting validator:</strong> Participates in consensus, accepts delegations from <a href="/docs/stakepq/overview">StakePQ</a> users, and earns a share of the 70% Ecosystem Fee Loop proportional to active stake.</li>
                 </ul>
               `,
             },
             {
               slug: 'join-script',
-              title: '1-Command join.sh Installer',
-              summary: 'Automated Ubuntu setup script: builds pinned Agave 5.0.0-alpha.2, creates keys, configures systemd, and joins gossip.',
-              pills: ['curl | sudo bash', 'Pinned Commit', 'Systemd'],
+              title: '1-Command Installer (join.sh)',
+              summary: 'Install pinned Agave 5, generate keys, configure systemd, and connect to PQSOL gossip in one command.',
               keywords: 'join.sh installer flags mode rpc validator ledger keys gossip-port',
               body: `
-                <h2>Quick Install</h2>
+                <h2>Quick install</h2>
                 <div class="docs-code-group" data-code-tabs>
-                  <pre data-tab="Non-Voting RPC (Default)">curl -fsSL https://pqsol.xyz/join.sh | sudo bash</pre>
+                  <pre data-tab="Private RPC Node (Default)">curl -fsSL https://pqsol.xyz/join.sh | sudo bash</pre>
                   <pre data-tab="Voting Validator">curl -fsSL https://pqsol.xyz/join.sh | sudo bash -s -- --mode validator</pre>
-                  <pre data-tab="Dry-Run / Config Only">curl -fsSL https://pqsol.xyz/join.sh | sudo bash -s -- --no-start</pre>
+                  <pre data-tab="Config Only (No Start)">curl -fsSL https://pqsol.xyz/join.sh | sudo bash -s -- --no-start</pre>
                 </div>
 
-                <h2>All <code>join.sh</code> CLI Options</h2>
+                <h2>Installer flags</h2>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>Flag</th><th>Default</th><th>Description</th></tr></thead>
+                    <thead><tr><th>Flag</th><th>Default</th><th>What it sets</th></tr></thead>
                     <tbody>
-                      <tr><td><code>--mode rpc|validator</code></td><td><code>rpc</code></td><td>Non-voting full/RPC node or voting validator</td></tr>
-                      <tr><td><code>--ledger &lt;dir&gt;</code></td><td><code>/var/lib/pqsol/ledger</code></td><td>NVMe ledger &amp; snapshot directory</td></tr>
-                      <tr><td><code>--keys &lt;dir&gt;</code></td><td><code>/var/lib/pqsol/keys</code></td><td>Identity &amp; vote account keypairs</td></tr>
-                      <tr><td><code>--gossip-port &lt;port&gt;</code></td><td><code>8201</code></td><td>Gossip TCP/UDP port (dynamic range auto-sets to <code>port+1..port+99</code>)</td></tr>
-                      <tr><td><code>--rpc-port &lt;port&gt;</code></td><td><code>8899</code></td><td>Local HTTP RPC port (WebSocket binds <code>rpc-port+1</code>)</td></tr>
-                      <tr><td><code>--no-start</code></td><td>off</td><td>Write keys, config, and <code>pqsol-node.service</code> without starting</td></tr>
+                      <tr><td><code>--mode rpc|validator</code></td><td><code>rpc</code></td><td>Non-voting RPC node or voting validator.</td></tr>
+                      <tr><td><code>--ledger &lt;dir&gt;</code></td><td><code>/var/lib/pqsol/ledger</code></td><td>Directory for ledger state and snapshots.</td></tr>
+                      <tr><td><code>--keys &lt;dir&gt;</code></td><td><code>/var/lib/pqsol/keys</code></td><td>Directory for validator identity and vote keypairs.</td></tr>
+                      <tr><td><code>--gossip-port &lt;port&gt;</code></td><td><code>8201</code></td><td>Gossip port (dynamic TPU/Turbine range uses <code>port+1..port+99</code>).</td></tr>
+                      <tr><td><code>--rpc-port &lt;port&gt;</code></td><td><code>8899</code></td><td>Local HTTP RPC port (WebSocket binds <code>rpc-port+1</code>).</td></tr>
+                      <tr><td><code>--no-start</code></td><td>off</td><td>Generate keys and systemd unit without enabling or starting the service.</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -1061,21 +1057,20 @@ curl -s 'https://pqsol.xyz/api/pq/recent?limit=10'</pre>
             },
             {
               slug: 'hardware-network',
-              title: 'Hardware & Firewall Specs',
-              summary: 'Recommended CPU, RAM, NVMe storage, and exact TCP/UDP ports required for PQSOL Mainnet-0.',
-              pills: ['12+ Cores', '32+ GiB RAM', '200+ GiB NVMe'],
+              title: 'Hardware & Firewall',
+              summary: 'Server sizing and exact TCP/UDP ports to open before starting your node.',
               keywords: 'hardware requirements cpu ram nvme ports firewall 8201 8202 8300',
               body: `
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>Resource</th><th>Recommended Minimum</th></tr></thead>
+                    <thead><tr><th>Requirement</th><th>Recommended Minimum</th></tr></thead>
                     <tbody>
-                      <tr><td>OS &amp; Arch</td><td>Ubuntu 22.04 / 24.04 LTS · <code>x86_64</code> or <code>aarch64</code></td></tr>
-                      <tr><td>CPU</td><td><code>12+</code> cores (higher clock speed improves 200ms replay)</td></tr>
-                      <tr><td>RAM</td><td><code>32+ GiB</code> (avoids snapshot replay OOM)</td></tr>
-                      <tr><td>Disk</td><td><code>200+ GiB</code> NVMe SSD</td></tr>
-                      <tr><td>Open Inbound Ports</td><td><code>8201/tcp+udp</code> (gossip) + <code>8202–8300/udp</code> (TPU / Turbine / Repair)</td></tr>
-                      <tr><td>Private Ports</td><td>Keep <code>8899</code> (RPC) and <code>8900</code> (WS) bound to <code>127.0.0.1</code> behind a firewall or reverse proxy</td></tr>
+                      <tr><td>Operating system</td><td>Ubuntu 22.04 or 24.04 LTS (<code>x86_64</code> or <code>aarch64</code>)</td></tr>
+                      <tr><td>CPU</td><td>12+ cores (higher single-thread clock speed helps 200ms replay)</td></tr>
+                      <tr><td>Memory</td><td>32+ GiB RAM</td></tr>
+                      <tr><td>Storage</td><td>200+ GiB NVMe SSD</td></tr>
+                      <tr><td>Public inbound ports</td><td><code>8201/tcp+udp</code> (gossip) and <code>8202–8300/udp</code> (TPU, Turbine, Repair)</td></tr>
+                      <tr><td>Local-only ports</td><td>Keep <code>8899</code> (RPC) and <code>8900</code> (WebSocket) bound to <code>127.0.0.1</code></td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -1083,15 +1078,14 @@ curl -s 'https://pqsol.xyz/api/pq/recent?limit=10'</pre>
             },
             {
               slug: 'validator-flags',
-              title: 'Manual agave-validator Flags',
-              summary: 'Exact agave-validator invocation with verified PQSOL genesis hash, shred version 5209, and gossip entrypoint.',
-              pills: ['Genesis Verified', 'Shred 5209', 'Agave 5'],
-              keywords: 'agave-validator flags entrypoint known-validator expected-genesis-hash shred-version',
+              title: 'Manual Build & Flags',
+              summary: 'Exact Agave 5 commit, genesis hash, shred version, and CLI flags for custom deployments.',
+              keywords: 'agave-validator flags entrypoint known-validator expected-genesis-hash shred-version commit',
               body: `
-                <h2>Pinned Network Constants</h2>
+                <h2>Network build constants</h2>
+                <p>If you prefer compiling Agave manually instead of using <code>join.sh</code>, build <code>agave-validator</code> <code>5.0.0-alpha.2</code> from commit <code>${C.agaveCommit}</code> and verify these parameters:</p>
                 <ul>
-                  <li><strong>Validator source:</strong> <a href="${C.agaveRepo}/commit/${C.agaveCommit}" target="_blank" rel="noopener"><code>socialitehermit/pqsol-agave@${C.agaveCommit}</code></a> (Agave <code>5.0.0-alpha.2</code> + SIMD-0772 ML-DSA-44 finality gate, <code>PQSOL_PQ_FINALITY=1</code>)</li>
-                  <li><strong>Entrypoint:</strong> <code data-live="entrypoint">${C.entrypoint}</code></li>
+                  <li><strong>Gossip entrypoint:</strong> <code data-live="entrypoint">${C.entrypoint}</code></li>
                   <li><strong>Known bootstrap validator:</strong> <code data-live="knownValidator">${C.knownVal}</code></li>
                   <li><strong>Expected genesis hash:</strong> <code data-live="genesis">${C.genesis}</code></li>
                   <li><strong>Expected shred version:</strong> <code data-live="shred">${C.shred}</code></li>
@@ -1135,21 +1129,20 @@ curl -s 'https://pqsol.xyz/api/pq/recent?limit=10'</pre>
             },
             {
               slug: 'operations',
-              title: 'Systemd, Snapshots & Monitoring',
-              summary: 'Managing pqsol-node.service, verifying catchup, checking gossip peers, and monitoring 200ms slot health.',
-              pills: ['systemd', 'catchup', 'Snapshots'],
+              title: 'Operations & Monitoring',
+              summary: 'Check systemd logs, verify slot catchup, and inspect gossip peers.',
               keywords: 'systemd journalctl catchup snapshots prune monitoring health',
               body: `
-                <h2>Day-2 Operations Commands</h2>
-                <pre data-lang="shell · systemd & catchup">sudo systemctl status pqsol-node
+                <h2>Day-2 commands</h2>
+                <pre data-lang="shell">sudo systemctl status pqsol-node
 sudo journalctl -u pqsol-node -f --no-pager
 
-# Verify your local node has caught up to PQSOL Mainnet-0
+# Confirm your node has caught up to the tip of the chain
 solana catchup /var/lib/pqsol/keys/validator-keypair.json --url http://127.0.0.1:8899
 
-# Check gossip peers & shred version
+# Inspect connected gossip peers and shred version
 solana gossip --url http://127.0.0.1:8899</pre>
-                <p>Snapshot downloads (<code>https://pqsol.xyz/snapshot.tar.bz2</code>) and genesis archive (<code>https://pqsol.xyz/genesis.tar.bz2</code>) are served directly from the bootstrap node during initial catchup.</p>
+                <p>Initial snapshots (<code>https://pqsol.xyz/snapshot.tar.bz2</code>) and genesis archives (<code>https://pqsol.xyz/genesis.tar.bz2</code>) are served automatically by the bootstrap validator during startup.</p>
               `,
             },
           ],

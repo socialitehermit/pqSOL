@@ -14,12 +14,17 @@ import {
   formatReturnLog,
 } from "../src/programs.js";
 
-test("isValidEdgenetTxSig accepts both base58 Ed25519 and 64-char hex V2 txids", () => {
+test("isValidEdgenetTxSig accepts both base58 64-byte Ed25519 and 64-char hex V2 txids", () => {
   assert.equal(
     isValidEdgenetTxSig("1eea833175ff49eb59f0d2e9bb7df21e3b427918a9b6c558abf711435c0b2be4"),
     true,
   );
-  assert.equal(isValidEdgenetTxSig("1".repeat(88)), true);
+  assert.equal(
+    isValidEdgenetTxSig("1EEA833175FF49EB59F0D2E9BB7DF21E3B427918A9B6C558ABF711435C0B2BE4"),
+    true,
+  );
+  assert.equal(isValidEdgenetTxSig(base58Encode(Buffer.alloc(64, 0x55))), true);
+  assert.equal(isValidEdgenetTxSig("1".repeat(88)), false);
   assert.equal(isValidEdgenetTxSig("1eea8331"), false);
   assert.equal(isValidEdgenetTxSig("OOOO".repeat(16)), false);
 });

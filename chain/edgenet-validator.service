@@ -8,7 +8,7 @@ Type=simple
 User=root
 WorkingDirectory=/var/lib/edgenet-l1
 Environment=PQSOL_PQ_FINALITY=1
-Environment=PQSOL_PQ_FINALITY_THRESHOLD_BPS=6000
+Environment=PQSOL_PQ_FINALITY_THRESHOLD_BPS=6667
 Environment=PQSOL_PQ_FINALITY_CERT_PATH=/var/lib/edgenet-l1/pq-finality-cert.json
 ExecStartPre=/bin/sh -c 'test -x /var/lib/edgenet-l1/bin/agave-validator && test -s /var/lib/edgenet-l1/ledger/genesis.bin && test -s /var/lib/edgenet-l1/keys/identity.json && test -s /var/lib/edgenet-l1/keys/vote.json'
 ExecStart=/var/lib/edgenet-l1/bin/agave-validator \

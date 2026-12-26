@@ -2,14 +2,14 @@
 # Live 2-validator (50% / 50% stake) cryptographic proof of PQSOL's
 # SIMD-0772-style ML-DSA-44 consensus finality gate in `pqsol-agave`.
 #
-# Proof #1 (50% + 50% = 100% >= 60%):
-#   Both validators start with equal 50% stake. Neither can reach the 60%
+# Proof #1 (50% + 50% = 100% >= 66.67%):
+#   Both validators start with equal 50% stake. Neither can reach the 66.67%
 #   ML-DSA-44 threshold alone. Proves both exchange 4-fragment `PQFV` ML-DSA-44
 #   votes over Votor QUIC, verify real FIPS-204 ML-DSA-44 signatures, root
 #   slots cleanly, and emit verified 2-signer ML-DSA-44 finality certificates.
 #
-# Proof #2 (50% < 60% gate enforcement):
-#   Kill Validator #2 -> remaining 50% stake CANNOT pass the 60% ML-DSA-44 gate.
+# Proof #2 (50% < 66.67% gate enforcement):
+#   Kill Validator #2 -> remaining 50% stake CANNOT pass the 66.67% ML-DSA-44 gate.
 #   Proves Validator #1 holds rooting (logging `HOLDING root`) until Validator #2
 #   returns with valid ML-DSA-44 finality votes, at which point rooting resumes!
 set -euo pipefail
@@ -82,7 +82,7 @@ cp -a "$WORK/v1-ledger/." "$WORK/v2-ledger/"
 
 start_v1() {
   PQSOL_PQ_FINALITY=1 \
-  PQSOL_PQ_FINALITY_THRESHOLD_BPS=6000 \
+  PQSOL_PQ_FINALITY_THRESHOLD_BPS=6667 \
   PQSOL_PQ_FINALITY_CERT_PATH="$WORK/v1-pq-cert.json" \
   RUST_LOG=info,agave_votor::pq_finality=info \
   "$AGAVE_BIN" \
@@ -112,7 +112,7 @@ start_v1() {
 
 start_v2() {
   PQSOL_PQ_FINALITY=1 \
-  PQSOL_PQ_FINALITY_THRESHOLD_BPS=6000 \
+  PQSOL_PQ_FINALITY_THRESHOLD_BPS=6667 \
   PQSOL_PQ_FINALITY_CERT_PATH="$WORK/v2-pq-cert.json" \
   RUST_LOG=info,agave_votor::pq_finality=info \
   "$AGAVE_BIN" \
@@ -149,7 +149,7 @@ get_root() {
     | python3 -c "import sys,json; print(json.load(sys.stdin).get('result',0))" 2>/dev/null || echo 0
 }
 
-echo "=== PROOF 1: Launching 2-Validator (50% / 50%) Cluster with 60% ML-DSA-44 Finality Gate ==="
+echo "=== PROOF 1: Launching 2-Validator (50% / 50%) Cluster with 66.67% ML-DSA-44 Finality Gate ==="
 start_v1
 for _ in $(seq 1 20); do
   if ! kill -0 "$V1_PID" 2>/dev/null; then
@@ -193,7 +193,7 @@ fi
 echo "PASS PROOF 1: 2-validator cluster rooted with 2-of-2 (100%) ML-DSA-44 finality!"
 cat "$WORK/v1-pq-cert.json"
 
-echo "=== PROOF 2: Stopping Validator #2 (50% < 60% threshold) -> Root MUST Halt ==="
+echo "=== PROOF 2: Stopping Validator #2 (50% < 66.67% threshold) -> Root MUST Halt ==="
 kill "$V2_PID" 2>/dev/null || true
 wait "$V2_PID" 2>/dev/null || true
 sleep 2
@@ -205,7 +205,7 @@ if (( ROOT_LATER > ROOT_AFTER_KILL + 1 )); then
   echo "FAILED Proof 2: V1 kept rooting with only 50% stake!"
   exit 1
 fi
-echo "PASS PROOF 2: V1 strictly refused to advance root with 50% < 60% ML-DSA-44 stake!"
+echo "PASS PROOF 2: V1 strictly refused to advance root with 50% < 66.67% ML-DSA-44 stake!"
 grep -i "HOLDING root" "$WORK/v1.log" | tail -n 3 || true
 
 echo "=== ALL 2-VALIDATOR ML-DSA-44 CONSENSUS FINALITY PROOFS PASSED ==="

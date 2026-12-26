@@ -11,6 +11,7 @@ import { DB_PATH } from "./config.js";
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = FULL;
 PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
 
@@ -187,6 +188,16 @@ CREATE TABLE IF NOT EXISTS epoch_payout_batches (
   tx_id TEXT NOT NULL,
   sent_at INTEGER NOT NULL,
   PRIMARY KEY (epoch, batch_index)
+);
+
+CREATE TABLE IF NOT EXISTS xmss_used_leaves (
+  root_hex TEXT NOT NULL,
+  leaf_idx INTEGER NOT NULL,
+  return_tx_sig TEXT NOT NULL,
+  digest_hex TEXT NOT NULL,
+  sig_base64 TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (root_hex, leaf_idx)
 );
 
 CREATE TABLE IF NOT EXISTS meta (
@@ -1252,5 +1263,72 @@ export function listEpochPayoutBatches(epoch, db = getDb()) {
     )
     .all(key)
     .map(mapEpochPayoutBatch);
+}
+
+/* ------------------------------------------------------------------ */
+/* xmss_used_leaves (persistent authority XMSS one-time leaf ledger)   */
+/* ------------------------------------------------------------------ */
+
+export function getAuthorityUsedXmssLeaves(rootHex, db = getDb()) {
+  const root = String(rootHex ?? "").trim().toLowerCase();
+  if (!root) return new Set();
+  const rows = db
+    .prepare("SELECT leaf_idx FROM xmss_used_leaves WHERE root_hex = ?")
+    .all(root);
+  return new Set(rows.map((row) => Number(row.leaf_idx)));
+}
+
+export function findAuthorityXmssSigByDigest(
+  rootHex,
+  returnTxSig,
+  digestHex,
+  db = getDb(),
+) {
+  const root = String(rootHex ?? "").trim().toLowerCase();
+  const sig = String(returnTxSig ?? "").trim();
+  const digest = String(digestHex ?? "").trim().toLowerCase();
+  if (!root || !sig || !digest) return null;
+  const row = db
+    .prepare(
+      `SELECT root_hex, leaf_idx, return_tx_sig, digest_hex, sig_base64, created_at
+         FROM xmss_used_leaves
+        WHERE root_hex = ? AND return_tx_sig = ? AND digest_hex = ?
+        LIMIT 1`,
+    )
+    .get(root, sig, digest);
+  if (!row) return null;
+  return {
+    rootHex: row.root_hex,
+    leafIdx: Number(row.leaf_idx),
+    returnTxSig: row.return_tx_sig,
+    digestHex: row.digest_hex,
+    sigBase64: row.sig_base64,
+    createdAt: Number(row.created_at),
+  };
+}
+
+export function recordAuthorityXmssLeaf(
+  { rootHex, leafIdx, returnTxSig, digestHex, sigBase64, createdAt = nowMs() },
+  db = getDb(),
+) {
+  const root = String(rootHex ?? "").trim().toLowerCase();
+  const sig = String(returnTxSig ?? "").trim();
+  const digest = String(digestHex ?? "").trim().toLowerCase();
+  if (!root || !Number.isInteger(leafIdx) || leafIdx < 0 || !sig || !digest || !sigBase64) {
+    throw new TypeError("invalid xmss_used_leaves record");
+  }
+  db.prepare(
+    `INSERT INTO xmss_used_leaves
+       (root_hex, leaf_idx, return_tx_sig, digest_hex, sig_base64, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(root, leafIdx, sig, digest, String(sigBase64), Number(createdAt));
+  return {
+    rootHex: root,
+    leafIdx,
+    returnTxSig: sig,
+    digestHex: digest,
+    sigBase64: String(sigBase64),
+    createdAt: Number(createdAt),
+  };
 }
 

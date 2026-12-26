@@ -1236,6 +1236,27 @@ export function decodeAmmInstructionData(data) {
       amountLamports: buffer.readBigUInt64LE(1),
     };
   }
+  if (tag === AMM_IX.UPDATE_MARKET_CONFIG) {
+    if (buffer.length !== AMM_UPDATE_CONFIG_DATA_SIZE) {
+      throw invalid(
+        `UpdateMarketConfig data must be ${AMM_UPDATE_CONFIG_DATA_SIZE} bytes`,
+      );
+    }
+    const paused = buffer[29];
+    if (paused > 1) {
+      throw invalid("UpdateMarketConfig paused must be 0 or 1");
+    }
+    return {
+      tag,
+      tagName: "UpdateMarketConfig",
+      launchFeeLamports: buffer.readBigUInt64LE(1),
+      tradeFeeBps: buffer.readUInt16LE(9),
+      burnShareBps: buffer.readUInt16LE(11),
+      graduationEdgeLamports: buffer.readBigUInt64LE(13),
+      virtualEdgeLamports: buffer.readBigUInt64LE(21),
+      paused,
+    };
+  }
   if (tag === AMM_TAG_ROTATE_AUTHORITY) {
     if (buffer.length !== AMM_ROTATE_AUTHORITY_DATA_SIZE) {
       throw invalid(

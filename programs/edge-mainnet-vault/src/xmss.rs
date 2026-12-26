@@ -20,6 +20,10 @@ pub const WOTS_L: usize = WOTS_L1 + WOTS_L2; // 67
 pub const HASH_BYTES: usize = 32;
 pub const MERKLE_HEIGHT: usize = 10;
 pub const MAX_LEAVES: u32 = 1 << MERKLE_HEIGHT; // 1024
+/// Reserve the top 8 leaves (1016..1023) strictly for ExecuteRotateRoots so
+/// ExecuteUnlock can never exhaust the tree and brick key rotation.
+pub const RESERVED_ROTATE_LEAVES: u32 = 8;
+pub const MAX_UNLOCK_LEAVES: u32 = MAX_LEAVES - RESERVED_ROTATE_LEAVES; // 1016
 pub const XMSS_SIG_BYTES: usize = 4 + (WOTS_L * HASH_BYTES) + (MERKLE_HEIGHT * HASH_BYTES); // 2468
 
 pub const DOMAIN_CHAIN: &[u8] = b"PQSOL_XMSS_CHAIN";

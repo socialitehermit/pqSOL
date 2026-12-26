@@ -1,4 +1,5 @@
-/* PQSOL Developer Docs — Core Protocol & RPC/SDK tabs (100% verified from live source). */
+/* PQSOL Developer Docs — Unified "PQSOL" Tab (Get Started, Core Concepts, APIs & RPC, SDKs & Tooling).
+ * Written clearly for human engineers, backed 100% by live codebase behavior. */
 (() => {
   window.PQSOL_DOCS_TABS = window.PQSOL_DOCS_TABS || [];
 
@@ -7,579 +8,555 @@
     ws: 'wss://pqsol.xyz/rpc',
     genesis: '5CBW3bqeDjRyN49hdLoCycZGhUgTRcwBw3PZgkmd1yCF',
     shred: '5209',
-    agaveCommit: '5405d4ec0fa881ade66c0d1fa3a4273300b04924',
-    agaveRepo: 'https://github.com/socialitehermit/pqsol-agave',
     entrypoint: 'pqsol.xyz:8201',
     knownVal: 'CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb',
     mainnetMint: 'kDSSosY1N6kYikrfgfLUnE587xqgXKZtdKjeXAupump',
     bridgeProg: 'ASQwY8JA3ieFwCwZQ16Ux4WUpTrn9CyoZjUSTuxXbq1V',
     bridgeVault: '5YXCMi8wod6adkCQbveQiKeXqmPubw8hghtK4VioMfbC',
-    bridgeConfig: 'Bri8puQyC3qKG7gLwocjDJXpdkDjf2dxRaZdAaPSGDHG',
     mainnetVaultProg: '56j7apaSE8wDSJBNuCSFavNEPAeYFEn6WTWXLFus8ABC',
     ammProg: '6KVLS1MCAWVFaVvEKWT7YePB93QcFiP4aRnJCNMAp35K',
-    ammConfig: 'HvSGaFCBCnzctLKRQq5EMqB9x7PkHYk1CPAqT262apji',
     burnSink: '5QJEtH3ZZYzsgqruUA5QhjsmfwyGGKj2UH7jxyXVFuXd',
     treasury: 'F5rGNALvz9aSLXTts11Sw7sbhLMBb6sHP12Vqupjg8yh',
     escrowProg: '6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS',
     namesProg: '8GnTdD3aTFvvfZZtVmSqvkq9W2CVWLvgoxkY8dki9ZSE',
-    namesConfig: 'Dw3azdBEgH46NJ4mFYQCLLWRsNCj2PU97JuWRddicHAM',
-    stakingPool: 'DHmqskJ6wuttWciVB8UyjpoHNYTHDSdHvLR4CtomEdAN',
-    grantsWallet: '9SmCyd1TBA7ysXCVi3BCdwM2CDHaUitGZjkTpvHPtrYQ',
-    foundationWallet: '1479c5ep2ycYTZmHRcUEosLn6Lzpg2J24HPhg2tdYcS',
-    bootstrapVote: 'g4Jd7B3a1gDtRuFbYytEPngwdS7Ryva9VwtUygXToRR',
   };
 
-  window.PQSOL_DOCS_TABS.push(
-    {
-      id: 'core',
-      label: 'Core',
-      title: 'PQSOL Core Protocol',
-      kicker: 'PROTOCOL SPECIFICATION',
-      desc: 'Agave 5 architecture, SIMD-0759 ML-DSA-44 Transaction V2 wire format, SBPFv3 programs, and tokenomics.',
-      appHref: null,
-      groups: [
-        {
-          label: 'Introduction',
-          pages: [
-            {
-              slug: 'getting-started',
-              title: 'Overview & Architecture',
-              summary: 'Independent Slot-0 Agave 5 L1 with 200ms slots, native FIPS-204 ML-DSA-44 V2 transactions, SBPFv3 programs, and zero inflation.',
-              pills: ['Agave 5.0.0-alpha.2', 'SIMD-0759 V2', 'ML-DSA-44', 'SBPFv3', '0% Inflation'],
-              keywords: 'overview intro architecture agave 5 post quantum solana slot 0 genesis',
-              body: `
-                <div class="docs-endpoint-bar" aria-label="Live PQSOL endpoints">
-                  <div class="docs-endpoint-cell">
-                    <div>
-                      <small>Public JSON-RPC · Keyless</small>
-                      <code data-live="rpc">${C.rpc}</code>
-                    </div>
-                    <button type="button" class="docs-copy-btn" data-copy-live="rpc">Copy</button>
+  window.PQSOL_DOCS_TABS.push({
+    id: 'pqsol',
+    label: 'PQSOL',
+    title: 'PQSOL Documentation',
+    kicker: 'CHAIN & DEVELOPER DOCS',
+    desc: 'Architecture, post-quantum transactions, RPC APIs, and SDKs.',
+    appHref: null,
+    groups: [
+      {
+        label: 'Get Started',
+        pages: [
+          {
+            slug: 'overview',
+            title: 'Overview',
+            summary: 'How PQSOL works, how it connects to Solana Mainnet, and how to start building.',
+            keywords: 'overview intro architecture agave 5 post quantum solana genesis pqsol',
+            body: `
+              <div class="docs-endpoint-bar" aria-label="Public PQSOL endpoints">
+                <div class="docs-endpoint-cell">
+                  <div>
+                    <small>Public JSON-RPC (no API key)</small>
+                    <code data-live="rpc">${C.rpc}</code>
                   </div>
-                  <div class="docs-endpoint-cell">
-                    <div>
-                      <small>WebSocket PubSub · 200ms</small>
-                      <code data-live="ws">${C.ws}</code>
-                    </div>
-                    <button type="button" class="docs-copy-btn" data-copy-live="ws">Copy</button>
+                  <button type="button" class="docs-copy-btn" data-copy-live="rpc">Copy</button>
+                </div>
+                <div class="docs-endpoint-cell">
+                  <div>
+                    <small>WebSocket PubSub</small>
+                    <code data-live="ws">${C.ws}</code>
                   </div>
+                  <button type="button" class="docs-copy-btn" data-copy-live="ws">Copy</button>
                 </div>
+              </div>
 
-                <div class="docs-cards">
-                  <a class="docs-card" href="/docs/core/quickstart">
-                    <span class="docs-card-num">01 · QUICKSTART</span>
-                    <strong>First PQ Transaction</strong>
-                    <span>Verify genesis, derive an ML-DSA-44 address, and submit a finalized V2 transaction in 60 seconds.</span>
-                  </a>
-                  <a class="docs-card" href="/docs/core/transactions-v2">
-                    <span class="docs-card-num">02 · WIRE SPEC</span>
-                    <strong>Transaction V2 (SIMD-0759)</strong>
-                    <span>Byte-level layout of 0x82 V2 messages, 3,734-byte ML-DSA-44 typed signatures, and blake3 txids.</span>
-                  </a>
-                  <a class="docs-card" href="/docs/rpc/http-methods">
-                    <span class="docs-card-num">03 · PLAYGROUND</span>
-                    <strong>Live JSON-RPC Reference</strong>
-                    <span>All 37 allowed HTTP methods, 10 WebSocket PubSub streams, and an interactive live RPC tester.</span>
-                  </a>
-                </div>
+              <h2>What PQSOL is</h2>
+              <p>PQSOL is an independent Layer-1 blockchain running the Solana Virtual Machine on Agave 5. Blocks finalize on ~200ms slots, smart contracts compile to Rust SBPFv3 bytecode, and accounts can sign transactions natively with <strong>ML-DSA-44</strong> (the NIST FIPS-204 post-quantum lattice signature standard) alongside standard Ed25519 keys.</p>
+              <p>If you have built on Solana before, you already know most of this stack. Accounts, Program Derived Addresses (PDAs), SPL tokens, the Stake Program, the Solana CLI, and <code>@solana/web3.js</code> all work the same way. What PQSOL adds is a live production chain where post-quantum signatures, larger 4.9 KB transactions, and Ed25519-to-lattice wallet upgrades run under real consensus today.</p>
 
-                <h2>What PQSOL Is</h2>
-                <p>PQSOL (<code>$PQSOL</code>) is an independent Layer-1 blockchain launched from Slot 0 on <strong><a href="${C.agaveRepo}" target="_blank" rel="noopener">pqsol-agave</a></strong> (Agave 5.0.0-alpha.2 fork at commit <code>${C.agaveCommit}</code>). It runs the Solana SVM and SBPFv3 execution environment with <strong>all three post-quantum layers live</strong>: native <strong>FIPS-204 ML-DSA-44</strong> user &amp; admin transactions (SIMD-0759 V2), a SIMD-0772 auxiliary <strong>ML-DSA-44 consensus finality gate</strong> requiring &ge; 60% epoch stake before any validator roots a slot, and a standalone immutable <strong>2-of-2 XMSS-SHA256 Mainnet PDA Vault</strong> for 1:1 bridging — with 200ms slot cadence, fixed 1,000,000,000 supply, 0% inflation, and zero faucet.</p>
-                <p>PQSOL is designed as a live, production post-quantum testing ground and L1 ecosystem built alongside Solana. Existing Solana tooling (<code>@solana/web3.js</code>, SPL Token, Stake Program, Wallet Standard, Solana CLI) works out of the box, while Transaction V2 lets any account sign natively with lattice-based ML-DSA-44 keys or execute atomic Ed25519-to-ML-DSA-44 migrations.</p>
+              <h2>How the two-chain supply works</h2>
+              <p>PQSOL has a fixed supply of <strong>1,000,000,000 PQSOL</strong>, 0% inflation, and no faucet. There is only one asset across both chains:</p>
+              <ol>
+                <li>On <strong>Solana Mainnet</strong>, PQSOL exists as a 6-decimal SPL token.</li>
+                <li>On the <strong>PQSOL L1</strong>, all 1,000,000,000 native PQSOL (9 decimals) were placed into the TorusBridge vault at genesis.</li>
+                <li>When you deposit SPL PQSOL on Solana Mainnet via <a href="/bridge">TorusBridge</a>, the bridge locks your SPL tokens in a post-quantum vault and releases the exact same amount of native PQSOL on the L1. Returning works in reverse at a fixed 1:1 ratio.</li>
+              </ol>
 
-                <h2>Protocol Parameters at a Glance</h2>
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Parameter</th><th>PQSOL Mainnet-0 Value</th><th>Notes</th></tr></thead>
-                    <tbody>
-                      <tr><td>Validator client</td><td><code>pqsol-agave</code> (Agave 5.0.0-alpha.2)</td><td><a href="${C.agaveRepo}/commit/${C.agaveCommit}" target="_blank" rel="noopener"><code>5405d4ec…b04924</code></a> · SIMD-0759 V2 + SIMD-0772 ML-DSA-44 finality gate (&ge; 60% stake)</td></tr>
-                      <tr><td>Native gas coin</td><td><code>$PQSOL</code> (9 decimals)</td><td><code>1 PQSOL = 1,000,000,000</code> lamports</td></tr>
-                      <tr><td>Solana Mainnet twin</td><td><code>$PQSOL</code> SPL (6 decimals)</td><td>Fixed <code>1,000,000,000</code> supply · 1:1 via TorusBridge</td></tr>
-                      <tr><td>Signature schemes</td><td><code>ML-DSA-44</code> (0x01) + <code>Ed25519</code> (0x00)</td><td>Mixed/dual-key V2 transactions supported natively</td></tr>
-                      <tr><td>Slot cadence</td><td><code>~200 ms</code></td><td>48M CU/slot · ~10,300 theoretical TPS capacity</td></tr>
-                      <tr><td>Inflation schedule</td><td><code>0.0%</code> (<code>--inflation none</code>)</td><td>Staking funded by the 70 / 27 / 3 Ecosystem Fee Loop</td></tr>
-                      <tr><td>Program ISA</td><td><code>SBPFv3</code> (<code>e_flags = 3</code>)</td><td>Compiled with <code>cargo-build-sbf --arch v3</code></td></tr>
-                      <tr><td>Genesis hash</td><td><code data-live="genesis">${C.genesis}</code></td><td>Shred version <code data-live="shred">${C.shred}</code></td></tr>
-                    </tbody>
-                  </table>
-                </div>
+              <div class="docs-cards">
+                <a class="docs-card" href="/docs/pqsol/quickstart">
+                  <span class="docs-card-num">01 · QUICKSTART</span>
+                  <strong>Send your first PQ transaction</strong>
+                  <span>Verify the chain, derive an ML-DSA-44 keypair, send a transfer, and read the block back.</span>
+                </a>
+                <a class="docs-card" href="/docs/pqsol/transactions-v2">
+                  <span class="docs-card-num">02 · DEEP DIVE</span>
+                  <strong>Transaction V2 &amp; ML-DSA-44</strong>
+                  <span>Learn why post-quantum signatures need a new packet format and how validators verify them.</span>
+                </a>
+                <a class="docs-card" href="/docs/pqsol/http-rpc">
+                  <span class="docs-card-num">03 · LIVE RPC</span>
+                  <strong>JSON-RPC &amp; Playground</strong>
+                  <span>Run real RPC queries against PQSOL right in your browser and inspect every supported method.</span>
+                </a>
+              </div>
 
-                <h2>Ecosystem Architecture (9 Protocols)</h2>
-                <p>Use the top documentation tabs to dive into any protocol's binary account layouts, instruction discriminators, PDA seeds, REST endpoints, and SDK examples:</p>
-                <div class="docs-cards">
-                  <a class="docs-card" href="/docs/lattice-wallet/overview"><span class="docs-card-num">CUSTODY</span><strong>Lattice Wallet</strong><span>ML-DSA-44 browser keystore (PBKDF2 600k + AES-256-GCM) &amp; Wallet Standard.</span></a>
-                  <a class="docs-card" href="/docs/torus-bridge/overview"><span class="docs-card-num">BRIDGE</span><strong>TorusBridge</strong><span>1:1 Solana Mainnet ↔ PQSOL bridge with XMSS-SHA256 Mainnet vault.</span></a>
-                  <a class="docs-card" href="/docs/locuspad/overview"><span class="docs-card-num">LAUNCHPAD</span><strong>LocusPad</strong><span>Fair-launch 1B fixed-supply tokens with 500k $PQSOL automatic graduation.</span></a>
-                  <a class="docs-card" href="/docs/basisdex/overview"><span class="docs-card-num">DEX / AMM</span><strong>BasisDEX</strong><span>Constant-product native $PQSOL AMM with 80% fee burn and locked pools.</span></a>
-                  <a class="docs-card" href="/docs/latch/overview"><span class="docs-card-num">ESCROW</span><strong>Latch</strong><span>Time, slot, and balance-gated conditional $PQSOL schedules.</span></a>
-                  <a class="docs-card" href="/docs/stakepq/overview"><span class="docs-card-num">STAKING</span><strong>StakePQ</strong><span>Zero-inflation native delegation backed by the 70/27/3 fee loop.</span></a>
-                  <a class="docs-card" href="/docs/pqns/overview"><span class="docs-card-num">IDENTITY</span><strong>PQNS</strong><span>On-chain .pq handles &amp; reverse records compatible with ML-DSA-44 PDAs.</span></a>
-                  <a class="docs-card" href="/docs/pqscan/overview"><span class="docs-card-num">EXPLORER</span><strong>PQScan</strong><span>Block/tx/address explorer with V2 byte decoding and permanent SQLite archive.</span></a>
-                  <a class="docs-card" href="/docs/pqnode/overview"><span class="docs-card-num">INFRASTRUCTURE</span><strong>PQNode</strong><span>1-command join.sh installer for non-voting RPC nodes &amp; validators.</span></a>
-                </div>
-              `,
-            },
-            {
-              slug: 'quickstart',
-              title: 'Quickstart (60s)',
-              summary: 'Verify the live genesis hash, derive a deterministic ML-DSA-44 keypair, send a V2 transaction, and inspect its wire bytes.',
-              pills: ['Node 20+', 'Zero-Dep', 'Live RPC'],
-              keywords: 'quickstart tutorial first transaction curl sdk ml-dsa-44 verify genesis',
-              body: `
-                <h2>1. Verify Chain Identity via JSON-RPC</h2>
-                <p>Before signing any transaction or bridging funds, always verify the endpoint's genesis hash matches <code>${C.genesis}</code> and inspect the latest finalized slot:</p>
-                <div class="docs-code-group" data-code-tabs>
-                  <pre data-tab="curl">curl -s ${C.rpc} \\
+              <h2>Key differences from Solana Mainnet</h2>
+              <div class="docs-table-wrap">
+                <table class="docs-table">
+                  <thead><tr><th>Topic</th><th>Solana Mainnet</th><th>PQSOL L1</th></tr></thead>
+                  <tbody>
+                    <tr><td><strong>Account signatures</strong></td><td>Ed25519 only (64 bytes)</td><td>ML-DSA-44 (2,420 bytes) and Ed25519 (64 bytes), including mixed signers in one transaction</td></tr>
+                    <tr><td><strong>Consensus finality</strong></td><td>Classical BLS / Ed25519</td><td>Auxiliary FIPS-204 ML-DSA-44 finality gate (&ge; 66.67% epoch stake) in open-source <a href="https://github.com/socialitehermit/pqsol-agave" target="_blank" rel="noopener"><code>pqsol-agave</code></a></td></tr>
+                    <tr><td><strong>Max transaction size</strong></td><td>1,232 bytes (V0)</td><td>4,928 bytes (Transaction V2 across 4 shreds)</td></tr>
+                    <tr><td><strong>Slot time</strong></td><td>~400 ms</td><td>~200 ms on Agave 5</td></tr>
+                    <tr><td><strong>Inflation</strong></td><td>Inflationary staking rewards</td><td>0% inflation; staking rewards come from the 70 / 27 / 3 Ecosystem Fee Loop</td></tr>
+                    <tr><td><strong>Transaction IDs (V2)</strong></td><td>First Ed25519 signature</td><td>BLAKE3 hash of the unsigned message bytes (immune to signature malleability)</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h2>Ecosystem applications</h2>
+              <p>Every native application on PQSOL has its own documentation tab at the top of this page:</p>
+              <div class="docs-cards">
+                <a class="docs-card" href="/docs/lattice-wallet/overview"><span class="docs-card-num">WALLET</span><strong>Lattice Wallet</strong><span>Encrypted browser keystore for ML-DSA-44 keys plus Phantom and Solflare support.</span></a>
+                <a class="docs-card" href="/docs/torus-bridge/overview"><span class="docs-card-num">BRIDGE</span><strong>TorusBridge</strong><span>1:1 bridge with a 2-of-2 ML-DSA-44 L1 program and a 2-of-2 XMSS Mainnet vault.</span></a>
+                <a class="docs-card" href="/docs/locuspad/overview"><span class="docs-card-num">LAUNCHPAD</span><strong>LocusPad</strong><span>Fair-launch 1B fixed-supply tokens with automatic graduation at 500,000 PQSOL.</span></a>
+                <a class="docs-card" href="/docs/basisdex/overview"><span class="docs-card-num">DEX</span><strong>BasisDEX</strong><span>Constant-product pools paired against native PQSOL with 80% swap fee burn.</span></a>
+                <a class="docs-card" href="/docs/latch/overview"><span class="docs-card-num">ESCROW</span><strong>Latch</strong><span>Lock PQSOL until a target timestamp, slot number, or recipient balance is met.</span></a>
+                <a class="docs-card" href="/docs/stakepq/overview"><span class="docs-card-num">STAKING</span><strong>StakePQ</strong><span>Delegate PQSOL to validators and earn a pro-rata share of protocol fees.</span></a>
+                <a class="docs-card" href="/docs/pqns/overview"><span class="docs-card-num">NAMES</span><strong>PQNS</strong><span>Permanent .pq handles and reverse records that work with off-curve ML-DSA-44 addresses.</span></a>
+                <a class="docs-card" href="/docs/pqscan/overview"><span class="docs-card-num">EXPLORER</span><strong>PQScan</strong><span>Block, transaction, and account explorer with live V2 byte-grid verification.</span></a>
+                <a class="docs-card" href="/docs/pqnode/overview"><span class="docs-card-num">INFRASTRUCTURE</span><strong>PQNode</strong><span>Run your own private RPC node or voting validator with one Ubuntu command.</span></a>
+              </div>
+            `,
+          },
+          {
+            slug: 'quickstart',
+            title: 'Quickstart',
+            summary: 'Verify the live network, generate an ML-DSA-44 keypair, send a post-quantum transfer, and read it back.',
+            keywords: 'quickstart tutorial first transaction curl sdk ml-dsa-44 verify genesis',
+            body: `
+              <h2>Prerequisites</h2>
+              <p>You can query the public RPC immediately with no API key. To run the JavaScript examples below, use Node.js 20+ (or Node.js 22.5+ if installing <code>@pqsol/sdk</code>).</p>
+
+              <h2>1. Verify the network identity</h2>
+              <p>Before signing any transaction, ask the RPC for the genesis hash. Verifying the genesis hash confirms you are talking to PQSOL and not a misconfigured endpoint.</p>
+              <div class="docs-code-group" data-code-tabs>
+                <pre data-tab="curl">curl -s ${C.rpc} \\
   -H 'Content-Type: application/json' \\
   -d '{"jsonrpc":"2.0","id":1,"method":"getGenesisHash","params":[]}'</pre>
-                  <pre data-tab="JavaScript">const res = await fetch('${C.rpc}', {
+                <pre data-tab="JavaScript">const res = await fetch('${C.rpc}', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getGenesisHash', params: [] }),
 });
 const { result } = await res.json();
-if (result !== '${C.genesis}') throw new Error('Genesis mismatch: ' + result);
-console.log('Verified PQSOL mainnet-0:', result);</pre>
-                  <pre data-tab="Solana CLI">solana config set --url ${C.rpc}
+console.log('Genesis hash:', result);</pre>
+                <pre data-tab="Solana CLI">solana config set --url ${C.rpc}
 solana genesis-hash
 solana slot --commitment finalized</pre>
-                </div>
+              </div>
+              <p>You should get back <code>${C.genesis}</code>.</p>
 
-                <h2>2. Derive a Post-Quantum ML-DSA-44 Keypair</h2>
-                <p>Every ML-DSA-44 keypair is deterministically derived from a 32-byte seed using domain-separated SHA-256 and FIPS-204 KeyGen, producing a 1,312-byte public key, 2,560-byte secret key, and a 32-byte System-Program PDA address:</p>
-                <pre data-lang="javascript · @pqsol/sdk">import { randomBytes } from 'node:crypto';
-import { deriveMlDsa44Keypair, PqsolClient } from '@pqsol/sdk';
+              <h2>2. Generate a post-quantum keypair</h2>
+              <p>An ML-DSA-44 keypair is derived from a 32-byte random seed. Store that seed offline in a password manager or hardware backup; anyone holding those 32 bytes controls the account.</p>
+              <pre data-lang="javascript">import { randomBytes } from 'node:crypto';
+import { deriveMlDsa44Keypair } from '@pqsol/sdk';
 
-const seed32 = randomBytes(32); // back this up offline!
-const keypair = deriveMlDsa44Keypair(seed32);
+const seed = randomBytes(32);
+const keypair = deriveMlDsa44Keypair(seed);
 
-console.log('PQSOL ML-DSA-44 address:', keypair.addressBase58);
-console.log('PDA bump:', keypair.bump);
-console.log('Public key bytes:', keypair.publicKey.length); // 1312</pre>
+console.log('Address:', keypair.addressBase58);
+console.log('Public key:', keypair.publicKey.length, 'bytes'); // 1312
+console.log('PDA bump:', keypair.bump);</pre>
 
-                <h2>3. Send a Native V2 ML-DSA-44 Transfer</h2>
-                <p>Once your address holds native <code>$PQSOL</code> (bridged 1:1 from Solana Mainnet via <a href="/docs/torus-bridge/overview">TorusBridge</a>), send a native transfer signed directly by ML-DSA-44:</p>
-                <pre data-lang="javascript · @pqsol/sdk">const client = new PqsolClient('${C.rpc}');
+              <h2>3. Fund your wallet and send a V2 transfer</h2>
+              <p>PQSOL has no faucet. Bridge PQSOL 1:1 from Solana Mainnet via <a href="/bridge">TorusBridge</a> (or send from an existing PQSOL wallet), then submit a transfer signed with ML-DSA-44:</p>
+              <pre data-lang="javascript">import { PqsolClient } from '@pqsol/sdk';
+
+const client = new PqsolClient('${C.rpc}');
 const recipient = 'DHmqskJ6wuttWciVB8UyjpoHNYTHDSdHvLR4CtomEdAN';
 
-// 0.1 PQSOL = 100,000,000 lamports (9 decimals)
+// Native PQSOL uses 9 decimals (1 PQSOL = 1,000,000,000 lamports)
 const sent = await client.sendTransferPq(keypair, recipient, 100_000_000n);
-console.log('V2 blake3 txid:', sent.txid);
-console.log('Wire size:', sent.wireBytes.length, 'bytes'); // ~3,898 B</pre>
+console.log('Transaction ID:', sent.txid);
+console.log('Wire size:', sent.wireBytes.length, 'bytes'); // ~3,898 bytes</pre>
 
-                <h2>4. Inspect a Real Finalized V2 Transaction</h2>
-                <p>Pass <code>"maxSupportedTransactionVersion": 2</code> to <code>getTransaction</code> so Agave returns the raw V2 ML-DSA-44 payload:</p>
-                <pre data-lang="shell · curl">curl -s ${C.rpc} \\
+              <h2>4. Fetch the finalized V2 transaction</h2>
+              <p>Pass <code>"maxSupportedTransactionVersion": 2</code> whenever calling <code>getTransaction</code> or <code>getBlock</code> so the node returns V2 transactions instead of rejecting them for legacy clients:</p>
+              <pre data-lang="shell">curl -s ${C.rpc} \\
   -H 'Content-Type: application/json' \\
   -d '{
     "jsonrpc": "2.0",
     "id": 1,
     "method": "getTransaction",
-    "params": ["&lt;V2_TXID&gt;", {"encoding": "base64", "maxSupportedTransactionVersion": 2, "commitment": "finalized"}]
+    "params": ["&lt;TXID&gt;", {"encoding": "base64", "maxSupportedTransactionVersion": 2, "commitment": "finalized"}]
   }'</pre>
-                <div class="docs-callout">
-                  <strong>Zero-Dependency CLI Alternative</strong>
-                  Want to test without installing npm packages? Jump to <a href="/docs/rpc/pqsol-mjs">pqsol.mjs starter</a> to download a single zero-dependency Node 20 script that verifies genesis, locates the latest finalized V2 ML-DSA-44 block, and parses every <code>0x82</code> byte locally.
-                </div>
-              `,
-            },
-            {
-              slug: 'constants',
-              title: 'Network Identity & Registry',
-              summary: 'Authoritative live registry of PQSOL Mainnet-0 genesis, shred version, SBPFv3 program IDs, PDAs, quorum keys, and fee-loop wallets.',
-              pills: ['Live Hydrated', 'Mainnet-0', 'Verifiable'],
-              keywords: 'constants genesis hash shred version program ids pdas addresses registry',
-              body: `
-                <h2>Live Network &amp; Program Registry</h2>
-                <p>Every identifier below is hydrated live from <code>/api/network</code>, <code>/bridge-programs.json</code>, and <code>/api/staking</code>. Always cross-check these values before signing transactions or deploying integrations.</p>
-                <div class="docs-ref-list" id="docsLiveRegistry"></div>
 
-                <h2>Canonical Program &amp; Token Constants</h2>
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Constant</th><th>Value</th><th>Program / Layer</th></tr></thead>
-                    <tbody>
-                      <tr><td><code>SystemProgram</code></td><td><code>11111111111111111111111111111111</code></td><td>Native L1 + ML-DSA-44 PDA derivation</td></tr>
-                      <tr><td><code>StakeProgram</code></td><td><code>Stake11111111111111111111111111111111111111</code></td><td>StakePQ native delegation</td></tr>
-                      <tr><td><code>SPL Token Program</code></td><td><code>TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA</code></td><td>LocusPad / BasisDEX pool vaults</td></tr>
-                      <tr><td><code>Memo Program</code></td><td><code>MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr</code></td><td>TorusBridge <code>edge:1:&lt;recipient&gt;</code> deposit memo</td></tr>
-                      <tr><td><code>Native Lamports / PQSOL</code></td><td><code>1,000,000,000</code> (10<sup>9</sup>)</td><td>L1 gas, AMM, escrow, staking</td></tr>
-                      <tr><td><code>Mainnet SPL Raw / PQSOL</code></td><td><code>1,000,000</code> (10<sup>6</sup>)</td><td>Solana Mainnet Pump.fun twin</td></tr>
-                    </tbody>
-                  </table>
-                </div>
-              `,
-            },
-          ],
-        },
-        {
-          label: 'Protocol Core',
-          pages: [
-            {
-              slug: 'accounts',
-              title: 'Accounts, State & Rent',
-              summary: 'How PQSOL stores state in Solana SVM accounts, rent exemption thresholds, and how off-curve ML-DSA-44 PDAs act as first-class signers.',
-              pills: ['SVM State', 'Off-Curve PDAs', 'Rent-Exempt'],
-              keywords: 'accounts state rent exemption lamports off-curve pda ml-dsa-44 owner executable',
-              body: `
-                <h2>Account Model</h2>
-                <p>PQSOL inherits the Solana Virtual Machine (SVM) account model unchanged: every piece of on-chain state is a flat byte array stored in an account keyed by a 32-byte address, with an explicit <code>owner</code> program, <code>lamports</code> balance, and <code>executable</code> flag.</p>
-                <ul>
-                  <li><strong>Stateless programs:</strong> All 5 custom PQSOL programs are executable SBPFv3 accounts. Mutable state lives strictly in deterministic Program Derived Addresses (PDAs) owned by each program.</li>
-                  <li><strong>System-owned vaults:</strong> Native <code>$PQSOL</code> liquidity vaults (<code>BridgeVault</code>, <code>EdgeVault</code>, <code>EscrowVault</code>, <code>BurnSink</code>, <code>Treasury</code>) are 0-byte accounts owned by <code>SystemProgram</code>, signed out via <code>invoke_signed</code>.</li>
-                  <li><strong>No rent collection:</strong> All newly created accounts must be funded with at least 2 years of rent exemption (<code>getMinimumBalanceForRentExemption(space)</code>). Stake accounts require <code>2,282,880</code> lamports (<code>0.00228288 PQSOL</code>) for rent.</li>
-                </ul>
+              <div class="docs-callout">
+                <strong>Try it with zero dependencies</strong>
+                Want to inspect a real finalized ML-DSA-44 transaction right now without installing any packages? Grab the single-file <a href="/docs/pqsol/pqsol-mjs">pqsol.mjs starter</a> and run <code>node pqsol.mjs</code>.
+              </div>
+            `,
+          },
+          {
+            slug: 'consensus',
+            title: 'Consensus, Slots & Finality',
+            summary: 'How 200ms slots work on Agave 5, what commitment levels mean, and how 3.9 KB post-quantum transactions propagate.',
+            keywords: 'consensus slots 200ms finality confirmed processed finalized agave 5 shreds mtu',
+            body: `
+              <h2>Slots, blocks, and epochs</h2>
+              <p>PQSOL produces a new slot roughly every <strong>200 milliseconds</strong> (~5 slots per second). Each slot is assigned to a leader validator that packs incoming transactions into entries, splits those entries into network packets called shreds, and broadcasts them across the cluster.</p>
+              <ul>
+                <li><strong>Compute budget per slot:</strong> Each block can execute up to <strong>48,000,000 compute units</strong>. At ~200ms per slot, that gives the network roughly 10,300 simple transfers per second of theoretical capacity.</li>
+                <li><strong>Epochs:</strong> Validator schedules and <a href="/docs/stakepq/overview">StakePQ</a> delegations roll over at epoch boundaries. The 70% staking fee pool also distributes once per epoch.</li>
+              </ul>
 
-                <h2>Off-Curve ML-DSA-44 Signer Addresses</h2>
-                <p>Unlike legacy Ed25519 accounts (whose 32-byte address is an Ed25519 curve point), an ML-DSA-44 public key is <strong>1,312 bytes</strong>. Under SIMD-0759, its 32-byte on-chain address is derived as a System-Program PDA:</p>
-                <pre data-lang="pseudocode">pk_hash          = SHA256(ml_dsa_44_public_key_1312_bytes)
-(address, bump)  = findProgramAddress(
-                     ["typed-signer", 0x01, pk_hash],
-                     SystemProgram::ID
-                   )</pre>
-                <div class="docs-callout is-warn">
-                  <strong>Critical Rule for Program Authors: Never Assert <code>is_on_curve()</code></strong>
-                  Because ML-DSA-44 addresses are PDAs, they are mathematically guaranteed to be <strong>off the Ed25519 curve</strong>. Every PQSOL program (<code>edge-bridge</code>, <code>edge-amm</code>, <code>edge-escrow</code>, <code>edge-names</code>) accepts off-curve addresses as signers, creators, and SPL token owners. When creating Associated Token Accounts (ATAs) for ML-DSA-44 users, always pass <code>allowOwnerOffCurve = true</code>.
-                </div>
+              <h2>Commitment levels</h2>
+              <p>Just like Solana, RPC reads and subscriptions accept a <code>commitment</code> parameter so you can trade latency against certainty:</p>
+              <div class="docs-table-wrap">
+                <table class="docs-table">
+                  <thead><tr><th>Commitment</th><th>What it means</th><th>When to use it</th></tr></thead>
+                  <tbody>
+                    <tr><td><code>processed</code></td><td>Executed by the current leader, not yet voted on by the cluster. Can still be dropped on a fork.</td><td>Optimistic UI feedback only. Never release funds on <code>processed</code>.</td></tr>
+                    <tr><td><code>confirmed</code></td><td>Voted on by a supermajority (66%+) of active stake.</td><td>Standard for swaps, wallet balances, and interactive apps.</td></tr>
+                    <tr><td><code>finalized</code></td><td>Rooted by 31+ confirmed blocks on top; cannot be rolled back.</td><td>Required for cross-chain bridge releases (<a href="/docs/torus-bridge/overview">TorusBridge</a> waits for <code>finalized</code> on both chains).</td></tr>
+                  </tbody>
+                </table>
+              </div>
 
-                <h2>Key Account Sizes Across PQSOL</h2>
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Account</th><th>Program</th><th>Discriminator</th><th>Size (Bytes)</th></tr></thead>
-                    <tbody>
-                      <tr><td><code>BridgeConfig</code></td><td><code>edge-bridge</code></td><td><code>EDGBRG01</code></td><td><code>147</code></td></tr>
-                      <tr><td><code>ProcessedDeposit</code></td><td><code>edge-bridge</code></td><td><code>EDGDEP01</code></td><td><code>56</code></td></tr>
-                      <tr><td><code>VaultConfig</code> (Mainnet)</td><td><code>edge-mainnet-vault</code></td><td><code>PQMVLT01</code></td><td><code>491</code></td></tr>
-                      <tr><td><code>UnlockProposal</code> (Mainnet)</td><td><code>edge-mainnet-vault</code></td><td><code>PQMPRP01</code></td><td><code>5,147</code></td></tr>
-                      <tr><td><code>ProcessedReturn</code> (Mainnet)</td><td><code>edge-mainnet-vault</code></td><td><code>PQMDON01</code></td><td><code>80</code></td></tr>
-                      <tr><td><code>MarketConfig</code></td><td><code>edge-amm</code></td><td><code>EDGAMM01</code></td><td><code>146</code></td></tr>
-                      <tr><td><code>Pool</code></td><td><code>edge-amm</code></td><td><code>EDGPOL01</code></td><td><code>396</code></td></tr>
-                      <tr><td><code>EscrowAccount</code></td><td><code>edge-escrow</code></td><td><code>EDGESC01</code></td><td><code>188</code></td></tr>
-                      <tr><td><code>NamesConfig</code></td><td><code>edge-names</code></td><td><code>PQNAME01</code></td><td><code>140</code></td></tr>
-                      <tr><td><code>NameRecord</code></td><td><code>edge-names</code></td><td><code>PQNAME02</code></td><td><code>122</code></td></tr>
-                      <tr><td><code>ReverseRecord</code></td><td><code>edge-names</code></td><td><code>PQNAME03</code></td><td><code>74</code></td></tr>
-                    </tbody>
-                  </table>
-                </div>
-              `,
-            },
-            {
-              slug: 'transactions-v2',
-              title: 'Transaction V2 & ML-DSA-44',
-              summary: 'Exact SIMD-0759 Transaction V2 binary wire format, ML-DSA-44 FIPS-204 signing context, blake3 txid hashing, and shred MTU limits.',
-              pills: ['SIMD-0759', 'FIPS-204', '0x82 Wire', '3,898 B / 4,928 B'],
-              keywords: 'v2 transaction wire format 0x82 ml-dsa-44 simd-0759 blake3 signature 2420 1312 mtu shred',
-              body: `
-                <h2>Why Transaction V2 Exists</h2>
-                <p>Legacy Solana V0 transactions hardcode a 1,232-byte packet cap and fixed 64-byte Ed25519 signatures. A single FIPS-204 <strong>ML-DSA-44</strong> public key is <code>1,312</code> bytes and its signature is <code>2,420</code> bytes (<code>3,734</code> bytes combined with its scheme tag and PDA bump). PQSOL runs Agave 5 with <strong>SIMD-0759 Transaction V2</strong> enabled natively at consensus, raising the transaction wire budget to fit full post-quantum signatures inside a 4-shred payload (<code>4,928</code> bytes max).</p>
+              <h2>How larger post-quantum transactions fit on the wire</h2>
+              <p>A classical Ed25519 transfer is ~215 bytes and fits inside a single network packet (shred). An ML-DSA-44 transfer is <strong>3,898 bytes</strong> because it carries a 1,312-byte public key and a 2,420-byte signature.</p>
+              <p>PQSOL's Transaction V2 raises the maximum packet payload to <strong>4,928 bytes</strong> (four shreds), letting validators stream full post-quantum transactions through the existing Turbine block-propagation pipeline without stalling the 200ms slot clock.</p>
+            `,
+          },
+        ],
+      },
+      {
+        label: 'Core Concepts',
+        pages: [
+          {
+            slug: 'accounts',
+            title: 'Accounts & PDAs',
+            summary: 'How state is stored in accounts, how rent exemption works, and why ML-DSA-44 wallet addresses are PDAs.',
+            keywords: 'accounts state rent exemption lamports off-curve pda ml-dsa-44 owner executable',
+            body: `
+              <h2>Everything on-chain is an account</h2>
+              <p>Every piece of state on PQSOL lives in an account identified by a 32-byte address (displayed in Base58). Think of the blockchain as a giant key-value store where every entry has five fields:</p>
+              <div class="docs-table-wrap">
+                <table class="docs-table">
+                  <thead><tr><th>Field</th><th>What it stores</th></tr></thead>
+                  <tbody>
+                    <tr><td><code>lamports</code></td><td>Native PQSOL balance (<code>1 PQSOL = 1,000,000,000 lamports</code>).</td></tr>
+                    <tr><td><code>data</code></td><td>Raw byte array holding either compiled SBPFv3 bytecode or application state.</td></tr>
+                    <tr><td><code>owner</code></td><td>The program ID allowed to modify <code>data</code> or debit <code>lamports</code>.</td></tr>
+                    <tr><td><code>executable</code></td><td>Boolean marking whether this account is a runnable program.</td></tr>
+                    <tr><td><code>rent_epoch</code></td><td>Legacy epoch counter (rent is not deducted from rent-exempt accounts).</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <p>Because programs are stateless executable accounts, an application stores its state in separate data accounts that it owns. Regular user wallets are 0-byte accounts owned by the System Program.</p>
 
-                <h2>Exact V2 Binary Wire Format</h2>
-                <p>A Transaction V2 packet is serialized as raw <code>messageBytes || typedSignatures</code> with <strong>no compact-u16 signature count prefix</strong> (the count is read directly from <code>header.num_required_signatures</code>):</p>
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Offset</th><th>Field</th><th>Type / Length</th><th>Description</th></tr></thead>
-                    <tbody>
-                      <tr><td><code>0</code></td><td><code>version_prefix</code></td><td><code>u8</code> (<code>0x82</code>)</td><td><code>MESSAGE_VERSION_PREFIX (0x80) | 2</code></td></tr>
-                      <tr><td><code>1</code></td><td><code>num_required_signatures</code></td><td><code>u8</code></td><td>Total signers (each has 1 entry in <code>typedSignatures</code>)</td></tr>
-                      <tr><td><code>2</code></td><td><code>num_readonly_signed</code></td><td><code>u8</code></td><td>Number of read-only signed accounts</td></tr>
-                      <tr><td><code>3</code></td><td><code>num_readonly_unsigned</code></td><td><code>u8</code></td><td>Number of read-only unsigned accounts</td></tr>
-                      <tr><td><code>4..8</code></td><td><code>config_mask</code></td><td><code>u32 LE</code></td><td>Bitmask of inline runtime config values (e.g. CU limit, loaded accounts size)</td></tr>
-                      <tr><td><code>8..40</code></td><td><code>recent_blockhash</code></td><td><code>[u8; 32]</code></td><td>Recent finalized/confirmed PQSOL blockhash</td></tr>
-                      <tr><td><code>40</code></td><td><code>num_instructions</code></td><td><code>u8</code></td><td>Count of compiled instructions (<code>M</code>)</td></tr>
-                      <tr><td><code>41</code></td><td><code>num_account_keys</code></td><td><code>u8</code></td><td>Count of static account keys (<code>N</code>)</td></tr>
-                      <tr><td><code>42..42+32N</code></td><td><code>account_keys</code></td><td><code>[Pubkey; N]</code></td><td>Ordered: writable signers, readonly signers, writable non-signers, readonly non-signers</td></tr>
-                      <tr><td>variable</td><td><code>config_values</code></td><td><code>[u32 LE; popcount(mask)]</code></td><td>One 4-byte LE value per set bit in <code>config_mask</code></td></tr>
-                      <tr><td>variable</td><td><code>wire_ix_headers</code></td><td><code>[4 bytes; M]</code></td><td>Per instruction: <code>[program_idx(u8), num_accounts(u8), data_len(u16 LE)]</code></td></tr>
-                      <tr><td>variable</td><td><code>ix_payloads</code></td><td>variable</td><td>Concatenated <code>[account_indices(num_accounts), data(data_len)]</code> per instruction</td></tr>
-                      <tr><td>tail</td><td><code>typed_signatures</code></td><td>variable</td><td><code>num_required_signatures</code> consecutive typed signature entries (below)</td></tr>
-                    </tbody>
-                  </table>
-                </div>
+              <h2>Rent exemption</h2>
+              <p>Creating any new data account requires locking a refundable deposit proportional to its byte size. Query <code>getMinimumBalanceForRentExemption(bytes)</code> before creating an account. For example, a 200-byte native stake account requires <code>2,282,880</code> lamports (<code>0.00228288 PQSOL</code>) in rent, which returns to your wallet when you close the account.</p>
 
-                <h2>Typed Signature Entries</h2>
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Scheme Byte</th><th>Algorithm</th><th>Wire Layout</th><th>Total Size</th></tr></thead>
-                    <tbody>
-                      <tr><td><code>0x00</code></td><td>Ed25519 (classical)</td><td><code>[0x00, signature(64)]</code></td><td><code>65 B</code></td></tr>
-                      <tr><td><code>0x01</code></td><td>ML-DSA-44 (FIPS-204)</td><td><code>[0x01, bump(1), public_key(1312), signature(2420)]</code></td><td><code>3,734 B</code></td></tr>
-                    </tbody>
-                  </table>
-                </div>
+              <h2>Program Derived Addresses (PDAs)</h2>
+              <p>A PDA is a 32-byte address computed deterministically from a list of byte seeds and a program ID, pushed off the Ed25519 curve by a 1-byte <code>bump</code> so no private key can ever exist for it. Programs use PDAs in two ways:</p>
+              <ul>
+                <li><strong>Hash-map storage:</strong> Given a token mint, anyone can compute <code>findProgramAddress(["pool", mint], edge_amm)</code> to find its BasisDEX pool without querying an indexer.</li>
+                <li><strong>Program-controlled vaults:</strong> A program can sign transfers out of its own PDA via <code>invoke_signed</code>, letting vaults hold billions of lamports with zero private keys.</li>
+              </ul>
 
-                <h2>Signing Context &amp; BLAKE3 Transaction ID</h2>
-                <p>ML-DSA-44 signatures bind the signer's 32-byte PDA address into the FIPS-204 domain context, preventing cross-account signature malleability. Transaction IDs are computed over the message bytes (not the signature), eliminating signature malleability entirely:</p>
-                <pre data-lang="javascript · exact SIMD-0759 derivation">// 1. Key derivation from 32-byte seed
+              <h2>How ML-DSA-44 addresses reuse PDAs</h2>
+              <p>An Ed25519 public key happens to be 32 bytes long, so Solana uses the public key directly as the address. An ML-DSA-44 public key is <strong>1,312 bytes</strong>, which will not fit in a 32-byte address slot.</p>
+              <p>Rather than breaking every 32-byte account reference in the SVM and SPL Token ecosystem, PQSOL derives every ML-DSA-44 address as a System Program PDA from the SHA-256 hash of its public key:</p>
+              <pre data-lang="javascript">const pkHash = sha256(mlDsaPublicKey1312Bytes);
+const [address, bump] = PublicKey.findProgramAddressSync(
+  [new TextEncoder().encode('typed-signer'), Uint8Array.of(0x01), pkHash],
+  SystemProgram.programId
+);</pre>
+              <p>When that wallet signs a Transaction V2, it attaches its 1,312-byte public key, 1-byte bump, and 2,420-byte signature. Validators re-derive the PDA from the attached public key, verify that it matches the account address in the transaction header, and verify the ML-DSA-44 signature.</p>
+
+              <div class="docs-callout is-warn">
+                <strong>Important rule for builders: never reject off-curve addresses</strong>
+                Because ML-DSA-44 addresses are PDAs, <code>Pubkey::is_on_curve()</code> returns <code>false</code> for every post-quantum wallet. Never check <code>is_on_curve()</code> on signers or recipients in your Rust programs, and always pass <code>allowOwnerOffCurve = true</code> when deriving Associated Token Accounts (ATAs) in JavaScript.
+              </div>
+            `,
+          },
+          {
+            slug: 'transactions-v2',
+            title: 'Transaction V2 & ML-DSA-44',
+            summary: 'Complete guide to PQSOL Transaction V2: instructions, signing context, BLAKE3 transaction IDs, and the wire format.',
+            keywords: 'v2 transaction wire format 0x82 ml-dsa-44 simd-0759 blake3 signature 2420 1312 mtu shred',
+            body: `
+              <h2>How a transaction is structured</h2>
+              <p>Every action on PQSOL is a transaction containing two halves: a <strong>message</strong> (the instructions to run, the accounts they touch, and a recent blockhash) and a list of <strong>typed signatures</strong> proving the required accounts approved that message.</p>
+              <p>On Solana, V0 transactions max out at 1,232 bytes and only understand 64-byte Ed25519 signatures. On PQSOL, <strong>Transaction V2 (SIMD-0759)</strong> expands the packet limit to 4,928 bytes and tags each signature with its cryptographic algorithm:</p>
+              <ul>
+                <li><code>0x00</code> for <strong>Ed25519</strong> (65 bytes total: 1-byte tag + 64-byte signature)</li>
+                <li><code>0x01</code> for <strong>ML-DSA-44</strong> (3,734 bytes total: 1-byte tag + 1-byte PDA bump + 1,312-byte public key + 2,420-byte signature)</li>
+              </ul>
+
+              <h2>Address-bound signing &amp; BLAKE3 transaction IDs</h2>
+              <p>When an ML-DSA-44 key signs a V2 message, it passes its 32-byte PDA address as the FIPS-204 domain context. That binds the signature to one specific account address so it cannot be replayed elsewhere.</p>
+              <p>Unlike legacy Solana transactions (which used the first signature as the transaction ID), a V2 transaction ID is the Base58-encoded BLAKE3 hash of the unsigned message bytes:</p>
+              <pre data-lang="javascript">// 1. Expand 32-byte seed into an ML-DSA-44 keypair
 const xi = sha256(concat(utf8('solana-ml-dsa-44-key-derive-v1'), seed32));
-const { publicKey, secretKey } = ml_dsa44.keygen(xi); // 1312 B, 2560 B
+const { publicKey, secretKey } = ml_dsa44.keygen(xi);
 
-// 2. Address PDA derivation
+// 2. Derive the 32-byte PDA address and bump
 const [address, bump] = PublicKey.findProgramAddressSync(
   [utf8('typed-signer'), Uint8Array.of(0x01), sha256(publicKey)],
   SystemProgram.programId
 );
 
-// 3. Domain-bound ML-DSA-44 signature
-const sig2420 = ml_dsa44.sign(messageBytes, secretKey, address.toBytes());
+// 3. Sign messageBytes with address bound as the FIPS-204 context
+const signature = ml_dsa44.sign(messageBytes, secretKey, address.toBytes());
 
-// 4. Deterministic V2 transaction ID (signature-independent!)
+// 4. Compute the deterministic, non-malleable V2 transaction ID
 const txid = base58Encode(blake3(concat(utf8('solana-tx-message-v1'), messageBytes)));</pre>
+              <p>Because the transaction ID depends only on the message bytes, you know the exact <code>txid</code> before signing even happens, and re-signing with fresh randomness produces the exact same ID.</p>
 
-                <h2>Size &amp; Shred MTU Budget</h2>
-                <p>A typical single-signer ML-DSA-44 native transfer is <strong>3,898 bytes</strong> (<code>164 B</code> V2 message + <code>3,734 B</code> typed signature), comfortably within the <strong>4,928-byte</strong> 4-shred payload budget (leaving <code>1,030 B</code> of headroom for multi-instruction DeFi payloads, PDA accounts, or a second classical Ed25519 co-signer).</p>
-              `,
-            },
-            {
-              slug: 'dual-key-migration',
-              title: 'Dual-Key Q-Day Migration',
-              summary: 'Sweep funds from a classical Ed25519 wallet into a post-quantum ML-DSA-44 address in a single atomic mixed-signer V2 transaction.',
-              pills: ['Ed25519 + ML-DSA-44', 'Atomic Sweep', 'Mixed V2'],
-              keywords: 'q-day migration dual key sweep ed25519 ml-dsa-44 mixed signers atomic upgrade',
-              body: `
-                <h2>Why Mixed-Scheme V2 Transactions Matter</h2>
-                <p>When quantum computers threaten elliptic-curve cryptography, networks need a clean upgrade path from Ed25519 to lattice keys without freezing accounts or requiring a trusted custodian. Because PQSOL's V2 format tags every signature individually (<code>0x00</code> for Ed25519, <code>0x01</code> for ML-DSA-44), a single transaction can require <strong>both</strong> an Ed25519 signer and an ML-DSA-44 signer simultaneously.</p>
+              <h2>Byte-by-byte wire format</h2>
+              <p>A V2 wire packet is serialized as <code>messageBytes</code> followed directly by <code>typedSignatures</code> with no compact-u16 length prefix between them. The validator reads how many signatures to expect from byte 1 (<code>num_required_signatures</code>).</p>
+              <div class="docs-table-wrap">
+                <table class="docs-table">
+                  <thead><tr><th>Offset</th><th>Field</th><th>Type / Size</th><th>Description</th></tr></thead>
+                  <tbody>
+                    <tr><td><code>0</code></td><td><code>version_prefix</code></td><td><code>u8</code> (<code>0x82</code>)</td><td>Marks this packet as Transaction V2 (<code>0x80 | 2</code>)</td></tr>
+                    <tr><td><code>1</code></td><td><code>num_required_signatures</code></td><td><code>u8</code></td><td>Total signers required (matches entries in <code>typed_signatures</code>)</td></tr>
+                    <tr><td><code>2</code></td><td><code>num_readonly_signed</code></td><td><code>u8</code></td><td>Count of signed accounts that are read-only</td></tr>
+                    <tr><td><code>3</code></td><td><code>num_readonly_unsigned</code></td><td><code>u8</code></td><td>Count of unsigned accounts that are read-only</td></tr>
+                    <tr><td><code>4..8</code></td><td><code>config_mask</code></td><td><code>u32 LE</code></td><td>Bitmask enabling optional inline compute/account limits</td></tr>
+                    <tr><td><code>8..40</code></td><td><code>recent_blockhash</code></td><td>32 bytes</td><td>Recent blockhash (~150 slots lifetime) preventing replay</td></tr>
+                    <tr><td><code>40</code></td><td><code>num_instructions</code></td><td><code>u8</code></td><td>Number of compiled instructions in this transaction</td></tr>
+                    <tr><td><code>41</code></td><td><code>num_account_keys</code></td><td><code>u8</code></td><td>Number of unique 32-byte account keys referenced</td></tr>
+                    <tr><td><code>42..</code></td><td><code>account_keys</code></td><td><code>32 × N</code> bytes</td><td>Ordered: writable signers, readonly signers, writable, readonly</td></tr>
+                    <tr><td>variable</td><td><code>config_values</code></td><td><code>u32 LE</code> each</td><td>One 4-byte LE value per set bit in <code>config_mask</code></td></tr>
+                    <tr><td>variable</td><td><code>wire_ix_headers</code></td><td>4 bytes each</td><td>Per instruction: <code>[program_idx, num_accounts, data_len (u16 LE)]</code></td></tr>
+                    <tr><td>variable</td><td><code>ix_payloads</code></td><td>variable</td><td>Concatenated account index bytes followed by instruction data bytes</td></tr>
+                    <tr><td>tail</td><td><code>typed_signatures</code></td><td>variable</td><td>Consecutive typed signature entries matching signer order</td></tr>
+                  </tbody>
+                </table>
+              </div>
 
-                <h2>How an Atomic Q-Day Sweep Works</h2>
-                <ol>
-                  <li>The <strong>ML-DSA-44 account</strong> acts as fee payer (<code>signer[0]</code>, scheme <code>0x01</code>, <code>3,734 B</code>) or co-signer, proving liveness and ownership of the quantum-safe destination.</li>
-                  <li>The legacy <strong>Ed25519 wallet</strong> (e.g. Phantom, Solflare, or a local keypair) signs as <code>signer[1]</code> (scheme <code>0x00</code>, <code>65 B</code>), authorizing a <code>SystemProgram.transfer</code> (and any SPL token transfers) out of the classical account.</li>
-                  <li>Total dual-signer overhead is <code>3,734 + 65 = 3,799 B</code> of signatures, still well inside the <code>4,928 B</code> V2 wire limit.</li>
-                </ol>
+              <h2>Size budget in practice</h2>
+              <ul>
+                <li><strong>Single ML-DSA-44 transfer:</strong> ~164 bytes message + 3,734 bytes signature = <strong>3,898 bytes</strong> (1,030 bytes of headroom under the 4,928-byte cap).</li>
+                <li><strong>Dual-key sweep (ML-DSA-44 + Ed25519):</strong> ~196 bytes message + 3,734 bytes + 65 bytes = <strong>~3,995 bytes</strong>.</li>
+                <li><strong>Token launch or AMM swap with ML-DSA-44:</strong> Fits comfortably inside one V2 transaction even with 11–12 accounts and a fresh Ed25519 mint keypair signer.</li>
+              </ul>
+            `,
+          },
+          {
+            slug: 'dual-key-migration',
+            title: 'Migrating from Ed25519',
+            summary: 'Move funds from a classical Ed25519 wallet into a post-quantum ML-DSA-44 wallet in one mixed-signer transaction.',
+            keywords: 'q-day migration dual key sweep ed25519 ml-dsa-44 mixed signers atomic upgrade',
+            body: `
+              <h2>Upgrading an existing wallet in one step</h2>
+              <p>If you already hold PQSOL on a classical Ed25519 wallet (like Phantom or Solflare) and want to move into a quantum-resistant ML-DSA-44 account, you do not need two separate transactions or leftover dust for gas.</p>
+              <p>Because Transaction V2 lets different signers use different signature schemes inside the same packet, you can have your new ML-DSA-44 wallet pay the transaction fee while your old Ed25519 wallet signs the transfer of 100% of its lamports (and any SPL tokens) into the ML-DSA-44 address.</p>
 
-                <pre data-lang="javascript · @pqsol/sdk dual-key sweep">import { Keypair, SystemProgram } from '@solana/web3.js';
+              <h2>Dual-key sweep example</h2>
+              <pre data-lang="javascript">import { Keypair, SystemProgram } from '@solana/web3.js';
 import { PqsolClient, deriveMlDsa44Keypair, buildSignedV2Transaction } from '@pqsol/sdk';
 
 const client = new PqsolClient('${C.rpc}');
-const legacyEd = Keypair.fromSecretKey(legacySecret64);
-const quantumPq = deriveMlDsa44Keypair(seed32);
+const oldEd25519 = Keypair.fromSecretKey(legacySecretKey64);
+const newMlDsa = deriveMlDsa44Keypair(seed32);
 
-const balance = await client.getBalance(legacyEd.publicKey.toBase58());
+const balance = await client.getBalance(oldEd25519.publicKey.toBase58());
 const { value } = await client.rpc('getLatestBlockhash', [{ commitment: 'confirmed' }]);
 
-// ML-DSA-44 pays gas so legacy Ed25519 sweeps 100% of its lamports to 0
-const ix = SystemProgram.transfer({
-  fromPubkey: legacyEd.publicKey,
-  toPubkey: quantumPq.address,
+// New ML-DSA-44 account pays the 5,000-lamport fee so the old wallet drains to 0
+const sweepIx = SystemProgram.transfer({
+  fromPubkey: oldEd25519.publicKey,
+  toPubkey: newMlDsa.address,
   lamports: Number(balance),
 });
 
-const built = buildSignedV2Transaction({
-  feePayer: quantumPq.addressBase58,
+const tx = buildSignedV2Transaction({
+  feePayer: newMlDsa.addressBase58,
   recentBlockhash: value.blockhash,
-  instructions: [ix],
+  instructions: [sweepIx],
   signers: [
-    quantumPq, // 0x01 ML-DSA-44 (3,734 B)
-    { scheme: 0, address: legacyEd.publicKey, secretKey: legacyEd.secretKey }, // 0x00 Ed25519 (65 B)
+    newMlDsa, // 0x01 ML-DSA-44 (3,734 bytes)
+    { scheme: 0, address: oldEd25519.publicKey, secretKey: oldEd25519.secretKey }, // 0x00 Ed25519 (65 bytes)
   ],
 });
 
-const txid = await client.sendV2Transaction(built);
-console.log('Atomic Q-day sweep finalized:', txid);</pre>
+const txid = await client.sendV2Transaction(tx);
+console.log('Migration finalized:', txid);</pre>
 
-                <div class="docs-callout">
-                  <strong>Try It Live in Lattice Wallet</strong>
-                  <a href="/wallet">Lattice Wallet</a> includes a built-in Q-day migration flow: generate an encrypted ML-DSA-44 wallet in your browser, connect an Ed25519 wallet, and sweep balances in one verified V2 transaction inspectable on <a href="/explorer">PQScan</a>.
-                </div>
-              `,
-            },
-            {
-              slug: 'fees-and-burn',
-              title: 'Fees, Compute & Tokenomics',
-              summary: 'Zero inflation, 48M CU/slot compute limits, 80% permanent app-level $PQSOL burn, and the 70 / 27 / 3 Ecosystem Fee Loop.',
-              pills: ['0% Inflation', '80% Burn', '70/27/3 Loop', '48M CU/slot'],
-              keywords: 'fees burn sink treasury inflation tokenomics compute units 70 27 3 loop',
-              body: `
-                <h2>Zero Inflation &amp; Fixed 1B Supply</h2>
-                <p>PQSOL runs with <code>--inflation none</code>. Total supply is permanently capped at <strong>1,000,000,000 $PQSOL</strong>, matched 1:1 with the Solana Mainnet SPL mint <code>${C.mainnetMint}</code> and seeded directly into the <code>edge-bridge</code> vault PDA at Slot 0. No validator or authority can mint new <code>$PQSOL</code>.</p>
+              <div class="docs-callout">
+                <strong>Run it from the UI</strong>
+                <a href="/wallet">Lattice Wallet</a> exposes this exact migration flow in the browser, letting you pair Phantom or Solflare with a freshly generated ML-DSA-44 wallet.
+              </div>
+            `,
+          },
+          {
+            slug: 'fees-and-burn',
+            title: 'Fees, Burn & Economics',
+            summary: 'How transaction fees, the 80% app fee burn, zero inflation, and the 70 / 27 / 3 Ecosystem Fee Loop fit together.',
+            keywords: 'fees burn sink treasury inflation tokenomics compute units 70 27 3 loop',
+            body: `
+              <h2>Fixed supply, zero inflation</h2>
+              <p>PQSOL launches with <code>--inflation none</code>. All 1,000,000,000 PQSOL exist from Slot 0, matched 1:1 with the Solana Mainnet SPL mint. Validators do not mint new supply to pay staking rewards.</p>
 
-                <h2>Two Distinct On-Chain Fee Flows</h2>
-                <p>PQSOL separates <strong>app-level deflationary burn</strong> from <strong>protocol-level ecosystem sustainability</strong>:</p>
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Flow</th><th>Source</th><th>Split</th><th>Enforcement</th></tr></thead>
-                    <tbody>
-                      <tr>
-                        <td><strong>App-Level Burn (80 / 20)</strong></td>
-                        <td>LocusPad (1,000 $PQSOL launch), BasisDEX (1% swap fee), PQNS (500 / 2,500 $PQSOL registration)</td>
-                        <td><code>80%</code> BurnSink · <code>20%</code> Treasury</td>
-                        <td>Hardcoded in <code>edge-amm</code> &amp; <code>edge-names</code>. <code>BurnSink</code> (<code>${C.burnSink}</code>) has <strong>no withdraw instruction</strong>.</td>
-                      </tr>
-                      <tr>
-                        <td><strong>Ecosystem Fee Loop (70 / 27 / 3)</strong></td>
-                        <td>Continuous L1 ecosystem revenues distributed per epoch</td>
-                        <td><code>70%</code> Validators &amp; Delegators · <code>27%</code> Grants &amp; Bounties · <code>3%</code> Foundation</td>
-                        <td>Public ML-DSA-44 pool wallets tracked live on <a href="/network">Network</a> and <code>/api/staking</code>.</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+              <h2>How fees flow across the network</h2>
+              <p>There are three distinct fee layers on PQSOL:</p>
+              <ol>
+                <li><strong>Network transaction fees:</strong> Every transaction pays a base fee of <code>5,000</code> lamports (<code>0.000005 PQSOL</code>) per signature, plus any optional priority fee during congestion.</li>
+                <li><strong>App-level 80 / 20 burn:</strong> Native DeFi and identity programs (LocusPad launches, BasisDEX swaps, and PQNS name registrations) split their fees on-chain: <strong>80%</strong> goes into <code>BurnSink</code> (an address with no withdrawal instruction, permanently removing those tokens from supply) and <strong>20%</strong> goes to the protocol treasury.</li>
+                <li><strong>Ecosystem Fee Loop (70 / 27 / 3):</strong> Protocol revenue streams into three public ML-DSA-44 pool wallets every epoch: <strong>70%</strong> to active validators and StakePQ delegators proportional to active stake, <strong>27%</strong> to ecosystem grants and bounties, and <strong>3%</strong> to core infrastructure operations.</li>
+              </ol>
 
-                <h2>Compute Budget &amp; Throughput</h2>
-                <ul>
-                  <li><strong>Block CU limit:</strong> <code>48,000,000</code> compute units per slot (~200ms).</li>
-                  <li><strong>V2 inline compute config:</strong> Transaction V2 carries compute unit limits and loaded-account data limits directly in the header <code>config_mask</code> bitmask (avoiding extra <code>ComputeBudgetProgram</code> instruction overhead).</li>
-                  <li><strong>Base signature fee:</strong> <code>5,000</code> lamports (<code>0.000005 PQSOL</code>) per signature, with standard Solana prioritization fees supported via <code>getRecentPrioritizationFees</code>.</li>
-                </ul>
-              `,
-            },
-            {
-              slug: 'programs',
-              title: 'SBPFv3 Programs & Deployment',
-              summary: 'Compiling and deploying SBPFv3 Rust smart contracts on PQSOL, PDA design rules, and the 5 live protocol programs.',
-              pills: ['SBPFv3', 'e_flags=3', 'Rust', 'cargo-build-sbf'],
-              keywords: 'programs sbpfv3 rust deploy cargo-build-sbf pdas elf e_flags',
-              body: `
-                <h2>SBPFv3 Compilation Target</h2>
-                <p>All native PQSOL programs compile to <strong>SBPFv3</strong> (<code>e_flags = 3</code>) using Solana Platform Tools <code>v1.57+</code>. Programs use zero-dependency <code>solana-program</code> crates with explicit little-endian byte packing and 8-byte ASCII discriminators.</p>
-                <pre data-lang="shell · build & deploy SBPFv3">solana config set --url ${C.rpc}
+              <div class="docs-table-wrap">
+                <table class="docs-table">
+                  <thead><tr><th>Action</th><th>Fee</th><th>Destination</th></tr></thead>
+                  <tbody>
+                    <tr><td>Standard transaction</td><td>0.000005 PQSOL per signature</td><td>Validator / network fee</td></tr>
+                    <tr><td>Launch a token (LocusPad)</td><td>1,000 PQSOL</td><td>800 PQSOL BurnSink · 200 PQSOL Treasury</td></tr>
+                    <tr><td>Swap on BasisDEX</td><td>1.00% of trade volume</td><td>80% BurnSink · 20% Treasury</td></tr>
+                    <tr><td>Register a .pq handle (PQNS)</td><td>500 PQSOL (5+ chars) · 2,500 PQSOL (1–4 chars)</td><td>80% BurnSink · 20% Treasury</td></tr>
+                    <tr><td>Epoch staking distribution</td><td>70% of fee-loop inflows</td><td>Active validators &amp; StakePQ delegators</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            `,
+          },
+          {
+            slug: 'programs',
+            title: 'Building Programs (SBPFv3)',
+            summary: 'Write, compile, and deploy Rust smart contracts on PQSOL, and avoid the three common post-quantum pitfalls.',
+            keywords: 'programs sbpfv3 rust deploy cargo-build-sbf pdas elf',
+            body: `
+              <h2>Compiling &amp; deploying</h2>
+              <p>PQSOL executes Solana SBPFv3 programs. Use standard Rust <code>solana-program</code> crates, compile with <code>--arch v3</code> using Solana Platform Tools v1.57+, and deploy directly to PQSOL:</p>
+              <pre data-lang="shell">solana config set --url ${C.rpc}
 cargo-build-sbf --arch v3 --tools-version v1.57
 solana program deploy target/deploy/your_program.so</pre>
 
-                <h2>Deployed Protocol Programs</h2>
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Crate</th><th>Protocol</th><th>Network</th><th>Program ID</th><th>ELF Size</th></tr></thead>
-                    <tbody>
-                      <tr><td><code>edge-bridge</code></td><td><a href="/docs/torus-bridge/edge-bridge">TorusBridge L1</a></td><td>PQSOL L1</td><td><code>${C.bridgeProg}</code></td><td><code>82,960 B</code> (v3)</td></tr>
-                      <tr><td><code>edge-mainnet-vault</code></td><td><a href="/docs/torus-bridge/mainnet-xmss">TorusBridge XMSS</a></td><td>Solana Mainnet</td><td><code>${C.mainnetVaultProg}</code></td><td><code>111,376 B</code> (v0)</td></tr>
-                      <tr><td><code>edge-amm</code></td><td><a href="/docs/locuspad/overview">LocusPad</a> &amp; <a href="/docs/basisdex/overview">BasisDEX</a></td><td>PQSOL L1</td><td><code>${C.ammProg}</code></td><td><code>128,448 B</code> (v3)</td></tr>
-                      <tr><td><code>edge-escrow</code></td><td><a href="/docs/latch/program-spec">Latch</a></td><td>PQSOL L1</td><td><code>${C.escrowProg}</code></td><td><code>78,904 B</code> (v3)</td></tr>
-                      <tr><td><code>edge-names</code></td><td><a href="/docs/pqns/program-spec">PQNS</a></td><td>PQSOL L1</td><td><code>${C.namesProg}</code></td><td><code>97,832 B</code> (v3)</td></tr>
-                    </tbody>
-                  </table>
-                </div>
+              <h2>Three things to get right for PQSOL</h2>
+              <h3>1. Accept off-curve signers and owners</h3>
+              <p>Every ML-DSA-44 wallet address is a System Program PDA, which means it is off the Ed25519 curve. Check <code>account.is_signer</code> as usual, but do not reject accounts based on <code>Pubkey::is_on_curve()</code>.</p>
 
-                <div class="docs-callout is-sec">
-                  <strong>Post-Quantum Program Checklist</strong>
-                  1. Never reject off-curve signer pubkeys (<code>Pubkey::is_on_curve()</code> returns <code>false</code> for ML-DSA-44 addresses).<br />
-                  2. Validate PDA bumps against stored canonical bumps on every instruction.<br />
-                  3. Use dust-safe PDA creation (check existing lamports, top up deficit, then <code>allocate</code> + <code>assign</code>) so griefing pre-funded PDAs cannot DoS initialization.
-                </div>
-              `,
-            },
-          ],
-        },
-      ],
-    },
-    {
-      id: 'rpc',
-      label: 'RPC & SDK',
-      title: 'RPC, WebSockets & SDK',
-      kicker: 'DEVELOPER APIS',
-      desc: 'Public JSON-RPC (37 methods), WebSocket PubSub (10 methods), REST API, @pqsol/sdk, and pqsol.mjs.',
-      appHref: '/network',
-      appLabel: 'Network Telemetry',
-      groups: [
-        {
-          label: 'RPC Reference',
-          pages: [
-            {
-              slug: 'http-methods',
-              title: 'HTTP JSON-RPC & Playground',
-              summary: 'Public keyless JSON-RPC 2.0 endpoint at https://pqsol.xyz/rpc — all 37 allowed methods, rate limits, batching, and live interactive tester.',
-              pills: ['POST /rpc', '37 Methods', '120 req/min', 'Max Batch 10'],
-              keywords: 'json-rpc http methods getTransaction getAccountInfo sendTransaction rate limit playground',
-              body: `
-                <div class="docs-endpoint-bar">
-                  <div class="docs-endpoint-cell">
-                    <div><small>HTTP JSON-RPC 2.0</small><code data-live="rpc">${C.rpc}</code></div>
-                    <button type="button" class="docs-copy-btn" data-copy-live="rpc">Copy</button>
-                  </div>
-                  <div class="docs-endpoint-cell">
-                    <div><small>Rate Limit &amp; Caps</small><code>120 req/min/IP · 10 batch · 256 KiB</code></div>
-                    <button type="button" class="docs-copy-btn" data-copy="${C.rpc}">Copy URL</button>
-                  </div>
-                </div>
+              <h3>2. Verify canonical bumps</h3>
+              <p>When deriving PDAs with <code>Pubkey::find_program_address</code>, save the canonical bump inside your account struct on creation and verify it on every write instruction so callers cannot pass non-canonical bumps.</p>
 
-                <h2>Interactive Live JSON-RPC Playground</h2>
-                <p>Run real JSON-RPC requests straight against <code>${C.rpc}</code> and inspect the raw validator response:</p>
-                <div class="docs-rpc-lab" id="docsRpcLab">
-                  <div class="docs-rpc-lab-head">
-                    <strong>Live PQSOL Mainnet-0 RPC Tester</strong>
-                    <span class="docs-pill is-accent">POST ${C.rpc}</span>
-                  </div>
-                  <div class="docs-rpc-lab-controls">
-                    <select id="docsRpcMethod" aria-label="RPC method">
-                      <option value="getGenesisHash">getGenesisHash</option>
-                      <option value="getSlot">getSlot</option>
-                      <option value="getEpochInfo">getEpochInfo</option>
-                      <option value="getInflationRate">getInflationRate</option>
-                      <option value="getRecentPerformanceSamples">getRecentPerformanceSamples</option>
-                      <option value="getBalance">getBalance (Bridge Vault)</option>
-                      <option value="getVersion">getVersion</option>
-                      <option value="getVoteAccounts">getVoteAccounts</option>
-                    </select>
-                    <input type="text" id="docsRpcParams" value="[]" aria-label="JSON params array" />
-                    <button type="button" class="button btn-sm" id="docsRpcSend">Send Request</button>
-                  </div>
-                  <pre class="docs-rpc-lab-out" id="docsRpcOut">// Select a method and click "Send Request" to query live PQSOL Mainnet-0.</pre>
-                </div>
+              <h3>3. Make PDA creation safe against dust griefing</h3>
+              <p>Anyone can transfer 1 lamport to an uninitialized PDA address before your user initializes it, causing a plain <code>system_instruction::create_account</code> call to fail. Instead, check the existing lamport balance, top up only the rent deficit, then call <code>allocate</code> and <code>assign</code> via <code>invoke_signed</code>:</p>
+              <pre data-lang="rust">let rent_min = Rent::get()?.minimum_balance(space);
+if target.lamports() &lt; rent_min {
+    let deficit = rent_min - target.lamports();
+    invoke(&amp;system_instruction::transfer(payer.key, target.key, deficit), &amp;[payer.clone(), target.clone(), system_ai.clone()])?;
+}
+invoke_signed(&amp;system_instruction::allocate(target.key, space as u64), &amp;[target.clone(), system_ai.clone()], &amp;[seeds])?;
+invoke_signed(&amp;system_instruction::assign(target.key, program_id), &amp;[target.clone(), system_ai.clone()], &amp;[seeds])?;</pre>
 
-                <h2>Allowed HTTP Methods (37 Total)</h2>
-                <p>The public proxy enforces a strict method allowlist (administrative and faucet methods are permanently disabled). Every batch item consumes 1 rate-limit token, and responses include <code>X-RateLimit-Limit</code> and <code>X-RateLimit-Remaining</code> headers.</p>
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Category</th><th>Allowed Methods</th></tr></thead>
-                    <tbody>
-                      <tr><td><strong>Cluster &amp; Health</strong></td><td><code>getHealth</code>, <code>getVersion</code>, <code>getGenesisHash</code>, <code>getIdentity</code>, <code>getClusterNodes</code>, <code>getVoteAccounts</code>, <code>getHighestSnapshotSlot</code>, <code>getSupply</code>, <code>getInflationRate</code>, <code>getEpochSchedule</code></td></tr>
-                      <tr><td><strong>Slots &amp; Blocks</strong></td><td><code>getSlot</code>, <code>getSlotLeader</code>, <code>getBlockHeight</code>, <code>getBlockTime</code>, <code>getTransactionCount</code>, <code>getEpochInfo</code>, <code>getBlock</code>, <code>getBlocks</code>, <code>getRecentPerformanceSamples</code></td></tr>
-                      <tr><td><strong>Accounts &amp; Rent</strong></td><td><code>getBalance</code>, <code>getAccountInfo</code>, <code>getMultipleAccounts</code>, <code>getProgramAccounts</code>, <code>getMinimumBalanceForRentExemption</code></td></tr>
-                      <tr><td><strong>SPL Tokens</strong></td><td><code>getTokenAccountBalance</code>, <code>getTokenAccountsByOwner</code>, <code>getTokenSupply</code>, <code>getTokenLargestAccounts</code></td></tr>
-                      <tr><td><strong>Transactions &amp; Fees</strong></td><td><code>getLatestBlockhash</code>, <code>isBlockhashValid</code>, <code>getSignaturesForAddress</code>, <code>getSignatureStatuses</code>, <code>getTransaction</code>, <code>getRecentPrioritizationFees</code>, <code>getFeeForMessage</code>, <code>simulateTransaction</code>, <code>sendTransaction</code></td></tr>
-                    </tbody>
-                  </table>
+              <h2>Live core programs</h2>
+              <div class="docs-table-wrap">
+                <table class="docs-table">
+                  <thead><tr><th>Crate</th><th>Application</th><th>Chain</th><th>Program ID</th></tr></thead>
+                  <tbody>
+                    <tr><td><code>edge-bridge</code></td><td><a href="/docs/torus-bridge/edge-bridge">TorusBridge L1</a></td><td>PQSOL</td><td><code>${C.bridgeProg}</code></td></tr>
+                    <tr><td><code>edge-mainnet-vault</code></td><td><a href="/docs/torus-bridge/mainnet-xmss">TorusBridge XMSS Vault</a></td><td>Solana Mainnet</td><td><code>${C.mainnetVaultProg}</code></td></tr>
+                    <tr><td><code>edge-amm</code></td><td><a href="/docs/locuspad/overview">LocusPad</a> &amp; <a href="/docs/basisdex/overview">BasisDEX</a></td><td>PQSOL</td><td><code>${C.ammProg}</code></td></tr>
+                    <tr><td><code>edge-escrow</code></td><td><a href="/docs/latch/program-spec">Latch</a></td><td>PQSOL</td><td><code>${C.escrowProg}</code></td></tr>
+                    <tr><td><code>edge-names</code></td><td><a href="/docs/pqns/program-spec">PQNS</a></td><td>PQSOL</td><td><code>${C.namesProg}</code></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            `,
+          },
+        ],
+      },
+      {
+        label: 'APIs & RPC',
+        pages: [
+          {
+            slug: 'http-rpc',
+            title: 'HTTP JSON-RPC & Playground',
+            summary: 'Public keyless JSON-RPC endpoint, live browser tester, all 37 supported methods, and rate limits.',
+            keywords: 'json-rpc http methods getTransaction getAccountInfo sendTransaction rate limit playground',
+            body: `
+              <div class="docs-endpoint-bar">
+                <div class="docs-endpoint-cell">
+                  <div><small>HTTP JSON-RPC 2.0</small><code data-live="rpc">${C.rpc}</code></div>
+                  <button type="button" class="docs-copy-btn" data-copy-live="rpc">Copy</button>
                 </div>
-
-                <h2>V2 Transaction Queries</h2>
-                <p>Whenever calling <code>getTransaction</code> or <code>getBlock</code>, always include <code>"maxSupportedTransactionVersion": 2</code> so Agave returns SIMD-0759 ML-DSA-44 transactions instead of throwing a version error.</p>
-
-                <h2>Proxy Error Codes</h2>
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>HTTP</th><th>JSON-RPC Code</th><th>Cause</th></tr></thead>
-                    <tbody>
-                      <tr><td><code>400</code></td><td><code>-32700</code></td><td>Malformed JSON body</td></tr>
-                      <tr><td><code>400</code></td><td><code>-32600</code></td><td>Invalid request object, empty batch, or batch &gt; 10 items</td></tr>
-                      <tr><td><code>403</code></td><td><code>-32601</code></td><td>Method not in the 37-method public allowlist</td></tr>
-                      <tr><td><code>413</code></td><td><code>-32600</code></td><td>Body exceeds 256 KiB cap</td></tr>
-                      <tr><td><code>429</code></td><td><code>-32005</code></td><td>Per-IP rate limit exceeded (<code>Retry-After</code> header returned)</td></tr>
-                    </tbody>
-                  </table>
+                <div class="docs-endpoint-cell">
+                  <div><small>Public Rate Limits</small><code>120 req/min per IP · max 10 batch · 256 KiB</code></div>
+                  <button type="button" class="docs-copy-btn" data-copy="${C.rpc}">Copy URL</button>
                 </div>
-              `,
-            },
-            {
-              slug: 'websockets',
-              title: 'WebSocket PubSub',
-              summary: 'Real-time 200ms slot, account, log, and signature subscriptions over wss://pqsol.xyz/rpc.',
-              pills: ['WSS /rpc', '10 Methods', '200ms Streams'],
-              keywords: 'websocket pubsub slotSubscribe accountSubscribe logsSubscribe signatureSubscribe rootSubscribe',
-              body: `
-                <h2>Endpoint &amp; Allowed Subscriptions</h2>
-                <p>Connect any standard Solana WebSocket client to <code>${C.ws}</code>. The WebSocket proxy filters methods strictly before forwarding to the validator PubSub port (<code>:8900</code>), blocking heavy cluster-wide firehoses like <code>programSubscribe</code> or <code>blockSubscribe</code>.</p>
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Subscribe Method</th><th>Unsubscribe Method</th><th>Use Case</th></tr></thead>
-                    <tbody>
-                      <tr><td><code>slotSubscribe</code></td><td><code>slotUnsubscribe</code></td><td>Live 200ms slot ticks and parent/root tracking</td></tr>
-                      <tr><td><code>accountSubscribe</code></td><td><code>accountUnsubscribe</code></td><td>Real-time balance, pool reserve, or PDA state updates</td></tr>
-                      <tr><td><code>logsSubscribe</code></td><td><code>logsUnsubscribe</code></td><td>Stream <code>EDGE_TRADE</code>, <code>EDGE_RELEASE</code>, <code>EDGE_RETURN</code> logs</td></tr>
-                      <tr><td><code>signatureSubscribe</code></td><td><code>signatureUnsubscribe</code></td><td>Await instant <code>confirmed</code> / <code>finalized</code> tx notification</td></tr>
-                      <tr><td><code>rootSubscribe</code></td><td><code>rootUnsubscribe</code></td><td>Track rooted consensus finality</td></tr>
-                    </tbody>
-                  </table>
-                </div>
+              </div>
 
-                <h2>Live Node.js Subscription Example</h2>
-                <pre data-lang="javascript · Node 22 native WebSocket">const ws = new WebSocket('${C.ws}');
+              <h2>Live JSON-RPC Playground</h2>
+              <p>Test any common method right against the live PQSOL validator and inspect the raw response:</p>
+              <div class="docs-rpc-lab" id="docsRpcLab">
+                <div class="docs-rpc-lab-head">
+                  <strong>PQSOL Live RPC Tester</strong>
+                  <span class="docs-pill is-accent">POST ${C.rpc}</span>
+                </div>
+                <div class="docs-rpc-lab-controls">
+                  <select id="docsRpcMethod" aria-label="RPC method">
+                    <option value="getGenesisHash">getGenesisHash</option>
+                    <option value="getSlot">getSlot</option>
+                    <option value="getEpochInfo">getEpochInfo</option>
+                    <option value="getInflationRate">getInflationRate</option>
+                    <option value="getRecentPerformanceSamples">getRecentPerformanceSamples</option>
+                    <option value="getBalance">getBalance (Bridge Vault)</option>
+                    <option value="getVersion">getVersion</option>
+                    <option value="getVoteAccounts">getVoteAccounts</option>
+                  </select>
+                  <input type="text" id="docsRpcParams" value="[]" aria-label="JSON params array" />
+                  <button type="button" class="button btn-sm" id="docsRpcSend">Send Request</button>
+                </div>
+                <pre class="docs-rpc-lab-out" id="docsRpcOut">// Pick a method and click "Send Request" to query the live chain.</pre>
+              </div>
+
+              <h2>Supported HTTP methods (37)</h2>
+              <p>The public proxy accepts standard read, simulation, and transaction submission calls while blocking admin and faucet methods. Each item in a batch counts as one rate-limit token, and responses return <code>X-RateLimit-Limit</code> and <code>X-RateLimit-Remaining</code> headers.</p>
+              <div class="docs-table-wrap">
+                <table class="docs-table">
+                  <thead><tr><th>Category</th><th>Methods</th></tr></thead>
+                  <tbody>
+                    <tr><td><strong>Cluster &amp; health</strong></td><td><code>getHealth</code>, <code>getVersion</code>, <code>getGenesisHash</code>, <code>getIdentity</code>, <code>getClusterNodes</code>, <code>getVoteAccounts</code>, <code>getHighestSnapshotSlot</code>, <code>getSupply</code>, <code>getInflationRate</code>, <code>getEpochSchedule</code></td></tr>
+                    <tr><td><strong>Blocks &amp; slots</strong></td><td><code>getSlot</code>, <code>getSlotLeader</code>, <code>getBlockHeight</code>, <code>getBlockTime</code>, <code>getTransactionCount</code>, <code>getEpochInfo</code>, <code>getBlock</code>, <code>getBlocks</code>, <code>getRecentPerformanceSamples</code></td></tr>
+                    <tr><td><strong>Accounts &amp; rent</strong></td><td><code>getBalance</code>, <code>getAccountInfo</code>, <code>getMultipleAccounts</code>, <code>getProgramAccounts</code>, <code>getMinimumBalanceForRentExemption</code></td></tr>
+                    <tr><td><strong>SPL tokens</strong></td><td><code>getTokenAccountBalance</code>, <code>getTokenAccountsByOwner</code>, <code>getTokenSupply</code>, <code>getTokenLargestAccounts</code></td></tr>
+                    <tr><td><strong>Transactions &amp; fees</strong></td><td><code>getLatestBlockhash</code>, <code>isBlockhashValid</code>, <code>getSignaturesForAddress</code>, <code>getSignatureStatuses</code>, <code>getTransaction</code>, <code>getRecentPrioritizationFees</code>, <code>getFeeForMessage</code>, <code>simulateTransaction</code>, <code>sendTransaction</code></td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h2>Error codes</h2>
+              <div class="docs-table-wrap">
+                <table class="docs-table">
+                  <thead><tr><th>HTTP</th><th>JSON-RPC Code</th><th>Cause</th></tr></thead>
+                  <tbody>
+                    <tr><td><code>400</code></td><td><code>-32700</code></td><td>Invalid JSON body</td></tr>
+                    <tr><td><code>400</code></td><td><code>-32600</code></td><td>Malformed request, empty batch, or batch over 10 calls</td></tr>
+                    <tr><td><code>403</code></td><td><code>-32601</code></td><td>Method not allowed on the public proxy</td></tr>
+                    <tr><td><code>413</code></td><td><code>-32600</code></td><td>Payload exceeds 256 KiB</td></tr>
+                    <tr><td><code>429</code></td><td><code>-32005</code></td><td>Rate limit exceeded (see <code>Retry-After</code> header)</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            `,
+          },
+          {
+            slug: 'websockets',
+            title: 'WebSocket Subscriptions',
+            summary: 'Stream real-time slot ticks, account updates, logs, and transaction confirmations over wss://pqsol.xyz/rpc.',
+            keywords: 'websocket pubsub slotSubscribe accountSubscribe logsSubscribe signatureSubscribe rootSubscribe',
+            body: `
+              <h2>Allowed subscriptions</h2>
+              <p>Connect any standard Solana WebSocket client to <code>${C.ws}</code>. Targeted subscriptions are open to the public; heavy cluster-wide firehoses like <code>programSubscribe</code> and <code>blockSubscribe</code> are blocked on the shared endpoint.</p>
+              <div class="docs-table-wrap">
+                <table class="docs-table">
+                  <thead><tr><th>Subscribe</th><th>Unsubscribe</th><th>What it delivers</th></tr></thead>
+                  <tbody>
+                    <tr><td><code>slotSubscribe</code></td><td><code>slotUnsubscribe</code></td><td>Live 200ms slot ticks with parent and root slot numbers</td></tr>
+                    <tr><td><code>accountSubscribe</code></td><td><code>accountUnsubscribe</code></td><td>Real-time updates whenever a specific account or pool changes</td></tr>
+                    <tr><td><code>logsSubscribe</code></td><td><code>logsUnsubscribe</code></td><td>Program logs for trades, bridge transfers, or custom contracts</td></tr>
+                    <tr><td><code>signatureSubscribe</code></td><td><code>signatureUnsubscribe</code></td><td>Instant callback once a transaction confirms or finalizes</td></tr>
+                    <tr><td><code>rootSubscribe</code></td><td><code>rootUnsubscribe</code></td><td>Finalized consensus root updates</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h2>Example: subscribe to slots in Node.js</h2>
+              <pre data-lang="javascript">const ws = new WebSocket('${C.ws}');
 
 ws.addEventListener('open', () => {
-  ws.send(JSON.stringify({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'slotSubscribe',
-    params: [],
-  }));
+  ws.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'slotSubscribe', params: [] }));
 });
 
 ws.addEventListener('message', (event) => {
@@ -589,155 +566,167 @@ ws.addEventListener('message', (event) => {
     console.log(\`slot=\${slot} parent=\${parent} root=\${root}\`);
   }
 });</pre>
-
-                <div class="docs-callout">
-                  <strong>Need Full Unfiltered PubSub?</strong>
-                  Bots requiring <code>programSubscribe</code> or higher throughput should run a local non-voting RPC node in 1 command via <a href="/docs/pqnode/join-script">PQNode join.sh</a> to access local <code>ws://127.0.0.1:8900</code> with zero rate limits.
-                </div>
-              `,
-            },
-            {
-              slug: 'rest-api',
-              title: 'Backend REST API Reference',
-              summary: 'Complete index of every public /api/* endpoint for network telemetry, bridge, markets, explorer, schedules, names, and staking.',
-              pills: ['REST JSON', 'CORS Enabled', 'Rate-Limited'],
-              keywords: 'rest api endpoints /api/network /api/markets /api/bridge /api/explorer /api/schedules /api/names /api/staking',
-              body: `
-                <h2>Base URL &amp; Rate Limits</h2>
-                <p>All REST endpoints are served from <code>https://pqsol.xyz</code> with CORS enabled. Read routes allow <code>300 req/min/IP</code>; bridge write/relay routes allow <code>30 req/min/IP</code>; metadata uploads allow <code>10 req/min/IP</code>.</p>
-
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Method &amp; Path</th><th>Domain</th><th>Description</th></tr></thead>
-                    <tbody>
-                      <tr><td><code>GET /bridge-programs.json</code></td><td>Registry</td><td>Full transparency manifest: program IDs, PDAs, quorum, Mainnet XMSS roots, fee loop wallets</td></tr>
-                      <tr><td><code>GET /api/network</code></td><td>Core</td><td>Live chain health, slot, epoch, genesis, shred version, TPS, validators, bridge vault &amp; burn totals</td></tr>
-                      <tr><td><code>GET /api/bridge/status</code></td><td>TorusBridge</td><td>Live Mainnet &amp; L1 reserves, 1:1 limits, totals, paused flags</td></tr>
-                      <tr><td><code>POST /api/bridge/prepare-deposit</code></td><td>TorusBridge</td><td>Builds unsigned Mainnet SPL <code>transferChecked</code> + Memo <code>edge:1:&lt;recipient&gt;</code> tx</td></tr>
-                      <tr><td><code>POST /api/bridge/redeem</code></td><td>TorusBridge</td><td>Verifies Mainnet lock tx and triggers 2-of-2 L1 <code>ReleaseToEdgenet</code></td></tr>
-                      <tr><td><code>POST /api/bridge/return</code></td><td>TorusBridge</td><td>Verifies L1 <code>ReturnToMainnet</code> tx and triggers 2-of-2 Mainnet XMSS unlock</td></tr>
-                      <tr><td><code>GET /api/bridge/history</code></td><td>TorusBridge</td><td>Recent bridge transfers (optional <code>?address=&amp;limit=</code>)</td></tr>
-                      <tr><td><code>GET /api/markets</code></td><td>BasisDEX</td><td>All <code>edge-amm</code> pools with live price, market cap, reserves, graduation %</td></tr>
-                      <tr><td><code>GET /api/markets/:mint</code></td><td>BasisDEX</td><td>Single market state + recent trade history</td></tr>
-                      <tr><td><code>POST /api/markets/metadata</code></td><td>LocusPad</td><td>Validates &amp; stores square WebP artwork (<code>&lt;= 75 KiB</code>) and metadata JSON</td></tr>
-                      <tr><td><code>GET /api/explorer/recent</code></td><td>PQScan</td><td>Latest blocks and indexed transactions</td></tr>
-                      <tr><td><code>GET /api/explorer/block/:slot</code></td><td>PQScan</td><td>Full block detail (leader, epoch, rewards, CU, txs) with SQLite archive fallback</td></tr>
-                      <tr><td><code>GET /api/explorer/tx/:sig</code></td><td>PQScan</td><td>Decoded V0/V2 transaction, wire bytes, balances, logs, archive fallback</td></tr>
-                      <tr><td><code>GET /api/explorer/address/:addr</code></td><td>PQScan</td><td>Balance, owner, executable flag, SPL tokens, recent signatures</td></tr>
-                      <tr><td><code>GET /api/pq/recent</code></td><td>PQScan</td><td>Archived finalized V2 ML-DSA-44 transactions (<code>?limit=20</code>)</td></tr>
-                      <tr><td><code>GET /api/schedules</code></td><td>Latch</td><td>All <code>edge-escrow</code> schedules (filterable by <code>?address=&amp;status=</code>)</td></tr>
-                      <tr><td><code>GET /api/schedules/:escrow</code></td><td>Latch</td><td>Single decoded <code>EscrowAccount</code> state</td></tr>
-                      <tr><td><code>GET /api/names</code></td><td>PQNS</td><td>Names config, fee schedule, burn totals, and registered handles</td></tr>
-                      <tr><td><code>GET /api/names/resolve/:name</code></td><td>PQNS</td><td>Forward resolve <code>alice.pq</code> → owner &amp; target pubkey</td></tr>
-                      <tr><td><code>GET /api/names/reverse/:address</code></td><td>PQNS</td><td>Verified reverse resolve pubkey → primary <code>.pq</code> name</td></tr>
-                      <tr><td><code>POST /api/names/index</code></td><td>PQNS</td><td>Trigger immediate indexing of a newly registered on-chain name</td></tr>
-                      <tr><td><code>GET /api/staking</code></td><td>StakePQ</td><td>Validators, total activated stake, 70/27/3 pool balances, epoch distributions</td></tr>
-                      <tr><td><code>GET /api/staking/accounts/:address</code></td><td>StakePQ</td><td>Delegated stake accounts for a wallet address</td></tr>
-                      <tr><td><code>POST /api/staking/index</code></td><td>StakePQ</td><td>Index a newly created native stake account immediately</td></tr>
-                    </tbody>
-                  </table>
-                </div>
-              `,
-            },
-          ],
-        },
-        {
-          label: 'Clients & Tooling',
-          pages: [
-            {
-              slug: 'sdk',
-              title: '@pqsol/sdk (JS / TS)',
-              summary: 'Official Node 22+ TypeScript/JavaScript SDK for ML-DSA-44 V2 transactions, all program instruction builders, PDAs, decoders, and constant-product quotes.',
-              pills: ['TypeScript', 'Node 22.5+', 'ML-DSA-44', 'Full Program Builders'],
-              keywords: 'sdk @pqsol/sdk PqsolClient buildSignedV2Transaction quoteBuy buildBuyInstruction',
-              body: `
-                <h2>Overview &amp; Installation</h2>
-                <p><code>@pqsol/sdk</code> lives in <code>/sdk</code> inside the PQSOL repository with full TypeScript declarations (<code>index.d.ts</code>) and zero external custody dependencies.</p>
-                <pre data-lang="shell">cd sdk && npm install
+              <p>If your bot needs unfiltered <code>programSubscribe</code> streams or higher throughput, run your own non-voting RPC node with <a href="/docs/pqnode/join-script">PQNode</a> to connect to local <code>ws://127.0.0.1:8900</code>.</p>
+            `,
+          },
+          {
+            slug: 'rest-api',
+            title: 'REST API Reference',
+            summary: 'Complete list of indexed HTTP endpoints under https://pqsol.xyz/api.',
+            keywords: 'rest api endpoints /api/network /api/markets /api/bridge /api/explorer /api/schedules /api/names /api/staking',
+            body: `
+              <h2>Base URL &amp; limits</h2>
+              <p>All REST routes are served with CORS enabled at <code>https://pqsol.xyz</code>. Read routes allow 300 requests/minute per IP; bridge relay routes allow 30/minute; metadata uploads allow 10/minute.</p>
+              <div class="docs-table-wrap">
+                <table class="docs-table">
+                  <thead><tr><th>Endpoint</th><th>App</th><th>Description</th></tr></thead>
+                  <tbody>
+                    <tr><td><code>GET /bridge-programs.json</code></td><td>PQSOL</td><td>Full deployment manifest: program IDs, PDAs, quorum keys, and Mainnet XMSS roots</td></tr>
+                    <tr><td><code>GET /api/network</code></td><td>PQSOL</td><td>Live slot, epoch, genesis hash, shred version, validators, bridge vault, and burn totals</td></tr>
+                    <tr><td><code>GET /api/bridge/status</code></td><td>TorusBridge</td><td>Live Mainnet and L1 reserves, transfer limits, and active bridge mode</td></tr>
+                    <tr><td><code>POST /api/bridge/prepare-deposit</code></td><td>TorusBridge</td><td>Builds an unsigned Mainnet SPL deposit + memo transaction</td></tr>
+                    <tr><td><code>POST /api/bridge/redeem</code></td><td>TorusBridge</td><td>Verifies a finalized Mainnet lock and releases native PQSOL on L1</td></tr>
+                    <tr><td><code>POST /api/bridge/return</code></td><td>TorusBridge</td><td>Verifies a finalized L1 return and unlocks Mainnet SPL via the XMSS vault</td></tr>
+                    <tr><td><code>GET /api/bridge/history</code></td><td>TorusBridge</td><td>Recent bridge transfers (optional <code>?address=&amp;limit=</code>)</td></tr>
+                    <tr><td><code>GET /api/markets</code></td><td>BasisDEX</td><td>All live markets with price, market cap, reserves, and graduation progress</td></tr>
+                    <tr><td><code>GET /api/markets/:mint</code></td><td>BasisDEX</td><td>Single market detail plus recent trades</td></tr>
+                    <tr><td><code>POST /api/markets/metadata</code></td><td>LocusPad</td><td>Uploads square WebP token art (max 75 KiB) and returns its metadata URI</td></tr>
+                    <tr><td><code>GET /api/explorer/recent</code></td><td>PQScan</td><td>Latest blocks and indexed transactions</td></tr>
+                    <tr><td><code>GET /api/explorer/block/:slot</code></td><td>PQScan</td><td>Block leader, epoch, rewards, compute units, and transactions (with archive fallback)</td></tr>
+                    <tr><td><code>GET /api/explorer/tx/:sig</code></td><td>PQScan</td><td>Decoded V0 or V2 transaction, raw wire bytes, balance deltas, and logs</td></tr>
+                    <tr><td><code>GET /api/explorer/address/:addr</code></td><td>PQScan</td><td>Balance, owner, SPL tokens, and signature history</td></tr>
+                    <tr><td><code>GET /api/pq/recent</code></td><td>PQScan</td><td>Archived finalized V2 ML-DSA-44 transactions</td></tr>
+                    <tr><td><code>GET /api/schedules</code></td><td>Latch</td><td>All payment schedules (optional <code>?address=&amp;status=</code>)</td></tr>
+                    <tr><td><code>GET /api/schedules/:escrow</code></td><td>Latch</td><td>Single decoded schedule account</td></tr>
+                    <tr><td><code>GET /api/names</code></td><td>PQNS</td><td>Name service config, fees, burn totals, and registered handles</td></tr>
+                    <tr><td><code>GET /api/names/resolve/:name</code></td><td>PQNS</td><td>Forward lookup from a <code>.pq</code> name to its owner and target address</td></tr>
+                    <tr><td><code>GET /api/names/reverse/:address</code></td><td>PQNS</td><td>Verified reverse lookup from an address to its primary <code>.pq</code> name</td></tr>
+                    <tr><td><code>POST /api/names/index</code></td><td>PQNS</td><td>Immediately index a newly registered name</td></tr>
+                    <tr><td><code>GET /api/staking</code></td><td>StakePQ</td><td>Validators, active stake, 70/27/3 pool balances, and recent epoch payouts</td></tr>
+                    <tr><td><code>GET /api/staking/accounts/:address</code></td><td>StakePQ</td><td>Stake accounts belonging to a wallet</td></tr>
+                    <tr><td><code>POST /api/staking/index</code></td><td>StakePQ</td><td>Immediately index a newly delegated stake account</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            `,
+          },
+        ],
+      },
+      {
+        label: 'SDKs & Tooling',
+        pages: [
+          {
+            slug: 'sdk',
+            title: '@pqsol/sdk (JS / TS)',
+            summary: 'Official JavaScript and TypeScript SDK for ML-DSA-44 V2 signing, instruction builders, PDAs, and AMM quotes.',
+            keywords: 'sdk @pqsol/sdk PqsolClient buildSignedV2Transaction quoteBuy buildBuyInstruction',
+            body: `
+              <h2>Install &amp; run tests</h2>
+              <p><code>@pqsol/sdk</code> lives in the <code>sdk/</code> directory with full TypeScript types (<code>index.d.ts</code>). It requires Node.js 22.5 or newer.</p>
+              <pre data-lang="shell">cd sdk && npm install
 node --test test/sdk.test.js</pre>
 
-                <h2>Exported Modules</h2>
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Category</th><th>Exports</th></tr></thead>
-                    <tbody>
-                      <tr><td><strong>Config</strong></td><td><code>PQSOL_CONFIG</code> (RPC, WS, API, entrypoint, knownValidator, genesisHash, shredVersion, program IDs, mainnetMint)</td></tr>
-                      <tr><td><strong>ML-DSA-44 V2</strong></td><td><code>generateMlDsa44Keypair</code>, <code>deriveMlDsa44Keypair</code>, <code>signMlDsa44</code>, <code>verifyMlDsa44</code>, <code>compileV2Message</code>, <code>buildSignedV2Transaction</code>, <code>computeV2TxId</code></td></tr>
-                      <tr><td><strong>Client</strong></td><td><code>PqsolClient</code> — <code>rpc()</code>, <code>getNetwork()</code>, <code>getBalance()</code>, <code>getTransaction()</code>, <code>sendV2Transaction()</code>, <code>sendTransferPq()</code>, <code>getMarkets()</code>, <code>getMarket()</code>, <code>getSchedules()</code>, <code>getPool()</code></td></tr>
-                      <tr><td><strong>Instruction Builders</strong></td><td><code>buildCreateMarketInstruction</code>, <code>buildBuyInstruction</code>, <code>buildSellInstruction</code>, <code>buildReturnToMainnetInstruction</code>, <code>buildCreateScheduleInstruction</code>, <code>buildClaimScheduleInstruction</code>, <code>buildCancelScheduleInstruction</code></td></tr>
-                      <tr><td><strong>PDAs &amp; Decoders</strong></td><td><code>deriveBridgeConfigPda</code>, <code>deriveBridgeVaultPda</code>, <code>deriveProcessedDepositPda</code>, <code>deriveMarketConfigPda</code>, <code>deriveBurnSinkPda</code>, <code>deriveTreasuryPda</code>, <code>derivePoolPda</code>, <code>deriveEdgeVaultPda</code>, <code>deriveTokenVaultPda</code>, <code>deriveEscrowPda</code>, <code>deriveEscrowVaultPda</code>, <code>depositIdForSignature</code>, <code>decodeMarketConfig</code>, <code>decodePool</code></td></tr>
-                      <tr><td><strong>AMM Quotes</strong></td><td><code>quoteBuy(edgeInLamports, pool, config)</code>, <code>quoteSell(tokensIn, pool, config)</code></td></tr>
-                    </tbody>
-                  </table>
-                </div>
+              <h2>Available modules</h2>
+              <div class="docs-table-wrap">
+                <table class="docs-table">
+                  <thead><tr><th>Area</th><th>Exports</th></tr></thead>
+                  <tbody>
+                    <tr><td><strong>Network config</strong></td><td><code>PQSOL_CONFIG</code> (RPC/WS URLs, genesis hash, shred version, program IDs, Mainnet mint)</td></tr>
+                    <tr><td><strong>ML-DSA-44 &amp; V2</strong></td><td><code>generateMlDsa44Keypair</code>, <code>deriveMlDsa44Keypair</code>, <code>signMlDsa44</code>, <code>verifyMlDsa44</code>, <code>compileV2Message</code>, <code>buildSignedV2Transaction</code>, <code>computeV2TxId</code></td></tr>
+                    <tr><td><strong>Client</strong></td><td><code>PqsolClient</code> (<code>rpc</code>, <code>getNetwork</code>, <code>getBalance</code>, <code>getTransaction</code>, <code>sendV2Transaction</code>, <code>sendTransferPq</code>, <code>getMarkets</code>, <code>getPool</code>, <code>getSchedules</code>)</td></tr>
+                    <tr><td><strong>Instruction builders</strong></td><td><code>buildCreateMarketInstruction</code>, <code>buildBuyInstruction</code>, <code>buildSellInstruction</code>, <code>buildReturnToMainnetInstruction</code>, <code>buildCreateScheduleInstruction</code>, <code>buildClaimScheduleInstruction</code>, <code>buildCancelScheduleInstruction</code></td></tr>
+                    <tr><td><strong>PDAs &amp; decoders</strong></td><td><code>deriveBridgeVaultPda</code>, <code>derivePoolPda</code>, <code>deriveEscrowPda</code>, <code>depositIdForSignature</code>, <code>decodeMarketConfig</code>, <code>decodePool</code></td></tr>
+                    <tr><td><strong>AMM quotes</strong></td><td><code>quoteBuy(edgeInLamports, pool, config)</code>, <code>quoteSell(tokensIn, pool, config)</code></td></tr>
+                  </tbody>
+                </table>
+              </div>
 
-                <h2>Runnable Examples in <code>sdk/examples/</code></h2>
-                <pre data-lang="shell">PQSOL_SEED_HEX=&lt;64-hex-chars&gt; node examples/pq-transfer.mjs
-PQSOL_SEED_HEX=&lt;64-hex-chars&gt; node examples/verge-swap.mjs
-PQSOL_SEED_HEX=&lt;64-hex-chars&gt; node examples/cadence-escrow.mjs
-PQSOL_SEED_HEX=&lt;64-hex-chars&gt; node examples/flint-launch.mjs</pre>
-                <p>Without <code>PQSOL_SEED_HEX</code>, every example runs in safe dry-run mode and prints the compiled V2 wire summary without broadcasting.</p>
-              `,
-            },
-            {
-              slug: 'pqsol-mjs',
-              title: 'pqsol.mjs Zero-Dep Starter',
-              summary: 'Single-file Node 20+ script with zero npm dependencies to verify genesis, measure live slot speed, and parse finalized V2 ML-DSA-44 wire bytes.',
-              pills: ['Zero Dependencies', 'Node 20+', 'Downloadable'],
-              keywords: 'pqsol.mjs starter script download verify block inspect v2 wire',
-              body: `
-                <h2>Run in 5 Seconds (Zero Dependencies)</h2>
-                <p>Download <code>pqsol.mjs</code> directly below and run it with Node 20+ to verify PQSOL's genesis hash, read live slot timing, fetch the latest finalized V2 ML-DSA-44 transaction, and decode its <code>0x82</code> wire structure locally:</p>
-                <div class="docs-code-wrap">
-                  <div class="docs-code-bar">
-                    <span>shell · pqsol.mjs CLI</span>
-                    <div class="docs-code-tabs">
-                      <button type="button" class="docs-copy-btn" id="docsDownloadStarter">Download pqsol.mjs</button>
-                      <button type="button" class="docs-copy-btn" id="docsCopyStarter">Copy full source</button>
-                    </div>
+              <h2>Example scripts</h2>
+              <p>Run any script in <code>sdk/examples/</code> without a seed to preview a dry-run transaction, or set <code>PQSOL_SEED_HEX</code> (64 hex characters) to sign and send:</p>
+              <pre data-lang="shell">node examples/pq-transfer.mjs
+node examples/verge-swap.mjs
+node examples/cadence-escrow.mjs
+node examples/flint-launch.mjs</pre>
+            `,
+          },
+          {
+            slug: 'pqsol-mjs',
+            title: 'pqsol.mjs Starter Script',
+            summary: 'A single Node 20+ file with zero dependencies to verify the chain and decode finalized ML-DSA-44 transactions.',
+            keywords: 'pqsol.mjs starter script download verify block inspect v2 wire',
+            body: `
+              <h2>Verify a live post-quantum block in 5 seconds</h2>
+              <p>Download <code>pqsol.mjs</code> and run it with Node 20+. With zero npm installs, it verifies the genesis hash, checks live slot speed, finds the latest finalized V2 ML-DSA-44 transaction, and parses its wire bytes in your terminal.</p>
+              <div class="docs-code-wrap">
+                <div class="docs-code-bar">
+                  <span>Usage</span>
+                  <div class="docs-code-tabs">
+                    <button type="button" class="docs-copy-btn" id="docsDownloadStarter">Download pqsol.mjs</button>
+                    <button type="button" class="docs-copy-btn" id="docsCopyStarter">Copy source</button>
                   </div>
-                  <pre><code>node pqsol.mjs
+                </div>
+                <pre><code>node pqsol.mjs
 node pqsol.mjs inspect &lt;V2_TXID&gt;
 node pqsol.mjs status &lt;SIGNATURE&gt;</code></pre>
-                </div>
+              </div>
 
-                <h2>Full Source Code (Hydrated Live)</h2>
-                <div class="docs-code-wrap">
-                  <div class="docs-code-bar">
-                    <span>javascript · pqsol.mjs</span>
-                    <button type="button" class="docs-copy-btn" id="docsCopyStarter2">Copy</button>
-                  </div>
-                  <pre><code id="docsStarterSource">Loading live starter source…</code></pre>
+              <h2>Full source</h2>
+              <div class="docs-code-wrap">
+                <div class="docs-code-bar">
+                  <span>pqsol.mjs</span>
+                  <button type="button" class="docs-copy-btn" id="docsCopyStarter2">Copy</button>
                 </div>
-              `,
-            },
-            {
-              slug: 'cli',
-              title: 'Solana CLI & Cargo SBPFv3',
-              summary: 'Configure standard Solana CLI against PQSOL Mainnet-0 and compile/deploy SBPFv3 programs.',
-              pills: ['Solana CLI', 'cargo-build-sbf', 'SBPFv3'],
-              keywords: 'solana cli config deploy cargo-build-sbf arch v3 inflation epoch-info',
-              body: `
-                <h2>Point Solana CLI at PQSOL</h2>
-                <pre data-lang="shell · solana-cli">solana config set --url ${C.rpc}
+                <pre><code id="docsStarterSource">Loading live starter source…</code></pre>
+              </div>
+            `,
+          },
+          {
+            slug: 'cli',
+            title: 'Solana CLI',
+            summary: 'Use the standard Solana CLI against PQSOL for cluster checks and program deployment.',
+            keywords: 'solana cli config deploy cargo-build-sbf arch v3 inflation epoch-info',
+            body: `
+              <h2>Configure the CLI</h2>
+              <p>Point your local Solana CLI at PQSOL's public RPC:</p>
+              <pre data-lang="shell">solana config set --url ${C.rpc}
 solana genesis-hash
-# Expected: ${C.genesis}
-
 solana inflation
-# Expected: 0.00% (non-inflationary)
-
 solana epoch-info
 solana validators</pre>
 
-                <h2>Build &amp; Deploy SBPFv3 Programs</h2>
-                <p>PQSOL activates SBPFv3 (<code>e_flags = 3</code>). Always pass <code>--arch v3</code> when compiling custom programs:</p>
-                <pre data-lang="shell · cargo-build-sbf">cargo-build-sbf --arch v3 --tools-version v1.57
+              <h2>Compile &amp; deploy SBPFv3 programs</h2>
+              <pre data-lang="shell">cargo-build-sbf --arch v3 --tools-version v1.57
 solana program deploy target/deploy/my_program.so --url ${C.rpc}</pre>
-              `,
-            },
-          ],
-        },
-      ],
-    }
-  );
+            `,
+          },
+          {
+            slug: 'registry',
+            title: 'Network Registry',
+            summary: 'Live endpoints, program IDs, PDAs, and fee-loop addresses hydrated directly from the chain.',
+            keywords: 'constants genesis hash shred version program ids pdas addresses registry',
+            body: `
+              <h2>Live addresses &amp; constants</h2>
+              <p>Every address below is pulled live from <code>/api/network</code>, <code>/bridge-programs.json</code>, and <code>/api/staking</code>. Bookmark this page whenever you need to verify a program ID or vault address.</p>
+              <div class="docs-ref-list" id="docsLiveRegistry"></div>
+
+              <h2>Standard Solana program addresses</h2>
+              <div class="docs-table-wrap">
+                <table class="docs-table">
+                  <thead><tr><th>Program / Unit</th><th>Value</th><th>Role on PQSOL</th></tr></thead>
+                  <tbody>
+                    <tr><td>System Program</td><td><code>11111111111111111111111111111111</code></td><td>Native transfers, account allocation, ML-DSA-44 PDA derivation</td></tr>
+                    <tr><td>Stake Program</td><td><code>Stake11111111111111111111111111111111111111</code></td><td>Native validator delegation (StakePQ)</td></tr>
+                    <tr><td>SPL Token Program</td><td><code>TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA</code></td><td>Token mints and pool vaults (LocusPad &amp; BasisDEX)</td></tr>
+                    <tr><td>Memo Program</td><td><code>MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr</code></td><td>Mainnet deposit routing memos (TorusBridge)</td></tr>
+                    <tr><td>Native PQSOL unit</td><td><code>1,000,000,000</code> lamports per PQSOL</td><td>9 decimals on PQSOL L1</td></tr>
+                    <tr><td>Mainnet SPL unit</td><td><code>1,000,000</code> raw units per PQSOL</td><td>6 decimals on Solana Mainnet</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            `,
+          },
+        ],
+      },
+    ],
+  });
 })();

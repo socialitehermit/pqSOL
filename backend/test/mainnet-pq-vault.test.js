@@ -59,7 +59,7 @@ const {
 const { buildReturnToMainnetInstruction } = await import("../src/programs.js");
 const { createBridgeService } = await import("../src/bridge.js");
 const { createCosignerApp } = await import("../src/cosigner-server.js");
-const { closeDb } = await import("../src/db.js");
+const { closeDb, openDatabase } = await import("../src/db.js");
 const { base58Encode, sha256 } = await import("../src/util.js");
 
 after(() => {
@@ -249,6 +249,7 @@ test("mainnet-xmss: digests, findNextUnusedLeaf, instruction builders, and Vault
   const configPda = deriveMainnetVaultConfigPda(VAULT_PROGRAM);
   const vaultAuthPda = deriveMainnetVaultAuthorityPda(VAULT_PROGRAM);
   const vaultAta = getAssociatedTokenAddressSync(MINT, vaultAuthPda, true);
+  const recipientAta = getAssociatedTokenAddressSync(MINT, MAINNET_RECIPIENT, true);
   const returnTxId = sha256("return-tx-id-1");
 
   const d1 = computeUnlockDigest({
@@ -256,7 +257,9 @@ test("mainnet-xmss: digests, findNextUnusedLeaf, instruction builders, and Vault
     configPda,
     epoch: 0n,
     returnTxId,
+    mint: MINT,
     recipientOwner: MAINNET_RECIPIENT,
+    recipientAta,
     amountRaw: 5_000_000n,
   });
   const d2 = computeUnlockDigest({
@@ -264,7 +267,9 @@ test("mainnet-xmss: digests, findNextUnusedLeaf, instruction builders, and Vault
     configPda,
     epoch: 1n,
     returnTxId,
+    mint: MINT,
     recipientOwner: MAINNET_RECIPIENT,
+    recipientAta,
     amountRaw: 5_000_000n,
   });
   assert.equal(d1.length, 32);
@@ -307,18 +312,19 @@ test("mainnet-xmss: digests, findNextUnusedLeaf, instruction builders, and Vault
   });
   assert.equal(initIx.data[0], TAG_INIT_VAULT);
   assert.equal(initIx.data.length, 1 + 32 * 4 + 8 + 1);
-  assert.equal(initIx.keys.length, 6);
+  assert.equal(initIx.keys.length, 7);
 
   const openUnlockIx = buildOpenUnlockProposalInstruction({
     programId: VAULT_PROGRAM,
     payer: OPERATOR_ED.publicKey,
     returnTxId,
     recipientOwner: MAINNET_RECIPIENT,
+    recipientAta,
     amountRaw: 5_000_000n,
   });
   assert.equal(openUnlockIx.data[0], TAG_OPEN_PROPOSAL);
   assert.equal(openUnlockIx.data[33], KIND_UNLOCK);
-  assert.equal(openUnlockIx.data[34], 40);
+  assert.equal(openUnlockIx.data[34], 72);
 
   const openRotateIx = buildOpenRotateProposalInstruction({
     programId: VAULT_PROGRAM,
@@ -355,7 +361,6 @@ test("mainnet-xmss: digests, findNextUnusedLeaf, instruction builders, and Vault
   const totalUploaded = writeIxs.reduce((n, ix) => n + (ix.data.length - 4), 0);
   assert.equal(totalUploaded, XMSS_SIG_BYTES);
 
-  const recipientAta = getAssociatedTokenAddressSync(MINT, MAINNET_RECIPIENT, true);
   const execUnlockIx = buildExecuteUnlockInstruction({
     programId: VAULT_PROGRAM,
     payer: OPERATOR_ED.publicKey,
@@ -727,8 +732,11 @@ test("live-mode PQ Vault return submits OpenUnlockProposal + 6x WriteSig + Execu
     cosignerInstance.close();
   });
 
+  const liveDb = openDatabase(":memory:");
+  t.after(() => liveDb.close());
   const bridge = createBridgeService({
     simulateMainnet: false,
+    db: liveDb,
     edgenetConnection: mockEdgenetConn,
     mainnetConnection: mockMainnetConn,
     cosignerUrl: server.url,

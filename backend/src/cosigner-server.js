@@ -34,6 +34,7 @@ import {
   MAINNET_BRIDGE_VAULT,
   MAINNET_PQ_VAULT_PROGRAM_ID,
   MAINNET_RPC_URL,
+  MAINNET_XMSS_AUTHORITY_ROOT,
   MAINNET_XMSS_COSIGNER_PATH,
   RPC_TIMEOUT_MS,
   SIMULATE_MAINNET,
@@ -52,13 +53,16 @@ import {
   verifyMlDsa44TypedSignature,
 } from "./pq.js";
 import {
-  MAX_LEAVES,
+  MAX_UNLOCK_LEAVES,
+  XMSS_SIG_BYTES,
   computeUnlockDigest,
   decodeMainnetVaultConfig,
+  deriveMainnetProcessedPda,
   deriveMainnetVaultAuthorityPda,
   deriveMainnetVaultConfigPda,
   loadXmssKeypairFile,
   signXmss,
+  verifyXmssSignature,
 } from "./mainnet-xmss.js";
 import {
   BRIDGE_CONFIG_SIZE,
@@ -77,7 +81,7 @@ import {
   createConnection,
   fetchTransactionWithV2,
   httpError,
-  isValidEdgenetTxSig,
+  normalizeEdgenetTxSig,
   parseU64,
   toPublicKey,
   wrap,
@@ -109,10 +113,11 @@ function requireBodyPubkey(value, field) {
 }
 
 function requireTxSig(value, field = "returnTxSig") {
-  if (typeof value !== "string" || !isValidEdgenetTxSig(value)) {
+  const normalized = normalizeEdgenetTxSig(value);
+  if (!normalized) {
     throw httpError(400, `${field} must be a base58 signature or 64-char hex V2 transaction ID`);
   }
-  return value.trim();
+  return normalized;
 }
 
 function requireLockProof(value, field = "mainnetLockTxSig", simulate) {
@@ -120,8 +125,11 @@ function requireLockProof(value, field = "mainnetLockTxSig", simulate) {
     throw httpError(400, `${field} is required`);
   }
   const text = value.trim();
-  if (TX_SIG_PATTERN.test(text)) return text;
   if (simulate && SIM_PROOF_PATTERN.test(text)) return text;
+  if (TX_SIG_PATTERN.test(text)) {
+    const normalized = normalizeEdgenetTxSig(text);
+    if (normalized) return normalized;
+  }
   throw httpError(400, `${field} must be a base58 transaction signature`);
 }
 
@@ -253,26 +261,69 @@ export function createCosigner(options = {}) {
       ? String(options.mainnetXmssCosignerPath || "").trim()
       : MAINNET_XMSS_COSIGNER_PATH;
   let mainnetXmssCosigner = options.mainnetXmssCosignerKeypair ?? null;
+  const mainnetXmssCosignerFromDisk =
+    !mainnetXmssCosigner && Boolean(mainnetXmssCosignerPath);
   if (!mainnetXmssCosigner && mainnetXmssCosignerPath) {
     // Fail fast if a Mainnet XMSS co-signer key path is configured but unreadable or invalid.
     mainnetXmssCosigner = loadXmssKeypairFile(mainnetXmssCosignerPath);
   }
+  const configuredAuthorityXmssRoot = (
+    options.mainnetXmssAuthorityRootHex !== undefined
+      ? String(options.mainnetXmssAuthorityRootHex || "")
+      : MAINNET_XMSS_AUTHORITY_ROOT
+  )
+    .trim()
+    .toLowerCase();
   const journal =
     options.journal ??
     openSignatureJournal({ dbPath: options.cosignerDbPath ?? COSIGNER_DB_PATH });
   const memoryUsedXmssLeaves = new Set();
   if (journal?.db && typeof journal.db.exec === "function") {
-    journal.db.exec(`
-      CREATE TABLE IF NOT EXISTS xmss_used_leaves (
-        rootHex TEXT NOT NULL,
-        epoch TEXT NOT NULL,
-        leafIdx INTEGER NOT NULL,
-        opKey TEXT NOT NULL,
-        digestHex TEXT NOT NULL,
-        createdAt INTEGER NOT NULL,
-        PRIMARY KEY (rootHex, epoch, leafIdx)
-      );
-    `);
+    const existingTable = journal.db
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'xmss_used_leaves'",
+      )
+      .get();
+    if (existingTable) {
+      const cols = journal.db
+        .prepare("PRAGMA table_info(xmss_used_leaves)")
+        .all();
+      const pkCols = cols.filter((c) => c.pk > 0).map((c) => c.name);
+      if (pkCols.includes("epoch") || pkCols.length !== 2) {
+        journal.db.exec(`
+          BEGIN IMMEDIATE;
+          CREATE TABLE xmss_used_leaves_v2 (
+            rootHex TEXT NOT NULL,
+            leafIdx INTEGER NOT NULL,
+            epoch TEXT NOT NULL DEFAULT '0',
+            opKey TEXT NOT NULL,
+            digestHex TEXT NOT NULL,
+            createdAt INTEGER NOT NULL,
+            PRIMARY KEY (rootHex, leafIdx)
+          );
+          INSERT OR IGNORE INTO xmss_used_leaves_v2
+            (rootHex, leafIdx, epoch, opKey, digestHex, createdAt)
+          SELECT LOWER(rootHex), leafIdx, epoch, opKey, digestHex, createdAt
+          FROM xmss_used_leaves
+          ORDER BY createdAt ASC;
+          DROP TABLE xmss_used_leaves;
+          ALTER TABLE xmss_used_leaves_v2 RENAME TO xmss_used_leaves;
+          COMMIT;
+        `);
+      }
+    } else {
+      journal.db.exec(`
+        CREATE TABLE IF NOT EXISTS xmss_used_leaves (
+          rootHex TEXT NOT NULL,
+          leafIdx INTEGER NOT NULL,
+          epoch TEXT NOT NULL DEFAULT '0',
+          opKey TEXT NOT NULL,
+          digestHex TEXT NOT NULL,
+          createdAt INTEGER NOT NULL,
+          PRIMARY KEY (rootHex, leafIdx)
+        );
+      `);
+    }
   }
   const cosignerDbPath = options.cosignerDbPath ?? COSIGNER_DB_PATH;
   const cosignerSecret =
@@ -741,11 +792,23 @@ export function createCosigner(options = {}) {
       /* optional */
     }
     if (typeof recentBlockhash === "string" && recentBlockhash.trim()) {
+      const targetBh = recentBlockhash.trim();
       try {
         const latest = await connection.getLatestBlockhash("confirmed");
+        let isValid = latest?.blockhash === targetBh;
+        if (!isValid && typeof connection.isBlockhashValid === "function") {
+          try {
+            const validity = await connection.isBlockhashValid(targetBh, {
+              commitment: "confirmed",
+            });
+            isValid = validity?.value === true;
+          } catch {
+            isValid = false;
+          }
+        }
         if (
-          latest?.blockhash === recentBlockhash &&
-          Number.isSafeInteger(latest.lastValidBlockHeight) &&
+          isValid &&
+          Number.isSafeInteger(latest?.lastValidBlockHeight) &&
           latest.lastValidBlockHeight >= 0
         ) {
           context.lastValidBlockHeight = latest.lastValidBlockHeight;
@@ -779,6 +842,30 @@ export function createCosigner(options = {}) {
       signedAtBlockHeight,
       lastValidBlockHeight,
     });
+  }
+
+  function resolveLiveMainnetVaultOwner() {
+    const multisigText = (configuredMultisig || "").trim();
+    if (mainnetPqVaultProgramKey) {
+      const pqAuthPda = deriveMainnetVaultAuthorityPda(mainnetPqVaultProgramKey);
+      if (
+        multisigText &&
+        !toPublicKey(multisigText, "MAINNET_BRIDGE_MULTISIG").equals(pqAuthPda)
+      ) {
+        throw httpError(
+          503,
+          "MAINNET_BRIDGE_MULTISIG does not match MAINNET_PQ_VAULT_PROGRAM_ID authority PDA",
+        );
+      }
+      return pqAuthPda;
+    }
+    if (!multisigText) {
+      throw httpError(
+        503,
+        "MAINNET_BRIDGE_MULTISIG is required for live deposits",
+      );
+    }
+    return new PublicKey(multisigText);
   }
 
   /* ---------------- cosign/edgenet-release ---------------- */
@@ -887,18 +974,7 @@ export function createCosigner(options = {}) {
             mainnetMint,
             amountLamports: lamports,
           });
-          const multisigText = (configuredMultisig || "").trim();
-          const vaultOwnerKey = multisigText
-            ? new PublicKey(multisigText)
-            : mainnetPqVaultProgramKey
-              ? deriveMainnetVaultAuthorityPda(mainnetPqVaultProgramKey)
-              : null;
-          if (!vaultOwnerKey) {
-            throw httpError(
-              503,
-              "MAINNET_BRIDGE_MULTISIG is required for live deposits",
-            );
-          }
+          const vaultOwnerKey = resolveLiveMainnetVaultOwner();
           const vaultAta = configuredVault
             ? toPublicKey(configuredVault, "MAINNET_BRIDGE_VAULT")
             : getAssociatedTokenAddressSync(mainnetMint, vaultOwnerKey, true);
@@ -1023,15 +1099,7 @@ export function createCosigner(options = {}) {
             mainnetMint,
             amountLamports: lamports,
           });
-          const multisigText = (configuredMultisig || "").trim();
-          const vaultOwnerKey = multisigText
-            ? new PublicKey(multisigText)
-            : mainnetPqVaultProgramKey
-              ? deriveMainnetVaultAuthorityPda(mainnetPqVaultProgramKey)
-              : null;
-          if (!vaultOwnerKey) {
-            throw httpError(503, "MAINNET_BRIDGE_MULTISIG is required for live deposits");
-          }
+          const vaultOwnerKey = resolveLiveMainnetVaultOwner();
           const vaultAta = configuredVault
             ? toPublicKey(configuredVault, "MAINNET_BRIDGE_VAULT")
             : getAssociatedTokenAddressSync(mainnetMint, vaultOwnerKey, true);
@@ -1307,17 +1375,16 @@ export function createCosigner(options = {}) {
     return ((bitmap[word] >> bit) & 1n) !== 0n;
   }
 
-  function getLocallyUsedXmssLeaves(rootHex, epochStr) {
+  function getLocallyUsedXmssLeaves(rootHex) {
+    const root = String(rootHex ?? "").trim().toLowerCase();
     const used = new Set();
     if (journal?.db && typeof journal.db.prepare === "function") {
       const rows = journal.db
-        .prepare(
-          "SELECT leafIdx FROM xmss_used_leaves WHERE rootHex = ? AND epoch = ?",
-        )
-        .all(rootHex, epochStr);
+        .prepare("SELECT leafIdx FROM xmss_used_leaves WHERE rootHex = ?")
+        .all(root);
       for (const row of rows) used.add(Number(row.leafIdx));
     } else {
-      const prefix = `${rootHex}:${epochStr}:`;
+      const prefix = `${root}:`;
       for (const entry of memoryUsedXmssLeaves) {
         if (entry.startsWith(prefix)) {
           used.add(Number(entry.slice(prefix.length)));
@@ -1328,14 +1395,15 @@ export function createCosigner(options = {}) {
   }
 
   function recordUsedXmssLeaf(rootHex, epochStr, leafIdx, opKey, digestHex) {
+    const root = String(rootHex ?? "").trim().toLowerCase();
     if (journal?.db && typeof journal.db.prepare === "function") {
       try {
         journal.db
           .prepare(
-            `INSERT INTO xmss_used_leaves (rootHex, epoch, leafIdx, opKey, digestHex, createdAt)
+            `INSERT INTO xmss_used_leaves (rootHex, leafIdx, epoch, opKey, digestHex, createdAt)
              VALUES (?, ?, ?, ?, ?, ?)`,
           )
-          .run(rootHex, epochStr, leafIdx, opKey, digestHex, Date.now());
+          .run(root, leafIdx, epochStr, opKey, digestHex, Date.now());
       } catch (err) {
         if (String(err?.message || "").includes("UNIQUE")) {
           throw httpError(409, `XMSS leafB ${leafIdx} is already used`);
@@ -1344,7 +1412,7 @@ export function createCosigner(options = {}) {
       }
       return;
     }
-    const key = `${rootHex}:${epochStr}:${leafIdx}`;
+    const key = `${root}:${leafIdx}`;
     if (memoryUsedXmssLeaves.has(key)) {
       throw httpError(409, `XMSS leafB ${leafIdx} is already used`);
     }
@@ -1352,7 +1420,7 @@ export function createCosigner(options = {}) {
   }
 
   function pickNextUnusedXmssLeaf(usedBitmap, locallyUsed) {
-    for (let i = 0; i < MAX_LEAVES; i += 1) {
+    for (let i = 0; i < MAX_UNLOCK_LEAVES; i += 1) {
       if (locallyUsed.has(i)) continue;
       if (usedBitmap && isLeafUsedInBitmap(usedBitmap, i)) continue;
       return i;
@@ -1378,6 +1446,21 @@ export function createCosigner(options = {}) {
     );
     const { lamports, splRaw } = requireAmountLamports(body, simulate);
     const mainnetMint = resolveMainnetMint(body.mainnetMint);
+    const canonicalRecipientAta = getAssociatedTokenAddressSync(
+      mainnetMint,
+      mainnetRecipient,
+      true,
+    );
+    if (
+      body.recipientAta !== undefined &&
+      body.recipientAta !== null &&
+      body.recipientAta !== ""
+    ) {
+      const providedAta = requireBodyPubkey(body.recipientAta, "recipientAta");
+      if (!providedAta.equals(canonicalRecipientAta)) {
+        throw httpError(400, "recipientAta does not match canonical ATA");
+      }
+    }
     let epoch;
     if (body.epoch !== undefined && body.epoch !== null && body.epoch !== "") {
       epoch = parseU64(body.epoch, "epoch", { allowZero: true });
@@ -1397,14 +1480,30 @@ export function createCosigner(options = {}) {
       if (
         !Number.isInteger(parsedLeaf) ||
         parsedLeaf < 0 ||
-        parsedLeaf >= MAX_LEAVES
+        parsedLeaf >= MAX_UNLOCK_LEAVES
       ) {
         throw httpError(
           400,
-          `leafB must be an integer between 0 and ${MAX_LEAVES - 1}`,
+          `leafB must be an integer between 0 and ${MAX_UNLOCK_LEAVES - 1}`,
         );
       }
       requestedLeafB = parsedLeaf;
+    }
+    let sigA = null;
+    if (body.sigABase64 !== undefined && body.sigABase64 !== null && body.sigABase64 !== "") {
+      sigA = Buffer.from(String(body.sigABase64).trim(), "base64");
+      if (sigA.length !== XMSS_SIG_BYTES) {
+        throw httpError(400, `sigABase64 must decode to ${XMSS_SIG_BYTES} bytes`);
+      }
+      const leafA = sigA.readUInt32LE(0);
+      if (leafA >= MAX_UNLOCK_LEAVES) {
+        throw httpError(
+          400,
+          `sigA leaf index ${leafA} is outside unlock range 0..${MAX_UNLOCK_LEAVES - 1}`,
+        );
+      }
+    } else if (!simulate) {
+      throw httpError(400, "sigABase64 is required for live XMSS co-signing");
     }
 
     const returnTxId = crypto
@@ -1417,7 +1516,9 @@ export function createCosigner(options = {}) {
       configPda,
       epoch,
       returnTxId,
+      mint: mainnetMint,
       recipientOwner: mainnetRecipient,
+      recipientAta: canonicalRecipientAta,
       amountRaw: splRaw,
     });
     const digestHex = digest.toString("hex");
@@ -1440,18 +1541,56 @@ export function createCosigner(options = {}) {
       proofTxSig: edgenetReturnTxSig,
       owner: ownerText,
       destination: mainnetRecipient.toBase58(),
+      recipientAta: canonicalRecipientAta.toBase58(),
       amountRaw: splRaw.toString(),
       amountLamports: lamports.toString(),
       mainnetMint: mainnetMint.toBase58(),
       programId: programKey.toBase58(),
       vaultProgramId: mainnetPqVaultProgramKey.toBase58(),
       vaultConfigPda: configPda.toBase58(),
-      rootBHex: mainnetXmssCosigner.rootHex,
-      epoch: epochStr,
       signingScheme: "xmss-sha256-h10",
     };
     const opKey = opKeyFor(direction, edgenetReturnTxSig);
     const epochRef = `xmss-epoch-${epochStr}`;
+
+    const proveEpochRotatedNonLanded = async ({ response }) => {
+      if (response?.simulated === true) return false;
+      if (response?.epoch === undefined || response?.epoch === null) return false;
+      let storedEpoch;
+      try {
+        storedEpoch = parseU64(response.epoch, "storedEpoch", { allowZero: true });
+      } catch {
+        return false;
+      }
+      const configInfo = await getMainnetConnection().getAccountInfo(
+        configPda,
+        "finalized",
+      );
+      if (
+        !configInfo?.data ||
+        !configInfo.owner?.equals(mainnetPqVaultProgramKey)
+      ) {
+        return false;
+      }
+      let vaultCfg;
+      try {
+        vaultCfg = decodeMainnetVaultConfig(Buffer.from(configInfo.data));
+      } catch {
+        return false;
+      }
+      if (vaultCfg.epoch <= storedEpoch) {
+        return false;
+      }
+      const processedPda = deriveMainnetProcessedPda(
+        mainnetPqVaultProgramKey,
+        returnTxId,
+      );
+      const processedInfo = await getMainnetConnection().getAccountInfo(
+        processedPda,
+        "finalized",
+      );
+      return processedInfo === null;
+    };
 
     return withMainnetUnlockMutex(() =>
       journal.sign({
@@ -1460,7 +1599,7 @@ export function createCosigner(options = {}) {
         bindings,
         txMessageHash: digestHex,
         recentBlockhash: epochRef,
-        proveNonLanded: null,
+        proveNonLanded: proveEpochRotatedNonLanded,
         sign: async () => {
           let onChainBitmapB = null;
           if (!simulate) {
@@ -1509,6 +1648,15 @@ export function createCosigner(options = {}) {
                 "Mainnet PQ VaultConfig seedB does not match this co-signer",
               );
             }
+            if (
+              configuredAuthorityXmssRoot &&
+              vaultCfg.rootA !== configuredAuthorityXmssRoot
+            ) {
+              throw httpError(
+                400,
+                "Mainnet PQ VaultConfig rootA does not match configured MAINNET_XMSS_AUTHORITY_ROOT",
+              );
+            }
             if (splRaw > vaultCfg.maxUnlockRaw) {
               throw httpError(
                 400,
@@ -1521,12 +1669,36 @@ export function createCosigner(options = {}) {
                 `epoch mismatch: requested ${epochStr}, on-chain ${vaultCfg.epoch.toString()}`,
               );
             }
+            if (!sigA) {
+              throw httpError(400, "sigABase64 is required for live XMSS co-signing");
+            }
+            const leafA = sigA.readUInt32LE(0);
+            if (leafA >= MAX_UNLOCK_LEAVES) {
+              throw httpError(
+                400,
+                `sigA leaf index ${leafA} is outside unlock range 0..${MAX_UNLOCK_LEAVES - 1}`,
+              );
+            }
+            if (isLeafUsedInBitmap(vaultCfg.usedBitmapA, leafA)) {
+              throw httpError(409, `XMSS leafA ${leafA} is already used on-chain`);
+            }
+            const checkA = verifyXmssSignature(
+              sigA,
+              digest,
+              Buffer.from(vaultCfg.rootA, "hex"),
+              Buffer.from(vaultCfg.seedA, "hex"),
+            );
+            if (!checkA.ok || checkA.leafIdx !== leafA) {
+              throw httpError(
+                400,
+                "invalid authority XMSS signature (sigABase64)",
+              );
+            }
             onChainBitmapB = vaultCfg.usedBitmapB;
           }
 
           const locallyUsed = getLocallyUsedXmssLeaves(
             mainnetXmssCosigner.rootHex,
-            epochStr,
           );
           let chosenLeafB;
           if (requestedLeafB !== null) {
@@ -1564,6 +1736,7 @@ export function createCosigner(options = {}) {
               ok: true,
               scheme: "xmss-sha256-h10",
               vaultProgramId: mainnetPqVaultProgramKey.toBase58(),
+              recipientAta: canonicalRecipientAta.toBase58(),
               rootBHex: mainnetXmssCosigner.rootHex,
               pkSeedBHex: mainnetXmssCosigner.pkSeedHex,
               leafB: chosenLeafB,
@@ -1582,7 +1755,7 @@ export function createCosigner(options = {}) {
   }
 
   async function cosignMainnetUnlock(body = {}) {
-    if (mainnetXmssCosigner) {
+    if (mainnetPqVaultProgramKey || mainnetXmssCosigner) {
       throw httpError(
         400,
         "Mainnet unlocks require 2-of-2 XMSS-SHA256 PDA Vault (/cosign/mainnet-unlock-pq)",
@@ -1734,17 +1907,20 @@ export function createCosigner(options = {}) {
   app.use(express.json({ limit: "256kb" }));
 
   function secretMatches(provided) {
-    const given = Buffer.from(String(provided ?? ""));
-    const expected = Buffer.from(cosignerSecret);
-    return (
-      given.length === expected.length &&
-      crypto.timingSafeEqual(given, expected)
-    );
+    const givenHash = crypto
+      .createHash("sha256")
+      .update(Buffer.from(String(provided ?? ""), "utf8"))
+      .digest();
+    const expectedHash = crypto
+      .createHash("sha256")
+      .update(Buffer.from(String(cosignerSecret ?? ""), "utf8"))
+      .digest();
+    return crypto.timingSafeEqual(givenHash, expectedHash);
   }
 
   function requireSecret(req, _res, next) {
     if (!cosignerSecret) {
-      if (!simulate) {
+      if (!simulate || mainnetXmssCosignerFromDisk) {
         return next(
           httpError(503, "COSIGNER_SHARED_SECRET is required for live co-signer requests"),
         );

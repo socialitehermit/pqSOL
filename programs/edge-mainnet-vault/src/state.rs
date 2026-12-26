@@ -62,7 +62,8 @@ pub const PROCESSED_SIZE: usize = 80;
 
 pub const KIND_UNLOCK: u8 = 1;
 pub const KIND_ROTATE_ROOTS: u8 = 2;
-pub const UNLOCK_PAYLOAD_LEN: usize = 40;
+/// Unlock payload: [recipient_owner(32), recipient_ata(32), amount_raw(8)] = 72 bytes.
+pub const UNLOCK_PAYLOAD_LEN: usize = 72;
 pub const ROTATE_PAYLOAD_LEN: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

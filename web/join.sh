@@ -10,7 +10,7 @@ ENTRYPOINT="${PQSOL_ENTRYPOINT:-pqsol.xyz:8201}"
 KNOWN_VALIDATOR="${PQSOL_KNOWN_VALIDATOR:-CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb}"
 EXPECTED_GENESIS_HASH="${PQSOL_EXPECTED_GENESIS_HASH:-5CBW3bqeDjRyN49hdLoCycZGhUgTRcwBw3PZgkmd1yCF}"
 EXPECTED_SHRED_VERSION="${PQSOL_EXPECTED_SHRED_VERSION:-5209}"
-AGAVE_COMMIT="${PQSOL_AGAVE_COMMIT:-5405d4ec0fa881ade66c0d1fa3a4273300b04924}"
+AGAVE_COMMIT="${PQSOL_AGAVE_COMMIT:-e06f5f3c071417afe930072b3552606fe4b0cddf}"
 AGAVE_REPO="${PQSOL_AGAVE_REPO:-https://github.com/socialitehermit/pqsol-agave.git}"
 AGAVE_SRC="${PQSOL_AGAVE_SRC:-/opt/pqsol/agave-${AGAVE_COMMIT}}"
 BIN_DIR="${PQSOL_BIN_DIR:-/usr/local/bin}"
@@ -155,17 +155,25 @@ check_os_hardware() {
 # Agave 5.0.0-alpha.2 (pinned commit) resolution / build
 # ---------------------------------------------------------------------------
 find_validator() {
-  local candidate
+  local candidate explicit="${PQSOL_VALIDATOR_BIN:-}"
   for candidate in \
-    "${PQSOL_VALIDATOR_BIN:-}" \
+    "$explicit" \
     "$BIN_DIR/agave-validator" \
     "$(command -v agave-validator 2>/dev/null || true)" \
     "/var/lib/edgenet-l1/bin/agave-validator"; do
     [[ -n $candidate && -x $candidate ]] || continue
-    if "$candidate" --version 2>/dev/null | head -n 1 | grep -q "$AGAVE_VERSION"; then
+    if ! "$candidate" --version 2>/dev/null | head -n 1 | grep -q "$AGAVE_VERSION"; then
+      continue
+    fi
+    if [[ -n $explicit && $candidate == "$explicit" ]]; then
       printf '%s\n' "$candidate"
       return 0
     fi
+    if grep -a -q -F "PQSOL_CONSENSUS_FINALITY_V1" "$candidate" 2>/dev/null; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+    warn "skipping $candidate (missing PQSOL_CONSENSUS_FINALITY_V1 marker)"
   done
   return 1
 }
@@ -382,7 +390,7 @@ SERVICE_ARGS+=(
   printf 'User=root\n'
   printf 'WorkingDirectory=%s\n' "$LEDGER_DIR"
   printf 'Environment=PQSOL_PQ_FINALITY=1\n'
-  printf 'Environment=PQSOL_PQ_FINALITY_THRESHOLD_BPS=6000\n'
+  printf 'Environment=PQSOL_PQ_FINALITY_THRESHOLD_BPS=6667\n'
   printf 'Environment=PQSOL_PQ_FINALITY_CERT_PATH=/var/lib/pqsol/pq-finality-cert.json\n'
   printf 'ExecStartPre=/bin/sh -c '\''test -x %s && test -s %s/identity.json%s'\''\n' \
     "$VALIDATOR_BIN" "$KEYS_DIR" \

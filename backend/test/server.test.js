@@ -41,6 +41,7 @@ const MULTISIG = new PublicKey(Buffer.from("44".repeat(32), "hex")).toBase58();
 
 process.env.DATA_DIR = DATA_DIR;
 process.env.DB_PATH = path.join(DATA_DIR, "server.db");
+process.env.DEPLOY_PATH = path.join(ROOT, "deploy.json");
 process.env.WEB_DIR = WEB_DIR;
 process.env.SIMULATE_MAINNET = "true";
 process.env.EDGENET_RPC_URL = "http://127.0.0.1:1";
@@ -260,6 +261,9 @@ test("clean HTML routes map to web/*.html and assets are served", async () => {
     ["/network", "NETWORK_MARKER"],
     ["/ecosystem", "ECOSYSTEM_MARKER"],
     ["/docs", "DOCS_MARKER"],
+    ["/docs/torus-bridge", "DOCS_MARKER"],
+    ["/docs/torus-bridge/mainnet-xmss", "DOCS_MARKER"],
+    ["/docs/pqnode/join-script", "DOCS_MARKER"],
     ["/names", "NAMES_MARKER"],
   ];
   for (const [route, marker] of routes) {

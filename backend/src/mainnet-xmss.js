@@ -17,7 +17,12 @@ export const WOTS_L = 67;
 export const HASH_BYTES = 32;
 export const MERKLE_HEIGHT = 10;
 export const MAX_LEAVES = 1 << MERKLE_HEIGHT; // 1024
+export const RESERVED_ROTATE_LEAVES = 8;
+export const MAX_UNLOCK_LEAVES = MAX_LEAVES - RESERVED_ROTATE_LEAVES; // 1016
 export const XMSS_SIG_BYTES = 4 + WOTS_L * HASH_BYTES + MERKLE_HEIGHT * HASH_BYTES; // 2468
+export const BPF_LOADER_UPGRADEABLE_ID = new PublicKey(
+  "BPFLoaderUpgradeab1e11111111111111111111111",
+);
 
 export const DOMAIN_CHAIN = Buffer.from("PQSOL_XMSS_CHAIN", "utf8");
 export const DOMAIN_LEAF = Buffer.from("PQSOL_XMSS_LEAF", "utf8");
@@ -32,9 +37,14 @@ export const PROPOSAL_SEED = Buffer.from("pq-proposal", "utf8");
 export const PROCESSED_SEED = Buffer.from("pq-processed", "utf8");
 
 export const CONFIG_DISC = Buffer.from("PQMVLT01", "utf8");
+export const PROPOSAL_DISC = Buffer.from("PQMPRP01", "utf8");
 export const PROCESSED_DISC = Buffer.from("PQMDON01", "utf8");
 export const CONFIG_SIZE = 491;
+export const PROPOSAL_HEADER_SIZE = 211;
+export const PROPOSAL_SIZE = PROPOSAL_HEADER_SIZE + 2 * XMSS_SIG_BYTES; // 5147
 export const PROCESSED_SIZE = 80;
+export const UNLOCK_PAYLOAD_LEN = 72;
+export const ROTATE_PAYLOAD_LEN = 128;
 
 export const TAG_INIT_VAULT = 0;
 export const TAG_OPEN_PROPOSAL = 1;
@@ -281,6 +291,13 @@ export function deriveMainnetProposalPda(programId, payer, proposalId32) {
   )[0];
 }
 
+export function deriveMainnetProgramDataPda(programId) {
+  return PublicKey.findProgramAddressSync(
+    [toPubkey(programId).toBuffer()],
+    BPF_LOADER_UPGRADEABLE_ID,
+  )[0];
+}
+
 export function deriveMainnetProcessedPda(programId, returnTxId32) {
   return PublicKey.findProgramAddressSync(
     [PROCESSED_SEED, toBytes32(returnTxId32, "returnTxId")],
@@ -293,7 +310,9 @@ export function computeUnlockDigest({
   configPda,
   epoch,
   returnTxId,
+  mint,
   recipientOwner,
+  recipientAta,
   amountRaw,
 }) {
   return sha256v(
@@ -302,7 +321,9 @@ export function computeUnlockDigest({
     toPubkey(configPda).toBuffer(),
     u64le(epoch),
     toBytes32(returnTxId, "returnTxId"),
+    toPubkey(mint).toBuffer(),
     toPubkey(recipientOwner).toBuffer(),
+    toPubkey(recipientAta).toBuffer(),
     u64le(amountRaw),
   );
 }
@@ -345,6 +366,7 @@ export function buildInitMainnetVaultInstruction({
   const pid = toPubkey(programId);
   const configPda = deriveMainnetVaultConfigPda(pid);
   const vaultAuthPda = deriveMainnetVaultAuthorityPda(pid);
+  const programDataPda = deriveMainnetProgramDataPda(pid);
   const data = Buffer.concat([
     Buffer.from([TAG_INIT_VAULT]),
     toBytes32(rootA, "rootA"),
@@ -363,6 +385,7 @@ export function buildInitMainnetVaultInstruction({
       { pubkey: toPubkey(mint), isSigner: false, isWritable: false },
       { pubkey: toPubkey(vaultAta), isSigner: false, isWritable: false },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: programDataPda, isSigner: false, isWritable: false },
     ],
     data,
   });
@@ -373,6 +396,7 @@ export function buildOpenUnlockProposalInstruction({
   payer,
   returnTxId,
   recipientOwner,
+  recipientAta,
   amountRaw,
 }) {
   const pid = toPubkey(programId);
@@ -380,7 +404,11 @@ export function buildOpenUnlockProposalInstruction({
   const propId = toBytes32(returnTxId, "returnTxId");
   const configPda = deriveMainnetVaultConfigPda(pid);
   const proposalPda = deriveMainnetProposalPda(pid, payerKey, propId);
-  const payload = Buffer.concat([toPubkey(recipientOwner).toBuffer(), u64le(amountRaw)]);
+  const payload = Buffer.concat([
+    toPubkey(recipientOwner).toBuffer(),
+    toPubkey(recipientAta).toBuffer(),
+    u64le(amountRaw),
+  ]);
   const data = Buffer.concat([
     Buffer.from([TAG_OPEN_PROPOSAL]),
     propId,
@@ -444,6 +472,7 @@ export function buildWriteSigInstructions({
   signerSlot,
   sigBytes,
   chunkSize = 850,
+  startOffset = 0,
 }) {
   const pid = toPubkey(programId);
   const payerKey = toPubkey(payer);
@@ -453,7 +482,7 @@ export function buildWriteSigInstructions({
     throw new Error(`XMSS signature must be ${XMSS_SIG_BYTES} bytes`);
   }
   const ixs = [];
-  for (let off = 0; off < sig.length; off += chunkSize) {
+  for (let off = startOffset; off < sig.length; off += chunkSize) {
     const slice = sig.subarray(off, Math.min(off + chunkSize, sig.length));
     const hdr = Buffer.allocUnsafe(4);
     hdr[0] = TAG_WRITE_SIG;
@@ -565,11 +594,39 @@ export function decodeMainnetVaultConfig(buf) {
   };
 }
 
-export function findNextUnusedLeaf(usedBitmap) {
-  for (let i = 0; i < MAX_LEAVES; i += 1) {
+export function decodeMainnetProposalHeader(buf) {
+  const d = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  if (d.length < PROPOSAL_HEADER_SIZE || !d.subarray(0, 8).equals(PROPOSAL_DISC)) {
+    throw new Error("invalid Mainnet Proposal account");
+  }
+  const payloadLen = d.readUInt32LE(73);
+  return {
+    payer: new PublicKey(d.subarray(8, 40)).toBase58(),
+    proposalIdHex: d.subarray(40, 72).toString("hex"),
+    kind: d[72],
+    payloadLen,
+    payload: Buffer.from(d.subarray(77, 77 + Math.min(payloadLen, 128))),
+    sigAWritten: d.readUInt16LE(205),
+    sigBWritten: d.readUInt16LE(207),
+  };
+}
+
+export function findNextUnusedLeaf(
+  usedBitmap,
+  { minLeaf = 0, maxLeaves = MAX_UNLOCK_LEAVES } = {},
+) {
+  const upper = Math.min(maxLeaves, MAX_LEAVES);
+  for (let i = minLeaf; i < upper; i += 1) {
     const word = Math.floor(i / 64);
     const bit = BigInt(i % 64);
     if (((usedBitmap[word] >> bit) & 1n) === 0n) return i;
   }
   return -1;
+}
+
+export function findNextRotateLeaf(usedBitmap) {
+  return findNextUnusedLeaf(usedBitmap, {
+    minLeaf: MAX_UNLOCK_LEAVES,
+    maxLeaves: MAX_LEAVES,
+  });
 }

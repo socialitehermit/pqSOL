@@ -10,6 +10,7 @@
  *
  * Defaults to --dry-run unless --execute is explicitly passed.
  */
+import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -23,7 +24,7 @@ import {
   loadXmssKeypairFile,
 } from "../backend/src/mainnet-xmss.js";
 
-const require = createRequire("/opt/pqsol/backend/package.json");
+const require = createRequire("./backend/package.json");
 const {
   Connection,
   Keypair,
@@ -41,9 +42,9 @@ const {
 } = require("@solana/spl-token");
 
 const DEFAULT_ELF_PATH =
-  "/opt/pqsol/programs/edge-mainnet-vault/target/deploy/edge_mainnet_vault.so";
+  "./programs/edge-mainnet-vault/target/deploy/edge_mainnet_vault.so";
 const DEFAULT_SOLANA_BIN =
-  "/usr/local/bin/solana";
+  "solana";
 const DEFAULT_PROGRAM_KEY_PATH =
   "/var/lib/edgenet-l1/keys/mainnet-vault-program.json";
 const DEFAULT_DEPLOYER_KEY_PATH =
@@ -129,26 +130,26 @@ function readXmssMeta(filePath, verifyTree = false) {
 }
 
 function inspectElf(elfPath) {
-  const stat = fs.statSync(elfPath);
-  const fd = fs.openSync(elfPath, "r");
-  const hdr = Buffer.alloc(64);
-  try {
-    fs.readSync(fd, hdr, 0, 64, 0);
-  } finally {
-    fs.closeSync(fd);
-  }
+  const bytes = fs.readFileSync(elfPath);
   const magicOk =
-    hdr[0] === 0x7f && hdr[1] === 0x45 && hdr[2] === 0x4c && hdr[3] === 0x46;
-  const eFlags = hdr.readUInt32LE(48);
+    bytes.length >= 64 &&
+    bytes[0] === 0x7f &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0x4c &&
+    bytes[3] === 0x46;
+  const eFlags = bytes.length >= 52 ? bytes.readUInt32LE(48) : -1;
+  const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
   return {
     path: elfPath,
-    sizeBytes: stat.size,
+    sizeBytes: bytes.length,
     magicOk,
     eFlags,
+    sha256,
+    bytes,
   };
 }
 
-async function inspectProgramAndData(conn, programId) {
+async function inspectProgramAndData(conn, programId, localElf = null) {
   const info = await conn.getAccountInfo(programId, "confirmed");
   if (!info) {
     return {
@@ -158,6 +159,8 @@ async function inspectProgramAndData(conn, programId) {
       slot: null,
       immutable: false,
       upgradeAuthority: null,
+      onChainElfSha256: null,
+      onChainElfMatch: null,
     };
   }
   const data = Buffer.from(info.data);
@@ -177,6 +180,8 @@ async function inspectProgramAndData(conn, programId) {
       slot: null,
       immutable: false,
       upgradeAuthority: null,
+      onChainElfSha256: null,
+      onChainElfMatch: null,
     };
   }
   const pdInfo = await conn.getAccountInfo(programDataAddress, "confirmed");
@@ -188,6 +193,8 @@ async function inspectProgramAndData(conn, programId) {
       slot: null,
       immutable: false,
       upgradeAuthority: null,
+      onChainElfSha256: null,
+      onChainElfMatch: null,
     };
   }
   const pd = Buffer.from(pdInfo.data);
@@ -197,6 +204,31 @@ async function inspectProgramAndData(conn, programId) {
   const upgradeAuthority = hasAuth
     ? new PublicKey(pd.subarray(13, 45)).toBase58()
     : null;
+
+  let onChainElfSha256 = null;
+  let onChainElfMatch = null;
+  if (localElf && stateTag === 3) {
+    if (pd.length >= 45 + localElf.sizeBytes) {
+      const elfSlice = pd.subarray(45, 45 + localElf.sizeBytes);
+      const trailing = pd.subarray(45 + localElf.sizeBytes);
+      let trailingZero = true;
+      for (let i = 0; i < trailing.length; i += 1) {
+        if (trailing[i] !== 0) {
+          trailingZero = false;
+          break;
+        }
+      }
+      onChainElfSha256 = crypto
+        .createHash("sha256")
+        .update(elfSlice)
+        .digest("hex");
+      onChainElfMatch =
+        onChainElfSha256 === localElf.sha256 && trailingZero;
+    } else {
+      onChainElfMatch = false;
+    }
+  }
+
   return {
     deployed: true,
     executable: Boolean(info.executable),
@@ -204,6 +236,8 @@ async function inspectProgramAndData(conn, programId) {
     slot,
     immutable: stateTag === 3 && pd[12] === 0,
     upgradeAuthority,
+    onChainElfSha256,
+    onChainElfMatch,
   };
 }
 
@@ -278,13 +312,22 @@ async function main() {
     deployerRpcError = err?.message || String(err);
   }
 
-  let mintState = { exists: false, decimals: null, supply: null, error: null };
+  let mintState = {
+    exists: false,
+    decimals: null,
+    supply: null,
+    freezeAuthority: null,
+    error: null,
+  };
   try {
     const info = await getMint(conn, mintPubkey, "confirmed");
     mintState = {
       exists: Boolean(info.isInitialized),
       decimals: info.decimals,
       supply: info.supply.toString(),
+      freezeAuthority: info.freezeAuthority
+        ? info.freezeAuthority.toBase58()
+        : null,
       error: null,
     };
   } catch (err) {
@@ -294,7 +337,7 @@ async function main() {
   let programState = null;
   let programRpcError = null;
   try {
-    programState = await inspectProgramAndData(conn, programId);
+    programState = await inspectProgramAndData(conn, programId, elf);
   } catch (err) {
     programRpcError = err?.message || String(err);
   }
@@ -340,7 +383,11 @@ async function main() {
 
   const hasMinSol =
     deployerLamports !== null && deployerLamports >= MIN_DEPLOYER_LAMPORTS;
-  const needsDeploy = !(programState?.deployed && programState?.executable);
+  const needsDeploy = !(
+    programState?.deployed &&
+    programState?.executable &&
+    programState?.onChainElfMatch === true
+  );
   const needsAta = !vaultAtaState.exists;
   const needsInitVault = !vaultConfigState.initialized;
   const needsFinalize =
@@ -370,6 +417,8 @@ async function main() {
           path: elf.path,
           sizeBytes: elf.sizeBytes,
           eFlags: elf.eFlags,
+          elfSha256: elf.sha256,
+          onChainElfMatch: programState?.onChainElfMatch ?? null,
         },
         solanaCli: { ok: true, path: solanaBin },
         xmssKeys: {
@@ -388,7 +437,10 @@ async function main() {
           rpcError: deployerRpcError,
         },
         mainnetMint: {
-          ok: mintState.exists && mintState.decimals === mintDecimals,
+          ok:
+            mintState.exists &&
+            mintState.decimals === mintDecimals &&
+            mintState.freezeAuthority === null,
           ...mintState,
         },
         onChain: {
@@ -400,14 +452,18 @@ async function main() {
       },
       plannedActions: [
         needsDeploy
-          ? `Deploy ${elf.path} (${elf.sizeBytes} B) to ${programId.toBase58()}`
-          : "Skip program deploy (already deployed & executable)",
-        needsAta
-          ? `Create PDA-owned Vault ATA ${vaultAta.toBase58()} (owner=${vaultAuthorityPda.toBase58()}, allowOwnerOffCurve=true)`
-          : "Skip Vault ATA creation (already exists)",
-        needsInitVault
-          ? `Call InitVault on ${configPda.toBase58()} (maxUnlockRaw=${maxUnlockRaw.toString()}, decimals=${mintDecimals})`
-          : "Skip InitVault (VaultConfig already initialized)",
+          ? `Deploy ${elf.path} (${elf.sizeBytes} B, sha256=${elf.sha256}) to ${programId.toBase58()}`
+          : "Skip program deploy (already deployed, executable, and on-chain ELF SHA-256 matches local .so)",
+        needsAta && needsInitVault
+          ? `Atomically create PDA-owned Vault ATA ${vaultAta.toBase58()} (owner=${vaultAuthorityPda.toBase58()}, allowOwnerOffCurve=true) AND call InitVault on ${configPda.toBase58()} (maxUnlockRaw=${maxUnlockRaw.toString()}, decimals=${mintDecimals})`
+          : needsAta
+            ? `Create PDA-owned Vault ATA ${vaultAta.toBase58()} (owner=${vaultAuthorityPda.toBase58()}, allowOwnerOffCurve=true)`
+            : "Skip Vault ATA creation (already exists)",
+        needsAta && needsInitVault
+          ? "Bundled atomically with Vault ATA creation above"
+          : needsInitVault
+            ? `Call InitVault on ${configPda.toBase58()} (maxUnlockRaw=${maxUnlockRaw.toString()}, decimals=${mintDecimals})`
+            : "Skip InitVault (VaultConfig already initialized)",
         finalizeImmutable
           ? needsFinalize
             ? `Revoke upgrade authority via solana program set-upgrade-authority ${programId.toBase58()} --final`
@@ -419,6 +475,7 @@ async function main() {
         elf.eFlags === 0 &&
         mintState.exists &&
         mintState.decimals === mintDecimals &&
+        mintState.freezeAuthority === null &&
         (!needsDeploy || hasMinSol),
     };
     console.log(JSON.stringify(checklist, null, 2));
@@ -426,13 +483,22 @@ async function main() {
   }
 
   // -------------------- EXECUTE MODE --------------------
-  if (!mintState.exists || mintState.decimals !== mintDecimals) {
+  if (
+    !mintState.exists ||
+    mintState.decimals !== mintDecimals ||
+    mintState.freezeAuthority !== null
+  ) {
     throw new Error(
-      `Mainnet mint ${mintPubkey.toBase58()} verification failed (exists=${mintState.exists}, decimals=${mintState.decimals}, error=${mintState.error})`,
+      `Mainnet mint ${mintPubkey.toBase58()} verification failed (exists=${mintState.exists}, decimals=${mintState.decimals}, freezeAuthority=${mintState.freezeAuthority}, error=${mintState.error})`,
     );
   }
   if (deployerLamports === null) {
     throw new Error(`Failed to read deployer SOL balance: ${deployerRpcError}`);
+  }
+  if (needsDeploy && programState?.deployed && programState?.immutable) {
+    throw new Error(
+      `Deployed program ${programId.toBase58()} is immutable but on-chain ELF does not match local ${elfPath} (local=${elf.sha256}, onChain=${programState.onChainElfSha256})`,
+    );
   }
   if (needsDeploy && !hasMinSol) {
     throw new Error(
@@ -442,7 +508,7 @@ async function main() {
 
   const actions = [];
 
-  // 1. Deploy program (idempotent)
+  // 1. Deploy program (idempotent, also redeploys on on-chain ELF SHA-256 mismatch)
   if (needsDeploy) {
     withRawKeypairFile(deployerKeyPath, deployerLoaded, (rawDeployerPath) =>
       withRawKeypairFile(programKeyPath, programKpLoaded, (rawProgPath) => {
@@ -463,40 +529,25 @@ async function main() {
         );
       }),
     );
-    actions.push({ step: "deploy", status: "executed", programId: programId.toBase58() });
+    actions.push({
+      step: "deploy",
+      status: "executed",
+      programId: programId.toBase58(),
+      elfSha256: elf.sha256,
+    });
   } else {
     actions.push({ step: "deploy", status: "skipped-already-deployed" });
   }
 
-  // 2. Create PDA-owned Vault ATA (idempotent)
-  if (needsAta) {
-    const tx = new Transaction().add(
-      createAssociatedTokenAccountIdempotentInstruction(
-        deployer.publicKey,
-        vaultAta,
-        vaultAuthorityPda,
-        mintPubkey,
-        TOKEN_PROGRAM_ID,
-      ),
+  // 2 + 3. Bundle Vault ATA creation + InitVault atomically when both are needed.
+  if (needsAta && needsInitVault) {
+    const createAtaIx = createAssociatedTokenAccountIdempotentInstruction(
+      deployer.publicKey,
+      vaultAta,
+      vaultAuthorityPda,
+      mintPubkey,
+      TOKEN_PROGRAM_ID,
     );
-    const sig = await sendAndConfirmTransaction(conn, tx, [deployer], {
-      commitment: "confirmed",
-    });
-    actions.push({ step: "createVaultAta", status: "executed", signature: sig, vaultAta: vaultAta.toBase58() });
-  } else {
-    if (
-      vaultAtaState.owner !== vaultAuthorityPda.toBase58() ||
-      vaultAtaState.mint !== mintPubkey.toBase58()
-    ) {
-      throw new Error(
-        `Existing Vault ATA ${vaultAta.toBase58()} owner/mint mismatch`,
-      );
-    }
-    actions.push({ step: "createVaultAta", status: "skipped-already-exists" });
-  }
-
-  // 3. Call InitVault (idempotent)
-  if (needsInitVault) {
     const initIx = buildInitMainnetVaultInstruction({
       programId,
       payer: deployer.publicKey,
@@ -511,13 +562,76 @@ async function main() {
     });
     const sig = await sendAndConfirmTransaction(
       conn,
-      new Transaction().add(initIx),
+      new Transaction().add(createAtaIx, initIx),
       [deployer],
       { commitment: "confirmed" },
     );
-    actions.push({ step: "initVault", status: "executed", signature: sig });
+    actions.push({
+      step: "createVaultAta",
+      status: "executed-atomic-with-init",
+      signature: sig,
+      vaultAta: vaultAta.toBase58(),
+    });
+    actions.push({
+      step: "initVault",
+      status: "executed-atomic-with-ata",
+      signature: sig,
+    });
   } else {
-    actions.push({ step: "initVault", status: "skipped-already-initialized" });
+    if (needsAta) {
+      const tx = new Transaction().add(
+        createAssociatedTokenAccountIdempotentInstruction(
+          deployer.publicKey,
+          vaultAta,
+          vaultAuthorityPda,
+          mintPubkey,
+          TOKEN_PROGRAM_ID,
+        ),
+      );
+      const sig = await sendAndConfirmTransaction(conn, tx, [deployer], {
+        commitment: "confirmed",
+      });
+      actions.push({
+        step: "createVaultAta",
+        status: "executed",
+        signature: sig,
+        vaultAta: vaultAta.toBase58(),
+      });
+    } else {
+      if (
+        vaultAtaState.owner !== vaultAuthorityPda.toBase58() ||
+        vaultAtaState.mint !== mintPubkey.toBase58()
+      ) {
+        throw new Error(
+          `Existing Vault ATA ${vaultAta.toBase58()} owner/mint mismatch`,
+        );
+      }
+      actions.push({ step: "createVaultAta", status: "skipped-already-exists" });
+    }
+
+    if (needsInitVault) {
+      const initIx = buildInitMainnetVaultInstruction({
+        programId,
+        payer: deployer.publicKey,
+        mint: mintPubkey,
+        vaultAta,
+        rootA: xmssA.root,
+        seedA: xmssA.pkSeed,
+        rootB: xmssB.root,
+        seedB: xmssB.pkSeed,
+        maxUnlockRaw,
+        mintDecimals,
+      });
+      const sig = await sendAndConfirmTransaction(
+        conn,
+        new Transaction().add(initIx),
+        [deployer],
+        { commitment: "confirmed" },
+      );
+      actions.push({ step: "initVault", status: "executed", signature: sig });
+    } else {
+      actions.push({ step: "initVault", status: "skipped-already-initialized" });
+    }
   }
 
   // Read back and verify VaultConfig BEFORE optional immutable finalization!
@@ -526,6 +640,11 @@ async function main() {
     throw new Error("VaultConfig verification failed after InitVault");
   }
   const verifiedCfg = decodeMainnetVaultConfig(Buffer.from(cfgInfo.data));
+  const bitmapsAllZero =
+    verifiedCfg.usedBitmapA.length === 16 &&
+    verifiedCfg.usedBitmapB.length === 16 &&
+    verifiedCfg.usedBitmapA.every((w) => BigInt(w) === 0n) &&
+    verifiedCfg.usedBitmapB.every((w) => BigInt(w) === 0n);
   if (
     verifiedCfg.mint !== mintPubkey.toBase58() ||
     verifiedCfg.vaultAta !== vaultAta.toBase58() ||
@@ -533,16 +652,24 @@ async function main() {
     verifiedCfg.seedA !== xmssA.pkSeedHex ||
     verifiedCfg.rootB !== xmssB.rootHex ||
     verifiedCfg.seedB !== xmssB.pkSeedHex ||
-    verifiedCfg.mintDecimals !== mintDecimals
+    verifiedCfg.mintDecimals !== mintDecimals ||
+    BigInt(verifiedCfg.maxUnlockRaw) !== maxUnlockRaw ||
+    BigInt(verifiedCfg.epoch) !== 0n ||
+    !bitmapsAllZero
   ) {
     throw new Error(
-      "On-chain VaultConfig does not match expected mint/vaultAta/XMSS roots/seeds!",
+      "On-chain VaultConfig does not match expected mint/vaultAta/XMSS roots/seeds/maxUnlockRaw/epoch=0/zeroed bitmaps!",
     );
   }
 
-  // 4. Optional immutable finalization (ONLY after VaultConfig verified!)
+  // 4. Optional immutable finalization (ONLY after VaultConfig + ELF hash verified!)
   if (finalizeImmutable) {
-    const preFinal = await inspectProgramAndData(conn, programId);
+    const preFinal = await inspectProgramAndData(conn, programId, elf);
+    if (preFinal.onChainElfMatch !== true) {
+      throw new Error(
+        `Refusing --finalize-immutable: on-chain ELF SHA-256 mismatch (local=${elf.sha256}, onChain=${preFinal.onChainElfSha256})`,
+      );
+    }
     if (!preFinal.immutable) {
       withRawKeypairFile(deployerKeyPath, deployerLoaded, (rawDeployerPath) => {
         execFileSync(
@@ -567,7 +694,7 @@ async function main() {
   }
 
   // 5. Final verification readback
-  const finalProgram = await inspectProgramAndData(conn, programId);
+  const finalProgram = await inspectProgramAndData(conn, programId, elf);
   const finalAta = await getAccount(conn, vaultAta, "confirmed");
   const finalBalance = BigInt(
     await conn.getBalance(deployer.publicKey, "confirmed"),
@@ -577,6 +704,8 @@ async function main() {
     mode: "execute",
     ok: true,
     mainnetRpc,
+    elfSha256: elf.sha256,
+    onChainElfMatch: finalProgram.onChainElfMatch,
     actions,
     verification: {
       programId: programId.toBase58(),

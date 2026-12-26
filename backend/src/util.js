@@ -193,10 +193,32 @@ export function base58Decode(text) {
 export const BASE58_TX_SIG_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
 export const V2_TX_SIG_PATTERN = /^[0-9a-f]{64}$/;
 
-export function isValidEdgenetTxSig(value) {
-  if (typeof value !== "string") return false;
+/**
+ * Normalizes a PQSOL / Solana transaction signature or V2 txid:
+ * - 64-char hex (any case) -> canonical 64-char lowercase hex V2 txid
+ * - base58 string that decodes to exact 64 bytes -> returned as-is
+ * - anything else -> null
+ */
+export function normalizeEdgenetTxSig(value) {
+  if (typeof value !== "string") return null;
   const text = value.trim();
-  return BASE58_TX_SIG_PATTERN.test(text) || V2_TX_SIG_PATTERN.test(text);
+  if (!text) return null;
+  if (/^[0-9a-f]{64}$/i.test(text)) {
+    return text.toLowerCase();
+  }
+  if (BASE58_TX_SIG_PATTERN.test(text)) {
+    try {
+      const buf = base58Decode(text);
+      if (buf.length === 64) return text;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function isValidEdgenetTxSig(value) {
+  return normalizeEdgenetTxSig(value) !== null;
 }
 
 function toPubkeyOrSame(value) {

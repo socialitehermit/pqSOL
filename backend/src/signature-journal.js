@@ -6,6 +6,7 @@ import {
   base58Encode,
   fetchTransactionWithV2,
   isValidEdgenetTxSig,
+  normalizeEdgenetTxSig,
 } from "./util.js";
 
 export { base58Encode };
@@ -60,7 +61,8 @@ function requireText(value, field, maxBytes = 4096) {
 function requireProof(value) {
   const text = requireText(value, "lockTxSig", 512);
   if (/\s/.test(text)) throw httpError(400, "lockTxSig is invalid");
-  return text;
+  const normalized = normalizeEdgenetTxSig(text);
+  return normalized !== null ? normalized : text;
 }
 
 function requireHash(value, field = "txMessageHash") {
@@ -73,13 +75,14 @@ function requireHash(value, field = "txMessageHash") {
 
 function requireTxSignature(value, field = "txSignature") {
   const text = requireText(value, field, 128);
-  if (!isTxSignature(text)) {
+  const normalized = normalizeEdgenetTxSig(text);
+  if (!normalized) {
     throw httpError(
       400,
       `${field} must be a base58 transaction signature or 64-char hex V2 transaction ID`,
     );
   }
-  return text;
+  return normalized;
 }
 
 export function isTxSignature(value) {
@@ -238,6 +241,7 @@ function tableColumns(db, table) {
 function migrate(db) {
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = FULL;
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS signed_ops (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -294,9 +298,11 @@ function normalizeSignedResult(signed, { requestRecentBlockhash }) {
   }
   let txSignature = signed.txSignature ?? null;
   if (txSignature !== null) {
-    if (!isTxSignature(txSignature)) {
+    const normalizedSig = normalizeEdgenetTxSig(txSignature);
+    if (!normalizedSig) {
       throw httpError(500, "co-signed response has an invalid transaction id");
     }
+    txSignature = normalizedSig;
   } else if (response.simulated !== true) {
     throw httpError(500, "co-signed response is missing its transaction id");
   }

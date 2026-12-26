@@ -20,8 +20,6 @@ import {
   AUTHORITY_KEY_PATH,
   AUTHORITY_PQ_KEY_PATH,
   BRIDGE_CONFIRM_TIMEOUT_MS,
-  COSIGNER_KEY_PATH,
-  COSIGNER_PQ_KEY_PATH,
   COSIGNER_REQUEST_TIMEOUT_MS,
   COSIGNER_SHARED_SECRET,
   COSIGNER_URL,
@@ -62,17 +60,20 @@ import {
   verifyMlDsa44TypedSignature,
 } from "./pq.js";
 import {
-  MAX_LEAVES,
+  KIND_UNLOCK,
+  MAX_UNLOCK_LEAVES,
   XMSS_SIG_BYTES,
+  buildCloseProposalInstruction,
   buildExecuteUnlockInstruction,
   buildOpenUnlockProposalInstruction,
   buildWriteSigInstructions,
   computeUnlockDigest,
+  decodeMainnetProposalHeader,
   decodeMainnetVaultConfig,
+  deriveMainnetProcessedPda,
   deriveMainnetProposalPda,
   deriveMainnetVaultAuthorityPda,
   deriveMainnetVaultConfigPda,
-  findNextUnusedLeaf,
   loadXmssKeypairFile,
   signXmss,
   verifyXmssSignature,
@@ -89,6 +90,7 @@ import {
   deriveBridgeVaultPda,
   deriveMarketConfigPda,
   deriveBurnSinkPda,
+  deriveProcessedDepositPda,
   deriveTreasuryPda,
   buildReleaseToEdgenetInstruction,
   parseReturnLog,
@@ -100,7 +102,7 @@ import {
   fetchTransactionWithV2,
   formatDecimal,
   httpError,
-  isValidEdgenetTxSig,
+  normalizeEdgenetTxSig,
   parseDecimalToRaw,
   parseU64,
   sha256,
@@ -109,13 +111,16 @@ import {
   toPublicKey,
 } from "./util.js";
 import {
+  findAuthorityXmssSigByDigest,
   findBridgeTransferByLockSig,
   findBridgeTransferByReturnSig,
+  getAuthorityUsedXmssLeaves,
   getDb,
   getOperation,
   insertBridgeTransfer,
   insertOperation,
   listBridgeTransfers,
+  recordAuthorityXmssLeaf,
   updateBridgeTransfer,
 } from "./db.js";
 
@@ -518,13 +523,18 @@ function resolveMainnetParams(cfg) {
       )
     : null;
   let owner;
-  if (
-    pqVaultAuthPda &&
-    (!cfg.mainnetMultisig ||
-      toPublicKey(cfg.mainnetMultisig, "MAINNET_BRIDGE_MULTISIG").equals(
+  if (pqVaultAuthPda) {
+    if (
+      cfg.mainnetMultisig &&
+      !toPublicKey(cfg.mainnetMultisig, "MAINNET_BRIDGE_MULTISIG").equals(
         pqVaultAuthPda,
-      ))
-  ) {
+      )
+    ) {
+      throw httpError(
+        503,
+        "MAINNET_BRIDGE_MULTISIG does not match MAINNET_PQ_VAULT_PROGRAM_ID authority PDA",
+      );
+    }
     owner = pqVaultAuthPda;
   } else if (cfg.mainnetMultisig) {
     owner = toPublicKey(cfg.mainnetMultisig, "MAINNET_BRIDGE_MULTISIG");
@@ -616,7 +626,6 @@ export function createBridgeService(options = {}) {
     authorityKeyPath: options.authorityKeyPath ?? AUTHORITY_KEY_PATH,
     mainnetKeyPath: options.mainnetKeyPath ?? MAINNET_OPERATOR_KEY_PATH,
     mainnetOperatorKeypair: options.mainnetOperatorKeypair ?? null,
-    cosignerKeyPath: options.cosignerKeyPath ?? COSIGNER_KEY_PATH,
     bridgeProgramId: options.bridgeProgramId ?? options.programId ?? resolveBridgeProgramId(),
     mainnetMint: options.mainnetMint ?? EDGE_MAINNET_MINT,
     mainnetMultisig: options.mainnetMultisig ?? MAINNET_BRIDGE_MULTISIG,
@@ -646,7 +655,6 @@ export function createBridgeService(options = {}) {
   let mainnetConnection = cfg.mainnetConnection;
   let cachedAuthorityPq = cfg.authorityPqKeypair;
   let cachedMainnetXmssAuthority = cfg.mainnetXmssAuthorityKeypair;
-  let simXmssLeafACounter = 0;
   const redeemInFlight = new Set();
   const returnInFlight = new Set();
   let unlockMutex = Promise.resolve();
@@ -781,8 +789,6 @@ export function createBridgeService(options = {}) {
     if (cfg.cosignerPubkey) return cfg.cosignerPubkey;
     const configured = resolveConfiguredCosignerPubkey();
     if (configured) return toPublicKey(configured, "EDGENET_COSIGNER_PUBKEY");
-    const fromFile = publicKeyFromKeyFile(cfg.cosignerKeyPath);
-    if (fromFile) return fromFile;
     try {
       const res = await fetch(`${cfg.cosignerUrl}/health`, {
         signal: AbortSignal.timeout(3000),
@@ -1030,6 +1036,144 @@ export function createBridgeService(options = {}) {
     };
   }
 
+  async function checkSubmittedOnChain(conn, { txSig, processedPda, programKey }) {
+    if (processedPda && programKey && typeof conn.getAccountInfo === "function") {
+      try {
+        const info = await conn.getAccountInfo(processedPda, "confirmed");
+        if (info?.owner?.equals(programKey)) {
+          return "completed";
+        }
+      } catch {
+        /* fall through to signature check */
+      }
+    }
+    if (txSig && typeof conn.getSignatureStatuses === "function") {
+      try {
+        const result = await conn.getSignatureStatuses([txSig], {
+          searchTransactionHistory: true,
+        });
+        const status = result?.value?.[0] ?? null;
+        if (status) {
+          if (
+            status.err === null &&
+            (status.confirmationStatus === "confirmed" ||
+              status.confirmationStatus === "finalized" ||
+              status.confirmations === null ||
+              status.confirmations === undefined)
+          ) {
+            return "completed";
+          }
+          if (status.err && status.confirmationStatus === "finalized") {
+            return "retry";
+          }
+          return "pending";
+        }
+      } catch {
+        return "pending";
+      }
+      if (typeof conn.getTransaction === "function") {
+        try {
+          const tx = await fetchTransactionWithV2(conn, txSig, {
+            commitment: "finalized",
+            timeoutMs: cfg.rpcTimeoutMs,
+          });
+          if (tx && tx.meta && tx.meta.err == null) return "completed";
+          if (tx && tx.meta && tx.meta.err != null) return "retry";
+        } catch {
+          return "pending";
+        }
+      }
+      return "retry";
+    }
+    return "pending";
+  }
+
+  function getOrSignAuthorityXmss({
+    rootHex,
+    returnTxSig,
+    digest,
+    digestHex,
+    usedBitmapA,
+    db,
+    xmssAuth,
+  }) {
+    const saved = findAuthorityXmssSigByDigest(
+      rootHex,
+      returnTxSig,
+      digestHex,
+      db,
+    );
+    if (saved) {
+      const savedSig = Buffer.from(saved.sigBase64, "base64");
+      if (savedSig.length !== XMSS_SIG_BYTES) {
+        throw httpError(
+          500,
+          "persisted XMSS authority signature has invalid length",
+        );
+      }
+      const check = verifyXmssSignature(
+        savedSig,
+        digest,
+        xmssAuth.root,
+        xmssAuth.pkSeed,
+      );
+      if (!check.ok || check.leafIdx !== saved.leafIdx) {
+        throw httpError(
+          500,
+          "persisted XMSS authority signature failed verification",
+        );
+      }
+      if (saved.leafIdx >= MAX_UNLOCK_LEAVES) {
+        throw httpError(
+          503,
+          "persisted XMSS leafA is in reserved rotation range",
+        );
+      }
+      return { leafA: saved.leafIdx, sigA: savedSig, reused: true };
+    }
+
+    const localUsed = getAuthorityUsedXmssLeaves(rootHex, db);
+    let leafA = -1;
+    for (let i = 0; i < MAX_UNLOCK_LEAVES; i += 1) {
+      if (localUsed.has(i)) continue;
+      if (usedBitmapA) {
+        const word = Math.floor(i / 64);
+        const bit = BigInt(i % 64);
+        if (((usedBitmapA[word] >> bit) & 1n) !== 0n) continue;
+      }
+      leafA = i;
+      break;
+    }
+    if (leafA < 0) {
+      throw httpError(
+        503,
+        "XMSS leaf tree exhausted — rotate roots required",
+      );
+    }
+    const sigA = signXmss(xmssAuth, leafA, digest);
+    const checkA = verifyXmssSignature(
+      sigA,
+      digest,
+      xmssAuth.root,
+      xmssAuth.pkSeed,
+    );
+    if (!checkA.ok || checkA.leafIdx !== leafA) {
+      throw httpError(500, "local XMSS authority signature self-check failed");
+    }
+    recordAuthorityXmssLeaf(
+      {
+        rootHex,
+        leafIdx: leafA,
+        returnTxSig,
+        digestHex,
+        sigBase64: sigA.toString("base64"),
+        createdAt: cfg.now(),
+      },
+      db,
+    );
+    return { leafA, sigA, reused: false };
+  }
+
   async function redeemDeposit({
     lockTxSig,
     edgenetRecipient,
@@ -1043,7 +1187,14 @@ export function createBridgeService(options = {}) {
     if (typeof lockTxSig !== "string" || !lockTxSig.trim()) {
       throw httpError(400, "lockTxSig is required");
     }
-    const lockSig = lockTxSig.trim();
+    let lockSig = lockTxSig.trim();
+    if (!(cfg.simulateMainnet && lockSig.startsWith("sim_"))) {
+      const normalized = normalizeEdgenetTxSig(lockSig);
+      if (!normalized) {
+        throw httpError(400, "lockTxSig must be a base58 transaction signature");
+      }
+      lockSig = normalized;
+    }
     const recipientInput = edgenetRecipient ?? pqsolRecipient;
     const recipient = toPublicKey(recipientInput, "edgenetRecipient");
     const recipientText = recipient.toBase58();
@@ -1150,11 +1301,35 @@ export function createBridgeService(options = {}) {
     validateBridgeLamports(lamports);
     const existing = findBridgeTransferByLockSig(lockSig, db);
     if (existing) {
-      if (existing.status === "completed" || existing.status === "submitted") {
+      if (existing.status === "completed") {
         throw httpError(409, "deposit already redeemed");
       }
       if (existing.edgenetRecipient && existing.edgenetRecipient !== recipientText) {
         throw httpError(409, "deposit already redeemed");
+      }
+      if (existing.status === "submitted") {
+        const programKey = resolveProgramKey();
+        const processedPda = deriveProcessedDepositPda(
+          programKey,
+          depositIdForSignature(lockSig),
+        );
+        const onChainState = await checkSubmittedOnChain(getEdgenetConnection(), {
+          txSig: existing.edgenetReleaseTxSig,
+          processedPda,
+          programKey,
+        });
+        if (onChainState === "completed") {
+          const updated = updateBridgeTransfer(
+            existing.id,
+            { status: "completed", error: null, updatedAt: cfg.now() },
+            db,
+          );
+          invalidateStatusCache();
+          return { status: "completed", transfer: updated, idempotent: true };
+        }
+        if (onChainState === "pending") {
+          throw httpError(409, "deposit already submitted and awaiting finality");
+        }
       }
       if (redeemInFlight.has(lockSig)) {
         throw httpError(409, "deposit already in progress");
@@ -1189,6 +1364,7 @@ export function createBridgeService(options = {}) {
         {
           status: "pending",
           error: null,
+          edgenetReleaseTxSig: null,
           amountSplRaw: splRaw,
           amountLamports: lamports,
           mainnetSender: senderText,
@@ -1359,18 +1535,48 @@ export function createBridgeService(options = {}) {
     if (typeof returnTxSig !== "string" || !returnTxSig.trim()) {
       throw httpError(400, "returnTxSig is required");
     }
-    const sig = returnTxSig.trim();
-    if (!isValidEdgenetTxSig(sig)) {
+    const sig = normalizeEdgenetTxSig(returnTxSig);
+    if (!sig) {
       throw httpError(400, "returnTxSig must be a base58 signature or 64-char hex V2 transaction ID");
     }
     const db = getDbHandle();
     const existingReturn = findBridgeTransferByReturnSig(sig, db);
     if (existingReturn) {
-      if (
-        existingReturn.status === "completed" ||
-        existingReturn.status === "submitted"
-      ) {
+      if (existingReturn.status === "completed") {
         throw httpError(409, "return already released");
+      }
+      if (existingReturn.status === "submitted") {
+        let onChainState = "pending";
+        if (!cfg.simulateMainnet) {
+          const mainnetConn = getMainnetConnection();
+          const returnTxId = sha256(Buffer.from(sig, "utf8"));
+          const vaultProgramKey = cfg.mainnetPqVaultProgramId
+            ? toPublicKey(
+                cfg.mainnetPqVaultProgramId,
+                "MAINNET_PQ_VAULT_PROGRAM_ID",
+              )
+            : null;
+          const processedPda = vaultProgramKey
+            ? deriveMainnetProcessedPda(vaultProgramKey, returnTxId)
+            : null;
+          onChainState = await checkSubmittedOnChain(mainnetConn, {
+            txSig: existingReturn.mainnetUnlockTxSig,
+            processedPda,
+            programKey: vaultProgramKey,
+          });
+        }
+        if (onChainState === "completed") {
+          const updated = updateBridgeTransfer(
+            existingReturn.id,
+            { status: "completed", error: null, updatedAt: cfg.now() },
+            db,
+          );
+          invalidateStatusCache();
+          return { status: "completed", transfer: updated, idempotent: true };
+        }
+        if (onChainState === "pending") {
+          throw httpError(409, "return already submitted and awaiting finality");
+        }
       }
     }
     if (returnInFlight.has(sig)) {
@@ -1414,6 +1620,7 @@ export function createBridgeService(options = {}) {
         {
           status: "pending",
           error: null,
+          mainnetUnlockTxSig: null,
           amountSplRaw: splRaw,
           amountLamports: lamports,
           mainnetMint: mainnetMintText,
@@ -1450,6 +1657,12 @@ export function createBridgeService(options = {}) {
       const xmssAuth = cfg.mainnetPqVaultProgramId
         ? getMainnetXmssAuthority()
         : null;
+      if (cfg.mainnetPqVaultProgramId && !xmssAuth) {
+        throw httpError(
+          503,
+          "MAINNET_XMSS_AUTHORITY_PATH is required when MAINNET_PQ_VAULT_PROGRAM_ID is configured",
+        );
+      }
 
       if (cfg.mainnetPqVaultProgramId && xmssAuth) {
         const vaultProgramKey = toPublicKey(
@@ -1462,47 +1675,44 @@ export function createBridgeService(options = {}) {
           recipientText,
           "mainnetRecipient",
         );
+        const recipientAta = getAssociatedTokenAddressSync(
+          params.mint,
+          mainnetRecipientKey,
+          true,
+        );
 
         if (cfg.simulateMainnet) {
           return await withUnlockMutex(async () => {
-            if (simXmssLeafACounter >= MAX_LEAVES) {
-              throw httpError(
-                503,
-                "XMSS leaf tree exhausted — rotate roots required",
-              );
-            }
-            const leafA = simXmssLeafACounter;
             const epoch = 0n;
             const digest = computeUnlockDigest({
               programId: vaultProgramKey,
               configPda,
               epoch,
               returnTxId,
+              mint: params.mint,
               recipientOwner: mainnetRecipientKey,
+              recipientAta,
               amountRaw: splRaw,
             });
             const digestHex = digest.toString("hex");
-            const sigA = signXmss(xmssAuth, leafA, digest);
-            simXmssLeafACounter += 1;
-            const checkA = verifyXmssSignature(
-              sigA,
+            const { leafA, sigA } = getOrSignAuthorityXmss({
+              rootHex: xmssAuth.rootHex,
+              returnTxSig: sig,
               digest,
-              xmssAuth.root,
-              xmssAuth.pkSeed,
-            );
-            if (!checkA.ok || checkA.leafIdx !== leafA) {
-              throw httpError(
-                500,
-                "local XMSS authority signature self-check failed",
-              );
-            }
+              digestHex,
+              usedBitmapA: null,
+              db,
+              xmssAuth,
+            });
             const payload = await postCosigner("/cosign/mainnet-unlock-pq", {
               edgenetReturnTxSig: sig,
               mainnetRecipient: recipientText,
+              recipientAta: recipientAta.toBase58(),
               amountLamports: lamports.toString(),
               amountSplRaw: splRaw.toString(),
               mainnetMint: mainnetMintText,
               epoch: epoch.toString(),
+              sigABase64: sigA.toString("base64"),
             });
             if (
               payload.ok !== true ||
@@ -1556,7 +1766,11 @@ export function createBridgeService(options = {}) {
               Buffer.from(expectedRootBHex, "hex"),
               Buffer.from(seedBHex, "hex"),
             );
-            if (!checkB.ok || checkB.leafIdx !== payload.leafB) {
+            if (
+              !checkB.ok ||
+              checkB.leafIdx !== payload.leafB ||
+              checkB.leafIdx >= MAX_UNLOCK_LEAVES
+            ) {
               throw httpError(
                 502,
                 "co-signer returned an invalid XMSS signature",
@@ -1592,6 +1806,32 @@ export function createBridgeService(options = {}) {
         return await withUnlockMutex(async () => {
           const operator = getMainnetOperatorKeypair();
           const mainnetConn = getMainnetConnection();
+          const processedPda = deriveMainnetProcessedPda(
+            vaultProgramKey,
+            returnTxId,
+          );
+          // 1. Check ProcessedPda first: if already executed on Mainnet, mark completed and return.
+          try {
+            const processedInfo = await mainnetConn.getAccountInfo(
+              processedPda,
+              "confirmed",
+            );
+            if (processedInfo?.owner?.equals(vaultProgramKey)) {
+              transfer = updateBridgeTransfer(
+                transfer.id,
+                { status: "completed", error: null, updatedAt: cfg.now() },
+                db,
+              );
+              invalidateStatusCache();
+              return { status: "completed", transfer, alreadyProcessed: true };
+            }
+          } catch (err) {
+            throw httpError(
+              502,
+              `Mainnet RPC unavailable: ${err?.message || "error"}`,
+            );
+          }
+
           let configInfo;
           try {
             configInfo = await mainnetConn.getAccountInfo(
@@ -1676,46 +1916,37 @@ export function createBridgeService(options = {}) {
             );
           }
 
-          const leafA = findNextUnusedLeaf(vaultCfg.usedBitmapA);
-          const leafB = findNextUnusedLeaf(vaultCfg.usedBitmapB);
-          if (leafA < 0 || leafB < 0) {
-            throw httpError(
-              503,
-              "XMSS leaf tree exhausted — rotate roots required",
-            );
-          }
-
           const digest = computeUnlockDigest({
             programId: vaultProgramKey,
             configPda,
             epoch: vaultCfg.epoch,
             returnTxId,
+            mint: params.mint,
             recipientOwner: mainnetRecipientKey,
+            recipientAta,
             amountRaw: splRaw,
           });
           const digestHex = digest.toString("hex");
-          const sigA = signXmss(xmssAuth, leafA, digest);
-          const checkA = verifyXmssSignature(
-            sigA,
+          const { leafA, sigA } = getOrSignAuthorityXmss({
+            rootHex: xmssAuth.rootHex,
+            returnTxSig: sig,
             digest,
-            xmssAuth.root,
-            xmssAuth.pkSeed,
-          );
-          if (!checkA.ok || checkA.leafIdx !== leafA) {
-            throw httpError(
-              500,
-              "local XMSS authority signature self-check failed",
-            );
-          }
+            digestHex,
+            usedBitmapA: vaultCfg.usedBitmapA,
+            db,
+            xmssAuth,
+          });
 
+          // Never send leafB: co-signer picks and persists its own next unused leafB < MAX_UNLOCK_LEAVES.
           const payload = await postCosigner("/cosign/mainnet-unlock-pq", {
             edgenetReturnTxSig: sig,
             mainnetRecipient: recipientText,
+            recipientAta: recipientAta.toBase58(),
             amountLamports: lamports.toString(),
             amountSplRaw: splRaw.toString(),
             mainnetMint: params.mint.toBase58(),
             epoch: vaultCfg.epoch.toString(),
-            leafB,
+            sigABase64: sigA.toString("base64"),
           });
           if (
             payload.ok !== true ||
@@ -1743,7 +1974,7 @@ export function createBridgeService(options = {}) {
             Buffer.from(vaultCfg.rootB, "hex"),
             Buffer.from(vaultCfg.seedB, "hex"),
           );
-          if (!checkB.ok) {
+          if (!checkB.ok || checkB.leafIdx >= MAX_UNLOCK_LEAVES) {
             throw httpError(
               502,
               "co-signer returned an invalid XMSS signature",
@@ -1795,63 +2026,114 @@ export function createBridgeService(options = {}) {
             return expectedSig;
           }
 
-          const recipientAta = getAssociatedTokenAddressSync(
-            params.mint,
-            mainnetRecipientKey,
-            true,
-          );
           const proposalPda = deriveMainnetProposalPda(
             vaultProgramKey,
             operator.publicKey,
             returnTxId,
           );
+          const expectedAmountBuf = Buffer.alloc(8);
+          expectedAmountBuf.writeBigUInt64LE(splRaw, 0);
+          const expectedPayload = Buffer.concat([
+            mainnetRecipientKey.toBuffer(),
+            recipientAta.toBuffer(),
+            expectedAmountBuf,
+          ]);
 
-          // 1 & 2. Ensure recipient ATA exists + OpenUnlockProposal in first tx.
-          await sendAndConfirmMainnetTx(
-            [
-              createAssociatedTokenAccountIdempotentInstruction(
-                operator.publicKey,
-                recipientAta,
-                mainnetRecipientKey,
-                params.mint,
-              ),
-              buildOpenUnlockProposalInstruction({
-                programId: vaultProgramKey,
-                payer: operator.publicKey,
-                returnTxId,
-                recipientOwner: mainnetRecipientKey,
-                amountRaw: splRaw,
-              }),
-            ],
-            "OpenUnlockProposal",
-          );
-
-          // 3. Upload Signer A (slot 0) and Signer B (slot 1) XMSS signatures (3 chunks each).
-          const slot0Ixs = buildWriteSigInstructions({
-            programId: vaultProgramKey,
-            payer: operator.publicKey,
+          // 2. Check existing Proposal PDA for resume or stale cleanup.
+          const proposalInfo = await mainnetConn.getAccountInfo(
             proposalPda,
-            signerSlot: 0,
-            sigBytes: sigA,
-          });
-          for (let i = 0; i < slot0Ixs.length; i += 1) {
+            "confirmed",
+          );
+          let sigAWritten = 0;
+          let sigBWritten = 0;
+          let needOpen = true;
+          if (proposalInfo?.data && proposalInfo.owner?.equals(vaultProgramKey)) {
+            let hdr = null;
+            try {
+              hdr = decodeMainnetProposalHeader(Buffer.from(proposalInfo.data));
+            } catch {
+              hdr = null;
+            }
+            if (
+              hdr &&
+              hdr.payer === operator.publicKey.toBase58() &&
+              hdr.proposalIdHex === returnTxId.toString("hex") &&
+              hdr.kind === KIND_UNLOCK &&
+              hdr.payloadLen === expectedPayload.length &&
+              hdr.payload.equals(expectedPayload)
+            ) {
+              needOpen = false;
+              sigAWritten = hdr.sigAWritten;
+              sigBWritten = hdr.sigBWritten;
+            } else {
+              await sendAndConfirmMainnetTx(
+                [
+                  buildCloseProposalInstruction({
+                    programId: vaultProgramKey,
+                    payer: operator.publicKey,
+                    proposalId: returnTxId,
+                  }),
+                ],
+                "CloseProposal(stale)",
+              );
+              needOpen = true;
+            }
+          }
+
+          if (needOpen) {
             await sendAndConfirmMainnetTx(
-              [slot0Ixs[i]],
-              `WriteSig(0, chunk ${i})`,
+              [
+                createAssociatedTokenAccountIdempotentInstruction(
+                  operator.publicKey,
+                  recipientAta,
+                  mainnetRecipientKey,
+                  params.mint,
+                ),
+                buildOpenUnlockProposalInstruction({
+                  programId: vaultProgramKey,
+                  payer: operator.publicKey,
+                  returnTxId,
+                  recipientOwner: mainnetRecipientKey,
+                  recipientAta,
+                  amountRaw: splRaw,
+                }),
+              ],
+              "OpenUnlockProposal",
             );
           }
-          const slot1Ixs = buildWriteSigInstructions({
-            programId: vaultProgramKey,
-            payer: operator.publicKey,
-            proposalPda,
-            signerSlot: 1,
-            sigBytes: sigB,
-          });
-          for (let i = 0; i < slot1Ixs.length; i += 1) {
-            await sendAndConfirmMainnetTx(
-              [slot1Ixs[i]],
-              `WriteSig(1, chunk ${i})`,
-            );
+
+          // 3. Resume uploading Signer A (slot 0) and Signer B (slot 1) XMSS signatures.
+          if (sigAWritten < XMSS_SIG_BYTES) {
+            const slot0Ixs = buildWriteSigInstructions({
+              programId: vaultProgramKey,
+              payer: operator.publicKey,
+              proposalPda,
+              signerSlot: 0,
+              sigBytes: sigA,
+              startOffset: sigAWritten,
+            });
+            for (let i = 0; i < slot0Ixs.length; i += 1) {
+              await sendAndConfirmMainnetTx(
+                [slot0Ixs[i]],
+                `WriteSig(0, chunk ${i})`,
+              );
+            }
+          }
+          if (sigBWritten < XMSS_SIG_BYTES) {
+            const slot1Ixs = buildWriteSigInstructions({
+              programId: vaultProgramKey,
+              payer: operator.publicKey,
+              proposalPda,
+              signerSlot: 1,
+              sigBytes: sigB,
+              startOffset: sigBWritten,
+            });
+            for (let i = 0; i < slot1Ixs.length; i += 1) {
+              await sendAndConfirmMainnetTx(
+                [slot1Ixs[i]],
+                `WriteSig(1, chunk ${i})`,
+              );
+            }
           }
 
           // 4. ExecuteUnlock with 600k CU budget (measured ~258k CU on Mainnet BPF).
@@ -1889,9 +2171,33 @@ export function createBridgeService(options = {}) {
               maxRetries: 2,
             });
           } catch (err) {
+            const msg = String(err?.message || "error");
+            const isTimeout = /timeout|timed out|abort|ECONNRESET|ETIMEDOUT|network/i.test(msg);
+            if (!isTimeout) {
+              try {
+                const pCheck = await mainnetConn.getAccountInfo(
+                  processedPda,
+                  "confirmed",
+                );
+                if (!pCheck?.owner?.equals(vaultProgramKey)) {
+                  await sendAndConfirmMainnetTx(
+                    [
+                      buildCloseProposalInstruction({
+                        programId: vaultProgramKey,
+                        payer: operator.publicKey,
+                        proposalId: returnTxId,
+                      }),
+                    ],
+                    "CloseProposal(cleanup)",
+                  );
+                }
+              } catch {
+                /* best-effort rent reclaim; never delete spent leaves */
+              }
+            }
             throw httpError(
               502,
-              `Mainnet PQ ExecuteUnlock submission failed: ${err?.message || "error"}`,
+              `Mainnet PQ ExecuteUnlock submission failed: ${msg}`,
             );
           }
           if (returned !== txSig) {
@@ -2366,10 +2672,7 @@ export function bridgeProgramsInfo() {
     resolveAuthorityPubkey() ||
     publicKeyFromKeyFile(AUTHORITY_KEY_PATH)?.toBase58() ||
     null;
-  const cosignerPubkey =
-    resolveConfiguredCosignerPubkey() ||
-    publicKeyFromKeyFile(COSIGNER_KEY_PATH)?.toBase58() ||
-    null;
+  const cosignerPubkey = resolveConfiguredCosignerPubkey() || null;
   const hasL1Pq = Boolean(
     AUTHORITY_PQ_KEY_PATH ||
       EDGENET_AUTHORITY_PQ_PUBKEY ||
@@ -2383,9 +2686,7 @@ export function bridgeProgramsInfo() {
       ? pqAddressFromKeyFile(AUTHORITY_PQ_KEY_PATH) || resolveL1AuthorityPubkey()
       : authorityPubkey) || null;
   const l1CosignerPubkey =
-    (hasL1Pq
-      ? pqAddressFromKeyFile(COSIGNER_PQ_KEY_PATH) || resolveL1CosignerPubkey()
-      : cosignerPubkey) || null;
+    (hasL1Pq ? resolveL1CosignerPubkey() : cosignerPubkey) || null;
   const edgenet = {
     genesisHash: resolveGenesisHash() || null,
     bridgeProgramId: bridgeKey ? bridgeKey.toBase58() : bridgeProgramText,

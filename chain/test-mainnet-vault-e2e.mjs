@@ -23,11 +23,13 @@ import {
 } from "../backend/node_modules/@solana/web3.js/lib/index.cjs.js";
 import {
   createMint,
+  createAccount,
   getOrCreateAssociatedTokenAccount,
   mintTo,
   getAccount,
 } from "../backend/node_modules/@solana/spl-token/lib/cjs/index.js";
 import {
+  MAX_UNLOCK_LEAVES,
   generateXmssKeypair,
   signXmss,
   computeUnlockDigest,
@@ -42,11 +44,12 @@ import {
   buildWriteSigInstructions,
   buildExecuteUnlockInstruction,
   buildExecuteRotateRootsInstruction,
+  buildCloseProposalInstruction,
   decodeMainnetVaultConfig,
 } from "../backend/src/mainnet-xmss.js";
 
-const ELF_PATH = "/opt/pqsol/programs/edge-mainnet-vault/target/deploy/edge_mainnet_vault.so";
-const SOLANA_BIN_DIR = "/usr/local/bin";
+const ELF_PATH = "./programs/edge-mainnet-vault/target/deploy/edge_mainnet_vault.so";
+const SOLANA_BIN_DIR = path.join(process.env.HOME || os.homedir(), ".local/share/solana/install/active_release/bin");
 const RPC_PORT = 19899;
 const RPC_URL = `http://127.0.0.1:${RPC_PORT}`;
 
@@ -141,7 +144,43 @@ async function main() {
   const xmssB0 = generateXmssKeypair();
   console.log(`Generated two Height-10 (1,024-leaf) 256-bit XMSS trees in ${Date.now() - t0} ms`);
 
-  // InitVault
+  // Helper to assert expected on-chain failure
+  async function expectFail(label, fn, expectedCodeHex = null) {
+    try {
+      await fn();
+      throw new Error(`SECURITY FAILURE: ${label} unexpectedly succeeded!`);
+    } catch (err) {
+      const msg = String(err?.message || err);
+      if (msg.startsWith("SECURITY FAILURE")) throw err;
+      if (expectedCodeHex && !msg.includes(expectedCodeHex)) {
+        throw new Error(`UNEXPECTED ERROR for [${label}]: expected ${expectedCodeHex}, got: ${msg}`);
+      }
+      console.log(`Adversarial REJECTED [${label}]: OK${expectedCodeHex ? ` (${expectedCodeHex})` : ""}`);
+    }
+  }
+
+  // V-01: InitVault MUST fail when called by a non-upgrade-authority attacker!
+  await expectFail(
+    "InitVault by non-upgrade-authority attacker",
+    () =>
+      sendIxs(conn, relayer, [
+        buildInitMainnetVaultInstruction({
+          programId,
+          payer: relayer.publicKey,
+          mint,
+          vaultAta: vaultAtaAcc.address,
+          rootA: xmssA0.root,
+          seedA: xmssA0.pkSeed,
+          rootB: xmssB0.root,
+          seedB: xmssB0.pkSeed,
+          maxUnlockRaw: 1_000_000_000_000n,
+          mintDecimals: 6,
+        }),
+      ]),
+    "0x1900", // VaultError::Unauthorized = 6400
+  );
+
+  // InitVault by upgrade authority MUST succeed
   const initRes = await sendIxs(conn, deployer, [
     buildInitMainnetVaultInstruction({
       programId,
@@ -156,17 +195,30 @@ async function main() {
       mintDecimals: 6,
     }),
   ]);
-  console.log(`InitVault PASS (CU=${initRes.cu})`);
+  console.log(`InitVault PASS (upgrade authority verified, CU=${initRes.cu})`);
 
   // Helper to upload 2-of-2 XMSS sigs & execute unlock via unprivileged relayer
-  async function runUnlock({ returnTxId, recipientOwner, recipientAta, amountRaw, kpA, leafA, kpB, leafB, tamperB = false }) {
+  async function runUnlock({
+    returnTxId,
+    recipientOwner,
+    recipientAta,
+    execRecipientAta = null,
+    amountRaw,
+    kpA,
+    leafA,
+    kpB,
+    leafB,
+    tamperB = false,
+  }) {
     const cfg = decodeMainnetVaultConfig((await conn.getAccountInfo(configPda)).data);
     const digest = computeUnlockDigest({
       programId,
       configPda,
       epoch: cfg.epoch,
       returnTxId,
+      mint,
       recipientOwner,
+      recipientAta,
       amountRaw,
     });
     const sigA = signXmss(kpA, leafA, digest);
@@ -180,6 +232,7 @@ async function main() {
         payer: relayer.publicKey,
         returnTxId,
         recipientOwner,
+        recipientAta,
         amountRaw,
       }),
     ]);
@@ -198,10 +251,49 @@ async function main() {
           payer: relayer.publicKey,
           mint,
           vaultAta: vaultAtaAcc.address,
-          recipientAta,
+          recipientAta: execRecipientAta || recipientAta,
           returnTxId,
         }),
       ],
+      { cuLimit: 1_400_000 },
+    );
+  }
+
+  // Helper to upload 2-of-2 XMSS sigs & execute root rotation
+  async function runRotate({ proposalId, kpA, leafA, kpB, leafB, newRootA, newSeedA, newRootB, newSeedB }) {
+    const cfgBefore = decodeMainnetVaultConfig((await conn.getAccountInfo(configPda)).data);
+    const rotDigest = computeRotateDigest({
+      programId,
+      configPda,
+      epoch: cfgBefore.epoch,
+      proposalId,
+      newRootA,
+      newSeedA,
+      newRootB,
+      newSeedB,
+    });
+    const rotPropPda = deriveMainnetProposalPda(programId, relayer.publicKey, proposalId);
+    await sendIxs(conn, relayer, [
+      buildOpenRotateProposalInstruction({
+        programId,
+        payer: relayer.publicKey,
+        proposalId,
+        newRootA,
+        newSeedA,
+        newRootB,
+        newSeedB,
+      }),
+    ]);
+    for (const ix of buildWriteSigInstructions({ programId, payer: relayer.publicKey, proposalPda: rotPropPda, signerSlot: 0, sigBytes: signXmss(kpA, leafA, rotDigest) })) {
+      await sendIxs(conn, relayer, [ix]);
+    }
+    for (const ix of buildWriteSigInstructions({ programId, payer: relayer.publicKey, proposalPda: rotPropPda, signerSlot: 1, sigBytes: signXmss(kpB, leafB, rotDigest) })) {
+      await sendIxs(conn, relayer, [ix]);
+    }
+    return await sendIxs(
+      conn,
+      relayer,
+      [buildExecuteRotateRootsInstruction({ programId, payer: relayer.publicKey, proposalId })],
       { cuLimit: 1_400_000 },
     );
   }
@@ -231,69 +323,138 @@ async function main() {
   }
   console.log(`Unlock #1 PASS (2-of-2 256-bit XMSS-SHA256 + SPL TransferChecked): CU=${unlock1.cu} | alice=250 PQSOL | proposal closed=true`);
 
-  // 2. Adversarial Tests (ALL 4 MUST FAIL ON-CHAIN)
-  async function expectFail(label, fn) {
-    try {
-      await fn();
-      throw new Error(`SECURITY FAILURE: ${label} unexpectedly succeeded!`);
-    } catch (err) {
-      if (String(err.message).startsWith("SECURITY FAILURE")) throw err;
-      console.log(`Adversarial REJECTED [${label}]: OK`);
-    }
-  }
+  // 2. Adversarial Tests (ALL 8 MUST FAIL / BEHAVE AS SPECIFIED ON-CHAIN)
+  await expectFail(
+    "Attack 1: Replay same returnTxId with fresh leaves",
+    () =>
+      runUnlock({ returnTxId: returnId1, recipientOwner: alice.publicKey, recipientAta: aliceAtaAcc.address, amountRaw: 250_000_000n, kpA: xmssA0, leafA: 1, kpB: xmssB0, leafB: 1 }),
+    "0x1905", // AlreadyProcessed = 6405
+  );
+  await expectFail(
+    "Attack 2: Reuse leaf 0 on fresh returnTxId",
+    () =>
+      runUnlock({ returnTxId: crypto.randomBytes(32), recipientOwner: alice.publicKey, recipientAta: aliceAtaAcc.address, amountRaw: 1_000_000n, kpA: xmssA0, leafA: 0, kpB: xmssB0, leafB: 2 }),
+    "0x190f", // LeafAlreadyUsedA = 6415
+  );
+  await expectFail(
+    "Attack 3: 1-bit tampered Signer B XMSS signature",
+    () =>
+      runUnlock({ returnTxId: crypto.randomBytes(32), recipientOwner: alice.publicKey, recipientAta: aliceAtaAcc.address, amountRaw: 1_000_000n, kpA: xmssA0, leafA: 3, kpB: xmssB0, leafB: 3, tamperB: true }),
+    "0x190e", // InvalidSignatureB = 6414
+  );
+  await expectFail(
+    "Attack 4: Swap recipient ATA to attacker ATA",
+    () =>
+      runUnlock({ returnTxId: crypto.randomBytes(32), recipientOwner: alice.publicKey, recipientAta: aliceAtaAcc.address, execRecipientAta: attackerAtaAcc.address, amountRaw: 1_000_000n, kpA: xmssA0, leafA: 4, kpB: xmssB0, leafB: 4 }),
+    "0x1908", // BadTokenAccount = 6408
+  );
+  await expectFail(
+    `Attack 5: Unlock signed with reserved leaf ${MAX_UNLOCK_LEAVES}`,
+    () =>
+      runUnlock({ returnTxId: crypto.randomBytes(32), recipientOwner: alice.publicKey, recipientAta: aliceAtaAcc.address, amountRaw: 1_000_000n, kpA: xmssA0, leafA: MAX_UNLOCK_LEAVES, kpB: xmssB0, leafB: 5 }),
+    "0x1906", // InvalidArgument = 6406
+  );
 
-  await expectFail("Replay same returnTxId with fresh leaves", () =>
-    runUnlock({ returnTxId: returnId1, recipientOwner: alice.publicKey, recipientAta: aliceAtaAcc.address, amountRaw: 250_000_000n, kpA: xmssA0, leafA: 1, kpB: xmssB0, leafB: 1 }),
-  );
-  await expectFail("Reuse leaf 0 on fresh returnTxId", () =>
-    runUnlock({ returnTxId: crypto.randomBytes(32), recipientOwner: alice.publicKey, recipientAta: aliceAtaAcc.address, amountRaw: 1_000_000n, kpA: xmssA0, leafA: 0, kpB: xmssB0, leafB: 2 }),
-  );
-  await expectFail("1-bit tampered Signer B XMSS signature", () =>
-    runUnlock({ returnTxId: crypto.randomBytes(32), recipientOwner: alice.publicKey, recipientAta: aliceAtaAcc.address, amountRaw: 1_000_000n, kpA: xmssA0, leafA: 3, kpB: xmssB0, leafB: 3, tamperB: true }),
-  );
-  await expectFail("Swap recipient ATA to attacker ATA", () =>
-    runUnlock({ returnTxId: crypto.randomBytes(32), recipientOwner: alice.publicKey, recipientAta: attackerAtaAcc.address, amountRaw: 1_000_000n, kpA: xmssA0, leafA: 4, kpB: xmssB0, leafB: 4 }),
+  // Create a distinct non-ATA SPL token account owned by Alice (same recipient_owner!)
+  const aliceNonAtaKeypair = Keypair.generate();
+  const aliceNonAta = await createAccount(conn, deployer, mint, alice.publicKey, aliceNonAtaKeypair);
+  await expectFail(
+    "Attack 6: Unlock diverted to non-ATA token account owned by recipient_owner",
+    () =>
+      runUnlock({ returnTxId: crypto.randomBytes(32), recipientOwner: alice.publicKey, recipientAta: aliceAtaAcc.address, execRecipientAta: aliceNonAta, amountRaw: 1_000_000n, kpA: xmssA0, leafA: 6, kpB: xmssB0, leafB: 6 }),
+    "0x1908", // BadTokenAccount = 6408
   );
 
-  // 3. 2-of-2 ExecuteRotateRoots (Epoch 0 -> Epoch 1)
+  // Attack 7: ExecuteRotateRoots reusing cfg.root_b or cfg.seed_b MUST fail,
+  // while fresh distinct roots using reserved leaf 1016 MUST succeed!
   const xmssA1 = generateXmssKeypair();
   const xmssB1 = generateXmssKeypair();
+  await expectFail(
+    "Attack 7a: ExecuteRotateRoots reusing cfg.root_b",
+    () =>
+      runRotate({
+        proposalId: crypto.randomBytes(32),
+        kpA: xmssA0,
+        leafA: MAX_UNLOCK_LEAVES,
+        kpB: xmssB0,
+        leafB: MAX_UNLOCK_LEAVES,
+        newRootA: xmssA1.root,
+        newSeedA: xmssA1.pkSeed,
+        newRootB: xmssB0.root,
+        newSeedB: xmssB1.pkSeed,
+      }),
+    "0x1906", // InvalidArgument = 6406
+  );
+  await expectFail(
+    "Attack 7b: ExecuteRotateRoots reusing cfg.seed_b",
+    () =>
+      runRotate({
+        proposalId: crypto.randomBytes(32),
+        kpA: xmssA0,
+        leafA: MAX_UNLOCK_LEAVES,
+        kpB: xmssB0,
+        leafB: MAX_UNLOCK_LEAVES,
+        newRootA: xmssA1.root,
+        newSeedA: xmssA1.pkSeed,
+        newRootB: xmssB1.root,
+        newSeedB: xmssB0.pkSeed,
+      }),
+    "0x1906", // InvalidArgument = 6406
+  );
+
+  // Attack 8: CloseProposal + re-open same proposal cleanly
+  const closeTestId = crypto.createHash("sha256").update("close-reopen-test").digest();
+  const closePropPda = deriveMainnetProposalPda(programId, relayer.publicKey, closeTestId);
+  await sendIxs(conn, relayer, [
+    buildOpenUnlockProposalInstruction({
+      programId,
+      payer: relayer.publicKey,
+      returnTxId: closeTestId,
+      recipientOwner: alice.publicKey,
+      recipientAta: aliceAtaAcc.address,
+      amountRaw: 1_000_000n,
+    }),
+  ]);
+  await sendIxs(conn, relayer, [
+    buildCloseProposalInstruction({ programId, payer: relayer.publicKey, proposalId: closeTestId }),
+  ]);
+  const closedInfo = await conn.getAccountInfo(closePropPda);
+  if (closedInfo !== null) throw new Error("CloseProposal did not close/reclaim account");
+  await sendIxs(conn, relayer, [
+    buildOpenUnlockProposalInstruction({
+      programId,
+      payer: relayer.publicKey,
+      returnTxId: closeTestId,
+      recipientOwner: alice.publicKey,
+      recipientAta: aliceAtaAcc.address,
+      amountRaw: 2_000_000n,
+    }),
+  ]);
+  const reopenedInfo = await conn.getAccountInfo(closePropPda);
+  if (!reopenedInfo) throw new Error("Failed to re-open proposal after CloseProposal");
+  await sendIxs(conn, relayer, [
+    buildCloseProposalInstruction({ programId, payer: relayer.publicKey, proposalId: closeTestId }),
+  ]);
+  console.log("Attack 8 (CloseProposal + re-open same proposal cleanly): PASS");
+
+  // 3. 2-of-2 ExecuteRotateRoots using reserved leaf 1016 (Epoch 0 -> Epoch 1)
   const rotId = crypto.createHash("sha256").update("rotate-epoch-1").digest();
-  const cfgBeforeRot = decodeMainnetVaultConfig((await conn.getAccountInfo(configPda)).data);
-  const rotDigest = computeRotateDigest({
-    programId,
-    configPda,
-    epoch: cfgBeforeRot.epoch,
+  const rotRes = await runRotate({
     proposalId: rotId,
+    kpA: xmssA0,
+    leafA: MAX_UNLOCK_LEAVES,
+    kpB: xmssB0,
+    leafB: MAX_UNLOCK_LEAVES,
     newRootA: xmssA1.root,
     newSeedA: xmssA1.pkSeed,
     newRootB: xmssB1.root,
     newSeedB: xmssB1.pkSeed,
   });
-  const rotPropPda = deriveMainnetProposalPda(programId, relayer.publicKey, rotId);
-  await sendIxs(conn, relayer, [
-    buildOpenRotateProposalInstruction({
-      programId,
-      payer: relayer.publicKey,
-      proposalId: rotId,
-      newRootA: xmssA1.root,
-      newSeedA: xmssA1.pkSeed,
-      newRootB: xmssB1.root,
-      newSeedB: xmssB1.pkSeed,
-    }),
-  ]);
-  for (const ix of buildWriteSigInstructions({ programId, payer: relayer.publicKey, proposalPda: rotPropPda, signerSlot: 0, sigBytes: signXmss(xmssA0, 5, rotDigest) })) {
-    await sendIxs(conn, relayer, [ix]);
-  }
-  for (const ix of buildWriteSigInstructions({ programId, payer: relayer.publicKey, proposalPda: rotPropPda, signerSlot: 1, sigBytes: signXmss(xmssB0, 7, rotDigest) })) {
-    await sendIxs(conn, relayer, [ix]);
-  }
-  const rotRes = await sendIxs(conn, relayer, [buildExecuteRotateRootsInstruction({ programId, payer: relayer.publicKey, proposalId: rotId })], { cuLimit: 1_400_000 });
   const cfgAfterRot = decodeMainnetVaultConfig((await conn.getAccountInfo(configPda)).data);
   if (cfgAfterRot.epoch !== 1n || cfgAfterRot.usedBitmapA[0] !== 0n || cfgAfterRot.usedBitmapB[0] !== 0n) {
     throw new Error("rotation failed to increment epoch or reset bitmaps");
   }
-  console.log(`ExecuteRotateRoots (epoch 0 -> 1) PASS: CU=${rotRes.cu} | bitmaps reset=true`);
+  console.log(`ExecuteRotateRoots (epoch 0 -> 1, reserved leaf ${MAX_UNLOCK_LEAVES}) PASS: CU=${rotRes.cu} | bitmaps reset=true`);
 
   // 4. Post-Rotation Unlock #2 (Epoch 1, reusing leaf 0 under fresh roots!)
   const returnId2 = crypto.createHash("sha256").update("l1-return-tx-2").digest();
