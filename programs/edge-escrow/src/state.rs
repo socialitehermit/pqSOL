@@ -178,12 +178,14 @@ pub const FLAG_TRANSFER_SENDER: u8 = 4;
 pub const FLAG_TRANSFER_RECIPIENT: u8 = 8;
 pub const FLAG_PAUSABLE: u8 = 16;
 pub const FLAG_CAN_TOPUP: u8 = 32;
+pub const FLAG_AUTO_WITHDRAW: u8 = 64;
 pub const ALL_STREAM_FLAGS: u8 = FLAG_CANCEL_SENDER
     | FLAG_CANCEL_RECIPIENT
     | FLAG_TRANSFER_SENDER
     | FLAG_TRANSFER_RECIPIENT
     | FLAG_PAUSABLE
-    | FLAG_CAN_TOPUP;
+    | FLAG_CAN_TOPUP
+    | FLAG_AUTO_WITHDRAW;
 
 pub const STREAM_STATUS_ACTIVE: u8 = 0;
 pub const STREAM_STATUS_PAUSED: u8 = 1;
@@ -368,4 +370,174 @@ pub fn stream_pda(program_id: &Pubkey, sender: &Pubkey, stream_id: u64) -> (Pubk
 /// Canonical native stream vault PDA: `[b"pq-stream-vault", stream_pda]`.
 pub fn stream_vault_pda(program_id: &Pubkey, stream: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[STREAM_VAULT_SEED, stream.as_ref()], program_id)
+}
+
+// ---------------------------------------------------------------------------
+// Merkle Token Airdrop Distributor (Tags `10..=12`, Streamflow 1:1)
+// ---------------------------------------------------------------------------
+//
+// `DistributorAccount` (184 bytes, discriminator `PQADRP01`):
+//   [0..8]     discriminator = b"PQADRP01"
+//   [8..40]    creator (Pubkey)
+//   [40..72]   mint (Pubkey; Pubkey::default() = native $PQSOL)
+//   [72..80]   distributor_id (u64 LE)
+//   [80..112]  merkle_root ([u8; 32])
+//   [112..120] max_total_claim (u64 LE)
+//   [120..128] total_claimed (u64 LE)
+//   [128..136] max_num_nodes (u64 LE)
+//   [136..144] num_nodes_claimed (u64 LE)
+//   [144..152] start_ts (i64 LE)
+//   [152..160] end_ts (i64 LE)
+//   [160..168] clawback_ts (i64 LE)
+//   [168]      clawed_back (u8: 0 or 1)
+//   [169]      bump (u8)
+//   [170]      vault_bump (u8)
+//   [171..184] pad ([u8; 13])
+//
+// `ClaimStatus` (64 bytes, discriminator `PQACLM01`):
+//   [0..8]   discriminator = b"PQACLM01"
+//   [8..40]  distributor (Pubkey)
+//   [40..48] index (u64 LE)
+//   [48..56] amount (u64 LE)
+//   [56..64] claimed_at (i64 LE)
+
+pub const AIRDROP_SEED: &[u8] = b"pq-airdrop";
+pub const AIRDROP_VAULT_SEED: &[u8] = b"pq-airdrop-vault";
+pub const CLAIM_STATUS_SEED: &[u8] = b"pq-airdrop-claim";
+
+pub const DISTRIBUTOR_DISCRIMINATOR: [u8; 8] = *b"PQADRP01";
+pub const CLAIM_STATUS_DISCRIMINATOR: [u8; 8] = *b"PQACLM01";
+
+pub const DISTRIBUTOR_SIZE: usize = 184;
+pub const CLAIM_STATUS_SIZE: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DistributorAccount {
+    pub creator: Pubkey,
+    pub mint: Pubkey,
+    pub distributor_id: u64,
+    pub merkle_root: [u8; 32],
+    pub max_total_claim: u64,
+    pub total_claimed: u64,
+    pub max_num_nodes: u64,
+    pub num_nodes_claimed: u64,
+    pub start_ts: i64,
+    pub end_ts: i64,
+    pub clawback_ts: i64,
+    pub clawed_back: u8,
+    pub bump: u8,
+    pub vault_bump: u8,
+}
+
+impl DistributorAccount {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < DISTRIBUTOR_SIZE || d[0..8] != DISTRIBUTOR_DISCRIMINATOR {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let clawed_back = d[168];
+        if clawed_back > 1 {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            creator: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            mint: Pubkey::new_from_array(d[40..72].try_into().unwrap()),
+            distributor_id: u64::from_le_bytes(d[72..80].try_into().unwrap()),
+            merkle_root: d[80..112].try_into().unwrap(),
+            max_total_claim: u64::from_le_bytes(d[112..120].try_into().unwrap()),
+            total_claimed: u64::from_le_bytes(d[120..128].try_into().unwrap()),
+            max_num_nodes: u64::from_le_bytes(d[128..136].try_into().unwrap()),
+            num_nodes_claimed: u64::from_le_bytes(d[136..144].try_into().unwrap()),
+            start_ts: i64::from_le_bytes(d[144..152].try_into().unwrap()),
+            end_ts: i64::from_le_bytes(d[152..160].try_into().unwrap()),
+            clawback_ts: i64::from_le_bytes(d[160..168].try_into().unwrap()),
+            clawed_back,
+            bump: d[169],
+            vault_bump: d[170],
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < DISTRIBUTOR_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        if self.clawed_back > 1 {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        d[0..8].copy_from_slice(&DISTRIBUTOR_DISCRIMINATOR);
+        d[8..40].copy_from_slice(self.creator.as_ref());
+        d[40..72].copy_from_slice(self.mint.as_ref());
+        d[72..80].copy_from_slice(&self.distributor_id.to_le_bytes());
+        d[80..112].copy_from_slice(&self.merkle_root);
+        d[112..120].copy_from_slice(&self.max_total_claim.to_le_bytes());
+        d[120..128].copy_from_slice(&self.total_claimed.to_le_bytes());
+        d[128..136].copy_from_slice(&self.max_num_nodes.to_le_bytes());
+        d[136..144].copy_from_slice(&self.num_nodes_claimed.to_le_bytes());
+        d[144..152].copy_from_slice(&self.start_ts.to_le_bytes());
+        d[152..160].copy_from_slice(&self.end_ts.to_le_bytes());
+        d[160..168].copy_from_slice(&self.clawback_ts.to_le_bytes());
+        d[168] = self.clawed_back;
+        d[169] = self.bump;
+        d[170] = self.vault_bump;
+        d[171..184].fill(0);
+        Ok(())
+    }
+
+    pub fn is_native(&self) -> bool {
+        self.mint == Pubkey::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaimStatus {
+    pub distributor: Pubkey,
+    pub index: u64,
+    pub amount: u64,
+    pub claimed_at: i64,
+}
+
+impl ClaimStatus {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < CLAIM_STATUS_SIZE || d[0..8] != CLAIM_STATUS_DISCRIMINATOR {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            distributor: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            index: u64::from_le_bytes(d[40..48].try_into().unwrap()),
+            amount: u64::from_le_bytes(d[48..56].try_into().unwrap()),
+            claimed_at: i64::from_le_bytes(d[56..64].try_into().unwrap()),
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < CLAIM_STATUS_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        d[0..8].copy_from_slice(&CLAIM_STATUS_DISCRIMINATOR);
+        d[8..40].copy_from_slice(self.distributor.as_ref());
+        d[40..48].copy_from_slice(&self.index.to_le_bytes());
+        d[48..56].copy_from_slice(&self.amount.to_le_bytes());
+        d[56..64].copy_from_slice(&self.claimed_at.to_le_bytes());
+        Ok(())
+    }
+}
+
+/// Canonical distributor PDA: `[b"pq-airdrop", creator, distributor_id_le8]`.
+pub fn airdrop_pda(program_id: &Pubkey, creator: &Pubkey, distributor_id: u64) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[AIRDROP_SEED, creator.as_ref(), &distributor_id.to_le_bytes()],
+        program_id,
+    )
+}
+
+/// Canonical native airdrop vault PDA: `[b"pq-airdrop-vault", distributor_pda]`.
+pub fn airdrop_vault_pda(program_id: &Pubkey, distributor: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[AIRDROP_VAULT_SEED, distributor.as_ref()], program_id)
+}
+
+/// Canonical claim status PDA: `[b"pq-airdrop-claim", distributor_pda, index_le8]`.
+pub fn claim_status_pda(program_id: &Pubkey, distributor: &Pubkey, index: u64) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[CLAIM_STATUS_SEED, distributor.as_ref(), &index.to_le_bytes()],
+        program_id,
+    )
 }

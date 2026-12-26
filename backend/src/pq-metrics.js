@@ -1,4 +1,6 @@
 import express from "express";
+import WebSocket from "ws";
+const WebSocketServer = WebSocket.Server ?? WebSocket.WebSocketServer;
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
@@ -1275,13 +1277,437 @@ async function fetchBlockForMetrics(rpc, slot) {
   throw httpError(503, "RPC client does not support getBlock");
 }
 
+async function fetchSlotFinalized(rpc) {
+  if (typeof rpc === "string" && /^https?:\/\//.test(rpc)) {
+    const res = await rpcJsonCall(rpc, "getSlot", [{ commitment: "finalized" }]);
+    return Number(res ?? 0);
+  }
+  if (typeof rpc?.rpcEndpoint === "string" && /^https?:\/\//.test(rpc.rpcEndpoint)) {
+    const res = await rpcJsonCall(rpc.rpcEndpoint, "getSlot", [{ commitment: "finalized" }]);
+    return Number(res ?? 0);
+  }
+  if (typeof rpc?.getSlot === "function") {
+    const res = await rpc.getSlot("finalized");
+    return Number(res ?? 0);
+  }
+  throw httpError(503, "RPC client does not support getSlot");
+}
+
+async function fetchTokenLargestAccounts(rpc, mintKey) {
+  const mintStr = mintKey.toBase58();
+  if (typeof rpc === "string" && /^https?:\/\//.test(rpc)) {
+    const res = await rpcJsonCall(rpc, "getTokenLargestAccounts", [mintStr, { commitment: "confirmed" }]);
+    return Array.isArray(res?.value) ? res.value : [];
+  }
+  if (typeof rpc?.rpcEndpoint === "string" && /^https?:\/\//.test(rpc.rpcEndpoint)) {
+    const res = await rpcJsonCall(rpc.rpcEndpoint, "getTokenLargestAccounts", [mintStr, { commitment: "confirmed" }]);
+    return Array.isArray(res?.value) ? res.value : [];
+  }
+  if (typeof rpc?.getTokenLargestAccounts === "function") {
+    const res = await rpc.getTokenLargestAccounts(mintKey, "confirmed");
+    return Array.isArray(res?.value) ? res.value : Array.isArray(res) ? res : [];
+  }
+  throw httpError(503, "RPC client does not support getTokenLargestAccounts");
+}
+
+async function fetchTokenSupply(rpc, mintKey) {
+  const mintStr = mintKey.toBase58();
+  if (typeof rpc === "string" && /^https?:\/\//.test(rpc)) {
+    const res = await rpcJsonCall(rpc, "getTokenSupply", [mintStr, { commitment: "confirmed" }]);
+    return res?.value ?? null;
+  }
+  if (typeof rpc?.rpcEndpoint === "string" && /^https?:\/\//.test(rpc.rpcEndpoint)) {
+    const res = await rpcJsonCall(rpc.rpcEndpoint, "getTokenSupply", [mintStr, { commitment: "confirmed" }]);
+    return res?.value ?? null;
+  }
+  if (typeof rpc?.getTokenSupply === "function") {
+    const res = await rpc.getTokenSupply(mintKey, "confirmed");
+    return res?.value ?? res ?? null;
+  }
+  throw httpError(503, "RPC client does not support getTokenSupply");
+}
+
+function parseTokenAccountOwner(accountInfo) {
+  if (!accountInfo) return null;
+  const parsedOwner = accountInfo?.data?.parsed?.info?.owner;
+  if (typeof parsedOwner === "string" && parsedOwner.length > 0) return parsedOwner;
+  let buf = null;
+  if (Buffer.isBuffer(accountInfo.data)) buf = accountInfo.data;
+  else if (accountInfo.data instanceof Uint8Array) buf = Buffer.from(accountInfo.data);
+  else if (typeof accountInfo.data === "string") buf = Buffer.from(accountInfo.data, "base64");
+  else if (Array.isArray(accountInfo.data) && typeof accountInfo.data[0] === "string") {
+    buf = Buffer.from(accountInfo.data[0], "base64");
+  }
+  if (buf && buf.length >= 64) {
+    try {
+      return new PublicKey(buf.subarray(32, 64)).toBase58();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function calcPctOfSupply(amountRaw, supplyRaw) {
+  const amt = BigInt(amountRaw ?? 0);
+  const sup = BigInt(supplyRaw ?? 0);
+  if (sup <= 0n || amt <= 0n) return 0;
+  // 4-decimal basis points (10000 = 100.00%) rounded to 2 decimal places
+  const bpsTimes100 = (amt * 10000n) / sup;
+  return Number(bpsTimes100) / 100;
+}
+
+function computeProgramStatsFromDb(db, directory) {
+  const empty = {
+    hasDb: false,
+    totalTxs: 0,
+    totalVerifiedV2Txs: 0,
+    v2AdoptionPct: 0,
+    avgV2WireBytes: 0,
+    archiveCounts: { txArchive: 0, pqTxArchive: 0 },
+    programs: [],
+  };
+  if (!db || typeof db.prepare !== "function") return empty;
+
+  let txRows = [];
+  let pqRows = [];
+  try {
+    txRows = db
+      .prepare("SELECT signature, version, is_post_quantum, summary_json FROM tx_archive")
+      .all();
+  } catch {
+    txRows = [];
+  }
+  try {
+    pqRows = db
+      .prepare("SELECT txid, wire_bytes, summary_json FROM pq_tx_archive")
+      .all();
+  } catch {
+    pqRows = [];
+  }
+
+  const byProgram = new Map();
+  const ensure = (rawIdOrName) => {
+    const keyStr = String(rawIdOrName || "Unknown");
+    const spec = directory.get(keyStr);
+    const canonicalProgram = spec?.program || keyStr;
+    let entry = byProgram.get(canonicalProgram);
+    if (!entry) {
+      let matchedId = spec ? keyStr : null;
+      let matchedLabel = spec?.label || canonicalProgram;
+      if (!matchedId) {
+        for (const [pid, meta] of directory.entries()) {
+          if (meta.program === canonicalProgram) {
+            matchedId = pid;
+            matchedLabel = meta.label;
+            break;
+          }
+        }
+      }
+      entry = {
+        program: canonicalProgram,
+        programId: matchedId,
+        label: matchedLabel,
+        totalTxs: 0,
+        v2Txs: 0,
+        v2WireSum: 0,
+        v2WireCount: 0,
+      };
+      byProgram.set(canonicalProgram, entry);
+    }
+    return entry;
+  };
+
+  const extractPrograms = (summary) => {
+    const found = new Set();
+    if (!summary || typeof summary !== "object") return found;
+    if (Array.isArray(summary.programs)) {
+      for (const p of summary.programs) {
+        if (typeof p === "string" && p.trim()) found.add(p.trim());
+        else if (p && typeof p === "object") {
+          const id = p.programId || p.program || p.name;
+          if (id) found.add(String(id));
+        }
+      }
+    }
+    if (Array.isArray(summary.programIds)) {
+      for (const pid of summary.programIds) {
+        if (typeof pid === "string" && pid.trim()) found.add(pid.trim());
+      }
+    }
+    if (Array.isArray(summary.instructions)) {
+      for (const ix of summary.instructions) {
+        const id = ix?.programId || ix?.program;
+        if (typeof id === "string" && id.trim()) found.add(id.trim());
+      }
+    }
+    if (Array.isArray(summary.decodedInstructions)) {
+      for (const ix of summary.decodedInstructions) {
+        const id = ix?.programId || ix?.program;
+        if (typeof id === "string" && id.trim()) found.add(id.trim());
+      }
+    }
+    if (typeof summary.programId === "string" && summary.programId.trim()) {
+      found.add(summary.programId.trim());
+    }
+    if (typeof summary.program === "string" && summary.program.trim()) {
+      found.add(summary.program.trim());
+    }
+    return found;
+  };
+
+  const seenTxIds = new Set();
+  const pqWireByTxid = new Map();
+  for (const row of pqRows) {
+    const id = String(row.txid || "").toLowerCase();
+    const wire = Number(row.wire_bytes ?? 0);
+    if (id && Number.isFinite(wire) && wire > 0) pqWireByTxid.set(id, wire);
+  }
+
+  let totalTxs = 0;
+  let totalVerifiedV2Txs = 0;
+  let totalV2WireBytes = 0;
+  let totalV2WireCount = 0;
+
+  for (const row of txRows) {
+    const sig = String(row.signature || "").toLowerCase();
+    if (sig) seenTxIds.add(sig);
+    let summary = {};
+    try {
+      summary = JSON.parse(row.summary_json || "{}");
+    } catch {
+      summary = {};
+    }
+    const isV2 =
+      String(row.version ?? "") === "2" ||
+      Number(row.is_post_quantum ?? 0) === 1 ||
+      pqWireByTxid.has(sig);
+    const wireBytes =
+      Number(summary.wireBytes ?? summary.wire_bytes ?? 0) ||
+      pqWireByTxid.get(sig) ||
+      0;
+
+    totalTxs += 1;
+    if (isV2) {
+      totalVerifiedV2Txs += 1;
+      if (wireBytes > 0) {
+        totalV2WireBytes += wireBytes;
+        totalV2WireCount += 1;
+      }
+    }
+
+    const progs = extractPrograms(summary);
+    const touched = new Set();
+    for (const p of progs) {
+      const entry = ensure(p);
+      if (touched.has(entry.program)) continue;
+      touched.add(entry.program);
+      entry.totalTxs += 1;
+      if (isV2) {
+        entry.v2Txs += 1;
+        if (wireBytes > 0) {
+          entry.v2WireSum += wireBytes;
+          entry.v2WireCount += 1;
+        }
+      }
+    }
+  }
+
+  // Include pq_tx_archive entries that were not already in tx_archive.
+  for (const row of pqRows) {
+    const id = String(row.txid || "").toLowerCase();
+    if (!id || seenTxIds.has(id)) continue;
+    seenTxIds.add(id);
+    let summary = {};
+    try {
+      summary = JSON.parse(row.summary_json || "{}");
+    } catch {
+      summary = {};
+    }
+    const wireBytes = Number(row.wire_bytes ?? 0);
+    totalTxs += 1;
+    totalVerifiedV2Txs += 1;
+    if (wireBytes > 0) {
+      totalV2WireBytes += wireBytes;
+      totalV2WireCount += 1;
+    }
+    const progs = extractPrograms(summary);
+    const touched = new Set();
+    for (const p of progs) {
+      const entry = ensure(p);
+      if (touched.has(entry.program)) continue;
+      touched.add(entry.program);
+      entry.totalTxs += 1;
+      entry.v2Txs += 1;
+      if (wireBytes > 0) {
+        entry.v2WireSum += wireBytes;
+        entry.v2WireCount += 1;
+      }
+    }
+  }
+
+  const programs = Array.from(byProgram.values())
+    .map((p) => ({
+      program: p.program,
+      programId: p.programId,
+      label: p.label,
+      totalTxs: p.totalTxs,
+      v2Txs: p.v2Txs,
+      v2AdoptionPct: p.totalTxs > 0 ? round2((p.v2Txs / p.totalTxs) * 100) : 0,
+      avgV2WireBytes: p.v2WireCount > 0 ? round2(p.v2WireSum / p.v2WireCount) : 0,
+    }))
+    .sort((a, b) => b.totalTxs - a.totalTxs || a.program.localeCompare(b.program));
+
+  return {
+    hasDb: true,
+    totalTxs,
+    totalVerifiedV2Txs,
+    v2AdoptionPct: totalTxs > 0 ? round2((totalVerifiedV2Txs / totalTxs) * 100) : 0,
+    avgV2WireBytes: totalV2WireCount > 0 ? round2(totalV2WireBytes / totalV2WireCount) : 0,
+    archiveCounts: {
+      txArchive: txRows.length,
+      pqTxArchive: pqRows.length,
+    },
+    programs,
+  };
+}
+
 /* ------------------------------------------------------------------ */
-/* 4. Express Router Factory                                           */
+/* 4. WebSocket Firehose (/ws/explorer)                                */
 /* ------------------------------------------------------------------ */
 
-export function createPqMetricsRouter({ rpc, programIds = {} } = {}) {
+export function attachPqFirehoseWs(
+  httpServer,
+  { rpc, intervalMs = 1000, programIds = {} } = {},
+) {
+  const resolved = resolveKnownProgramIds(programIds);
+  const pollMs = Math.max(100, Number(intervalMs) || 1000);
+  const wss = new WebSocketServer({ noServer: true });
+  let lastSlot = -1;
+  let lastPayload = null;
+  let timer = null;
+  let polling = false;
+  let closed = false;
+
+  const broadcast = (payload) => {
+    const data = typeof payload === "string" ? payload : JSON.stringify(payload);
+    for (const client of wss.clients) {
+      if (client.readyState === 1) {
+        try {
+          client.send(data);
+        } catch {
+          // Ignore broken client socket; ws will emit close.
+        }
+      }
+    }
+  };
+
+  const pollOnce = async () => {
+    if (closed || polling || wss.clients.size === 0 || !rpc) return;
+    polling = true;
+    try {
+      const slot = await fetchSlotFinalized(rpc);
+      if (!Number.isSafeInteger(slot) || slot <= lastSlot) return;
+      lastSlot = slot;
+      let metrics = null;
+      try {
+        const block = await fetchBlockForMetrics(rpc, slot);
+        if (block) {
+          metrics = analyzeBlockPqMetrics(block, { slot, programIds: resolved });
+        }
+      } catch {
+        metrics = null;
+      }
+      const frame = {
+        type: "block-metrics",
+        slot,
+        timestamp: Date.now(),
+        metrics,
+      };
+      lastPayload = frame;
+      broadcast(frame);
+    } catch {
+      // Transient RPC error — try again on next interval tick.
+    } finally {
+      polling = false;
+    }
+  };
+
+  const startTimer = () => {
+    if (timer || closed) return;
+    timer = setInterval(() => {
+      void pollOnce();
+    }, pollMs);
+    if (typeof timer.unref === "function") timer.unref();
+    void pollOnce();
+  };
+
+  const stopTimer = () => {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+
+  const onUpgrade = (req, socket, head) => {
+    let pathname = "";
+    try {
+      pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
+    } catch {
+      return;
+    }
+    if (pathname !== "/ws/explorer") return;
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit("connection", ws, req);
+    });
+  };
+
+  wss.on("connection", (ws) => {
+    if (lastPayload && ws.readyState === 1) {
+      try {
+        ws.send(JSON.stringify(lastPayload));
+      } catch {
+        // Ignore immediate disconnect.
+      }
+    }
+    startTimer();
+    ws.on("close", () => {
+      if (wss.clients.size === 0) stopTimer();
+    });
+    ws.on("error", () => {
+      if (wss.clients.size === 0) stopTimer();
+    });
+  });
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    stopTimer();
+    httpServer.off("upgrade", onUpgrade);
+    for (const client of wss.clients) {
+      try {
+        client.close();
+      } catch {
+        // Ignore close error.
+      }
+    }
+    wss.close();
+  };
+
+  httpServer.on("upgrade", onUpgrade);
+  httpServer.on("close", close);
+
+  return { wss, broadcast, close };
+}
+
+/* ------------------------------------------------------------------ */
+/* 5. Express Router Factory                                           */
+/* ------------------------------------------------------------------ */
+
+export function createPqMetricsRouter({ rpc, programIds = {}, db = null } = {}) {
   const router = express.Router();
   const resolved = resolveKnownProgramIds(programIds);
+  const directory = buildProgramDirectory(resolved);
 
   router.get(
     "/api/pq/tx-metrics/:sig",
@@ -1344,6 +1770,95 @@ export function createPqMetricsRouter({ rpc, programIds = {} } = {}) {
 
   router.get("/api/pq/protocol-matrix", (_req, res) => {
     res.json(buildProtocolMatrix(programIds));
+  });
+
+  router.get(
+    "/api/pq/token-holders/:mint",
+    wrap(async (req, res) => {
+      const mintKey = toPublicKey(req.params.mint, "mint");
+      const [largest, supply] = await Promise.all([
+        fetchTokenLargestAccounts(rpc, mintKey),
+        fetchTokenSupply(rpc, mintKey),
+      ]);
+      const supplyAmount = String(supply?.amount ?? "0");
+      const supplyDecimals = Number(supply?.decimals ?? 0);
+
+      // Resolve token account owners when getMultipleAccountsInfo is available.
+      const ownerByAccount = new Map();
+      if (largest.length > 0 && typeof rpc?.getMultipleAccountsInfo === "function") {
+        try {
+          const keys = largest.map((h) => toPublicKey(h.address));
+          const infos = await rpc.getMultipleAccountsInfo(keys);
+          for (let i = 0; i < largest.length; i += 1) {
+            const owner = parseTokenAccountOwner(infos?.[i]);
+            if (owner) ownerByAccount.set(String(largest[i].address), owner);
+          }
+        } catch {
+          // Proceed without owners if account lookup fails.
+        }
+      }
+
+      let handles = {};
+      if (resolved.namesProgramId && largest.length > 0 && rpc) {
+        try {
+          const candidates = [];
+          for (const h of largest) {
+            const addr = String(h.address);
+            const owner = ownerByAccount.get(addr);
+            if (owner) candidates.push(owner);
+            candidates.push(addr);
+          }
+          const unique = [...new Set(candidates)].slice(0, REVERSE_BATCH_MAX);
+          if (unique.length > 0) {
+            handles = await reverseResolveBatch(rpc, resolved.namesProgramId, unique);
+          }
+        } catch {
+          handles = {};
+        }
+      }
+
+      const holders = largest.map((h, idx) => {
+        const address = String(h.address);
+        const owner = ownerByAccount.get(address) ?? null;
+        const amount = String(h.amount ?? "0");
+        const decimals = Number(h.decimals ?? supplyDecimals);
+        const uiAmount =
+          h.uiAmount !== undefined && h.uiAmount !== null
+            ? Number(h.uiAmount)
+            : Number(amount) / 10 ** decimals;
+        const handle = (owner && handles[owner]) || handles[address] || null;
+        return {
+          rank: idx + 1,
+          address,
+          owner,
+          handle,
+          amount,
+          decimals,
+          uiAmount,
+          uiAmountString: String(h.uiAmountString ?? uiAmount),
+          pctOfSupply: calcPctOfSupply(amount, supplyAmount),
+        };
+      });
+
+      res.json({
+        mint: mintKey.toBase58(),
+        supply: {
+          amount: supplyAmount,
+          decimals: supplyDecimals,
+          uiAmount:
+            supply?.uiAmount !== undefined && supply?.uiAmount !== null
+              ? Number(supply.uiAmount)
+              : Number(supplyAmount) / 10 ** supplyDecimals,
+          uiAmountString: String(supply?.uiAmountString ?? "0"),
+        },
+        holderCount: holders.length,
+        holders,
+      });
+    }),
+  );
+
+  router.get("/api/pq/program-stats", (_req, res) => {
+    res.json(computeProgramStatsFromDb(db, directory));
   });
 
   router.use((err, _req, res, _next) => {

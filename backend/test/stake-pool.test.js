@@ -8,21 +8,37 @@ import {
   CONFIG_SIZE,
   DISC_CONFIG,
   DISC_TICKET,
+  DISC_VALIDATOR_LIST,
   MAX_PQ_SINGLE_SIGNER_WIRE_BYTES,
+  MAX_VALIDATORS,
   RATE_SCALE_E9,
+  TAG_ADD_VALIDATOR_TO_POOL,
   TAG_CLAIM_UNSTAKE,
+  TAG_DECREASE_VALIDATOR_STAKE,
   TAG_DEPOSIT_PQSOL,
+  TAG_HARVEST_VALIDATOR_STAKE,
+  TAG_INCREASE_VALIDATOR_STAKE,
   TAG_INIT_POOL,
+  TAG_INIT_VALIDATOR_LIST,
   TAG_INJECT_REWARDS,
   TAG_ORDER_UNSTAKE,
   TAG_ROTATE_MANAGER,
   TAG_UPDATE_CONFIG,
   TAG_WITHDRAW_INSTANT,
   TICKET_SIZE,
+  VALIDATOR_ENTRY_SIZE,
+  VALIDATOR_LIST_HEADER_SIZE,
+  VALIDATOR_LIST_SIZE,
+  VALIDATOR_STATUS,
   applyFeeBpsCeil,
+  buildAddValidatorToPoolIx,
   buildClaimUnstakeIx,
+  buildDecreaseValidatorStakeIx,
   buildDepositPqsolIx,
+  buildHarvestValidatorStakeIx,
+  buildIncreaseValidatorStakeIx,
   buildInitPoolIx,
+  buildInitValidatorListIx,
   buildInjectRewardsIx,
   buildOrderUnstakeIx,
   buildRotateManagerIx,
@@ -34,10 +50,13 @@ import {
   decodeStakePoolConfig,
   decodeStakePoolInstruction,
   decodeUnstakeTicket,
+  decodeValidatorList,
   deriveReserveVaultPda,
   deriveStPqsolMintPda,
   deriveStakePoolConfigPda,
   deriveUnstakeTicketPda,
+  deriveValidatorListPda,
+  deriveValidatorStakePda,
   exchangeRateE9,
   measureStakePoolWireSizes,
   quoteDeposit,
@@ -101,6 +120,23 @@ function encodeFakeTicket({
   buf.writeBigUInt64LE(BigInt(createdEpoch), 56);
   buf.writeBigUInt64LE(BigInt(claimableEpoch), 64);
   buf[72] = bump;
+  return buf;
+}
+
+function encodeFakeValidatorList(entries = [], maxValidators = MAX_VALIDATORS) {
+  const buf = Buffer.alloc(VALIDATOR_LIST_SIZE);
+  DISC_VALIDATOR_LIST.copy(buf, 0);
+  buf.writeUInt32LE(entries.length, 8);
+  buf.writeUInt32LE(maxValidators, 12);
+  entries.forEach((e, idx) => {
+    const off = VALIDATOR_LIST_HEADER_SIZE + idx * VALIDATOR_ENTRY_SIZE;
+    e.voteAccount.toBuffer().copy(buf, off);
+    e.stakeAccount.toBuffer().copy(buf, off + 32);
+    buf.writeBigUInt64LE(BigInt(e.activeStakeLamports ?? 0), off + 64);
+    buf.writeBigUInt64LE(BigInt(e.transientStakeLamports ?? 0), off + 72);
+    buf.writeBigUInt64LE(BigInt(e.lastUpdateEpoch ?? 0), off + 80);
+    buf[off + 88] = e.status ?? VALIDATOR_STATUS.ACTIVE;
+  });
   return buf;
 }
 
@@ -515,6 +551,187 @@ test("Express router serves /spec, /quote, /tickets/:owner, and /build/:action",
       body: JSON.stringify({}),
     });
     assert.equal(badRes.status, 400);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test("multi-validator PDAs, ValidatorList decoder, Tags 8..=12 round-trip, and wire sizes <= 4,928 B", () => {
+  const programId = Keypair.generate().publicKey;
+  const manager = pqSigner(41);
+  const vote1 = Keypair.generate().publicKey;
+  const vote2 = Keypair.generate().publicKey;
+
+  const [vlistPda] = deriveValidatorListPda(programId);
+  const [vstake1] = deriveValidatorStakePda(programId, vote1);
+  const [vstake2] = deriveValidatorStakePda(programId, vote2);
+  assert.notEqual(vstake1.toBase58(), vstake2.toBase58());
+  assert.notEqual(vlistPda.toBase58(), vstake1.toBase58());
+
+  // Round-trip ValidatorList (3088 bytes)
+  const rawList = encodeFakeValidatorList([
+    {
+      voteAccount: vote1,
+      stakeAccount: vstake1,
+      activeStakeLamports: 15_000_000_000n,
+      transientStakeLamports: 500_000n,
+      lastUpdateEpoch: 120n,
+      status: VALIDATOR_STATUS.ACTIVE,
+    },
+    {
+      voteAccount: vote2,
+      stakeAccount: vstake2,
+      activeStakeLamports: 8_000_000_000n,
+      transientStakeLamports: 0n,
+      lastUpdateEpoch: 121n,
+      status: VALIDATOR_STATUS.DEACTIVATING,
+    },
+  ]);
+  const decoded = decodeValidatorList(rawList);
+  assert.equal(decoded.count, 2);
+  assert.equal(decoded.maxValidators, 32);
+  assert.equal(decoded.validators[0].voteAccount.toBase58(), vote1.toBase58());
+  assert.equal(decoded.validators[0].stakeAccount.toBase58(), vstake1.toBase58());
+  assert.equal(decoded.validators[0].activeStakeLamports, 15_000_000_000n);
+  assert.equal(decoded.validators[0].statusLabel, "active");
+  assert.equal(decoded.validators[1].statusLabel, "deactivating");
+
+  // Reject bad status
+  const badStatus = Buffer.from(rawList);
+  badStatus[VALIDATOR_LIST_HEADER_SIZE + 88] = 9;
+  assert.throws(() => decodeValidatorList(badStatus), /invalid validator status/);
+
+  // Tags 8..=12 round-trip
+  assert.deepEqual(
+    decodeStakePoolInstruction(buildInitValidatorListIx({ programId, manager: manager.address }).data),
+    { tag: TAG_INIT_VALIDATOR_LIST, name: "InitValidatorList" },
+  );
+  assert.deepEqual(
+    decodeStakePoolInstruction(
+      buildAddValidatorToPoolIx({ programId, manager: manager.address, voteAccount: vote1 }).data,
+    ),
+    { tag: TAG_ADD_VALIDATOR_TO_POOL, name: "AddValidatorToPool" },
+  );
+  assert.deepEqual(
+    decodeStakePoolInstruction(
+      buildIncreaseValidatorStakeIx({
+        programId,
+        manager: manager.address,
+        voteAccount: vote1,
+        lamports: 5_000_000_000n,
+      }).data,
+    ),
+    { tag: TAG_INCREASE_VALIDATOR_STAKE, name: "IncreaseValidatorStake", lamports: 5_000_000_000n },
+  );
+  assert.deepEqual(
+    decodeStakePoolInstruction(
+      buildDecreaseValidatorStakeIx({ programId, manager: manager.address, voteAccount: vote1 }).data,
+    ),
+    { tag: TAG_DECREASE_VALIDATOR_STAKE, name: "DecreaseValidatorStake" },
+  );
+  assert.deepEqual(
+    decodeStakePoolInstruction(
+      buildHarvestValidatorStakeIx({
+        programId,
+        manager: manager.address,
+        voteAccount: vote1,
+        lamports: 5_500_000_000n,
+      }).data,
+    ),
+    { tag: TAG_HARVEST_VALIDATOR_STAKE, name: "HarvestValidatorStake", lamports: 5_500_000_000n },
+  );
+
+  // Reject default vote account
+  assert.throws(
+    () =>
+      buildAddValidatorToPoolIx({
+        programId,
+        manager: manager.address,
+        voteAccount: PublicKey.default,
+      }),
+    /default pubkey/,
+  );
+
+  // All 13 instructions (Tags 0..=12) fit in 1-signer V2 <= 4,928 B
+  const bench = measureStakePoolWireSizes({ programId, signer: manager, newManager: vote1 });
+  assert.equal(Object.keys(bench.instructions).length, 13);
+  assert.equal(bench.allWithinLimit, true);
+});
+
+test("Express router serves GET /api/stake-pool/validators and Tags 8..=12 /build/:action", async () => {
+  const programId = Keypair.generate().publicKey;
+  const manager = pqSigner(51).address;
+  const vote = Keypair.generate().publicKey;
+  const [vlistPda] = deriveValidatorListPda(programId);
+  const [vstakePda] = deriveValidatorStakePda(programId, vote);
+
+  let storedList = null;
+  const mockRpc = {
+    async getAccountInfo(pubkey) {
+      if (pubkey.equals(vlistPda) && storedList) return { data: storedList };
+      return null;
+    },
+  };
+
+  const app = express();
+  app.use(express.json());
+  app.use(createStakePoolRouter({ rpc: mockRpc, programId }));
+  app.use((err, _req, res, _next) => {
+    res.status(err.status || 500).json({ error: err.message });
+  });
+
+  const { server, baseUrl } = await startServer(app);
+  try {
+    // Uninitialized validator list
+    const emptyRes = await fetch(`${baseUrl}/api/stake-pool/validators`);
+    assert.equal(emptyRes.status, 200);
+    const emptyJson = await emptyRes.json();
+    assert.equal(emptyJson.initialized, false);
+    assert.equal(emptyJson.count, 0);
+    assert.equal(emptyJson.maxValidators, 32);
+
+    // Populated validator list
+    storedList = encodeFakeValidatorList([
+      {
+        voteAccount: vote,
+        stakeAccount: vstakePda,
+        activeStakeLamports: 12_500_000_000n,
+        transientStakeLamports: 0n,
+        lastUpdateEpoch: 77n,
+        status: VALIDATOR_STATUS.ACTIVE,
+      },
+    ]);
+    const listRes = await fetch(`${baseUrl}/api/stake-pool/validators`);
+    assert.equal(listRes.status, 200);
+    const listJson = await listRes.json();
+    assert.equal(listJson.initialized, true);
+    assert.equal(listJson.count, 1);
+    assert.equal(listJson.totalActiveStakeLamports, "12500000000");
+    assert.equal(listJson.totalActiveStakePqsol, "12.5");
+    assert.equal(listJson.validators[0].voteAccount, vote.toBase58());
+    assert.equal(listJson.validators[0].stakeAccount, vstakePda.toBase58());
+    assert.equal(listJson.validators[0].statusLabel, "active");
+
+    // Build actions for Tags 8..=12
+    const actions = [
+      ["init-validator-list", { manager: manager.toBase58() }],
+      ["add-validator", { manager: manager.toBase58(), voteAccount: vote.toBase58() }],
+      ["increase-stake", { manager: manager.toBase58(), voteAccount: vote.toBase58(), lamports: "1000000000" }],
+      ["decrease-stake", { manager: manager.toBase58(), voteAccount: vote.toBase58() }],
+      ["harvest-stake", { manager: manager.toBase58(), voteAccount: vote.toBase58(), lamports: "1100000000" }],
+    ];
+    for (const [action, body] of actions) {
+      const res = await fetch(`${baseUrl}/api/stake-pool/build/${action}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 200, `build/${action} failed`);
+      const json = await res.json();
+      assert.equal(json.action, action);
+      assert.equal(json.signersRequired, 1);
+      assert.equal(json.pdas.validatorList, vlistPda.toBase58());
+    }
   } finally {
     await new Promise((r) => server.close(r));
   }

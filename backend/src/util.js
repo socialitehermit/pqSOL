@@ -431,3 +431,161 @@ export function createConnection(
   });
 }
 
+function matchesAccountFilters(data, filters) {
+  if (!Array.isArray(filters) || filters.length === 0) return true;
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(data ?? []);
+  for (const filter of filters) {
+    if (!filter || typeof filter !== "object") continue;
+    if (filter.dataSize !== undefined && buf.length !== Number(filter.dataSize)) {
+      return false;
+    }
+    if (filter.memcmp) {
+      const offset = Number(filter.memcmp.offset ?? 0);
+      const rawBytes = filter.memcmp.bytes;
+      const needle =
+        filter.memcmp.encoding === "base64"
+          ? Buffer.from(String(rawBytes ?? ""), "base64")
+          : base58Decode(String(rawBytes ?? ""));
+      if (offset < 0 || offset + needle.length > buf.length) return false;
+      if (!buf.subarray(offset, offset + needle.length).equals(needle)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Wraps a Solana Connection's `getProgramAccounts` so it transparently falls
+ * back on Agave 5 nodes (which removed secondary-index `getProgramAccounts`
+ * and return JSON-RPC -32601 "Method not found").
+ *
+ * Discovery uses `getSignaturesForAddress(programId)` + `fetchTransactionWithV2`
+ * (incrementally caching seen signatures per programId) + batched
+ * `getMultipleAccountsInfo`, then applies `owner`, `dataSize`, and `memcmp`
+ * filters identically to standard `getProgramAccounts`.
+ */
+export function withAgave5ProgramAccounts(
+  conn,
+  { timeoutMs = 15000, maxSignatures = 200 } = {},
+) {
+  if (!conn || typeof conn !== "object") return conn;
+  const origGetProgramAccounts =
+    typeof conn.getProgramAccounts === "function"
+      ? conn.getProgramAccounts.bind(conn)
+      : null;
+
+  let methodNotFound = false;
+  const stateByProgram = new Map(); // programId -> { seenSigs: Set<string>, candidates: Set<string> }
+
+  async function fetchSigs(programKey, limit) {
+    const endpoint =
+      typeof conn.rpcEndpoint === "string" && /^https?:\/\//.test(conn.rpcEndpoint)
+        ? conn.rpcEndpoint
+        : null;
+    if (endpoint) {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "getSignaturesForAddress",
+          params: [programKey.toBase58(), { limit, commitment: "confirmed" }],
+        }),
+        signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+      });
+      if (!res.ok) throw new Error(`RPC HTTP ${res.status}`);
+      const payload = await res.json();
+      if (payload?.error) {
+        throw new Error(payload.error.message || "RPC getSignaturesForAddress failed");
+      }
+      return Array.isArray(payload?.result) ? payload.result : [];
+    }
+    if (typeof conn.getSignaturesForAddress === "function") {
+      return (await conn.getSignaturesForAddress(programKey, { limit }, "confirmed")) || [];
+    }
+    return [];
+  }
+
+  async function scanProgramAccounts(programId, config = {}) {
+    const programKey = toPublicKey(programId, "programId");
+    const pidStr = programKey.toBase58();
+    let state = stateByProgram.get(pidStr);
+    if (!state) {
+      state = { seenSigs: new Set(), candidates: new Set() };
+      stateByProgram.set(pidStr, state);
+    }
+
+    const sigs = await fetchSigs(programKey, maxSignatures);
+    const newSigs = [];
+    for (const entry of sigs) {
+      const sig = entry?.signature;
+      if (!sig || entry.err) continue;
+      if (state.seenSigs.has(sig)) break;
+      newSigs.push(sig);
+    }
+
+    for (const sig of newSigs) {
+      state.seenSigs.add(sig);
+      try {
+        const tx = await fetchTransactionWithV2(conn, sig, {
+          commitment: "confirmed",
+          timeoutMs,
+        });
+        const msg = tx?.transaction?.message;
+        const keys = msg?.staticAccountKeys ?? msg?.accountKeys ?? [];
+        for (const k of keys) {
+          const s = typeof k === "string" ? k : k?.toBase58?.();
+          if (s && s !== pidStr) state.candidates.add(s);
+        }
+        const loaded = tx?.meta?.loadedAddresses;
+        if (loaded) {
+          for (const k of [...(loaded.writable ?? []), ...(loaded.readonly ?? [])]) {
+            const s = typeof k === "string" ? k : k?.toBase58?.();
+            if (s && s !== pidStr) state.candidates.add(s);
+          }
+        }
+      } catch {
+        /* skip unreadable or pruned tx */
+      }
+    }
+
+    const candidateKeys = [...state.candidates].map((s) => new PublicKey(s));
+    if (candidateKeys.length === 0) return [];
+
+    const results = [];
+    const filters = config?.filters ?? [];
+    for (let i = 0; i < candidateKeys.length; i += 100) {
+      const chunk = candidateKeys.slice(i, i + 100);
+      const infos = await conn.getMultipleAccountsInfo(chunk, "confirmed");
+      for (let j = 0; j < chunk.length; j += 1) {
+        const info = infos?.[j];
+        if (!info) continue;
+        const ownerStr =
+          typeof info.owner === "string" ? info.owner : info.owner?.toBase58?.();
+        if (ownerStr !== pidStr) continue;
+        if (!matchesAccountFilters(info.data, filters)) continue;
+        results.push({ pubkey: chunk[j], account: info });
+      }
+    }
+    return results;
+  }
+
+  conn.getProgramAccounts = async (programId, config) => {
+    if (!methodNotFound && origGetProgramAccounts) {
+      try {
+        return await origGetProgramAccounts(programId, config);
+      } catch (err) {
+        const msg = String(err?.message || err || "");
+        if (/Method not found|-32601/i.test(msg)) {
+          methodNotFound = true;
+        } else {
+          throw err;
+        }
+      }
+    }
+    return scanProgramAccounts(programId, config);
+  };
+
+  return conn;
+}
+

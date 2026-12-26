@@ -44,7 +44,7 @@ const {
 const DEFAULT_ELF_PATH =
   "./programs/edge-mainnet-vault/target/deploy/edge_mainnet_vault.so";
 const DEFAULT_SOLANA_BIN =
-  "solana";
+  path.join(process.env.HOME || os.homedir(), ".local/share/solana/install/active_release/bin/solana");
 const DEFAULT_PROGRAM_KEY_PATH =
   "/var/lib/edgenet-l1/keys/mainnet-vault-program.json";
 const DEFAULT_DEPLOYER_KEY_PATH =

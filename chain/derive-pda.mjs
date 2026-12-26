@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Deterministic Edgenet L1 PDA derivation + primordial-accounts.yml entry printer.
 //
-// Default keypair: <repo>/keys/bridge-program.json (i.e. /opt/pqsol/keys)
+// Default keypair: <repo>/keys/bridge-program.json (i.e. ./keys)
 // Default output: YAML entry funding the edge-bridge vault PDA with 1,000,000,000 EDGE.
 //
 // Usage:
@@ -37,8 +37,7 @@ function loadWeb3() {
   const require = createRequire(import.meta.url);
   const candidates = [
     process.env.SOLANA_WEB3_PATH,
-    '/opt/pqsol/launchpad/backend/node_modules/@solana/web3.js',
-    path.join(ROOT, 'backend/node_modules/@solana/web3.js'),
+        path.join(ROOT, 'backend/node_modules/@solana/web3.js'),
     path.join(__dirname, '../backend/node_modules/@solana/web3.js'),
     '@solana/web3.js',
   ].filter(Boolean);
@@ -50,7 +49,7 @@ function loadWeb3() {
     }
   }
   throw new Error(
-    'unable to load @solana/web3.js (tried /opt/pqsol/launchpad/backend/node_modules and ../backend/node_modules)',
+    'unable to load @solana/web3.js (tried ../backend/node_modules)',
   );
 }
 

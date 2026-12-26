@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import express from "express";
 import {
   PublicKey,
@@ -59,7 +60,14 @@ export const STREAM_TAGS = Object.freeze({
   TRANSFER_STREAM: 6,
   TOPUP_STREAM: 7,
   TOGGLE_PAUSE_STREAM: 8,
+  CRANK_WITHDRAW_STREAM: 9,
+  CREATE_AIRDROP: 10,
+  CLAIM_AIRDROP: 11,
+  CLAWBACK_AIRDROP: 12,
 });
+
+export const FLAG_AUTO_WITHDRAW = 64;
+export const MAX_CRANK_BOUNTY_LAMPORTS = 10_000_000n;
 
 export const STREAM_FLAGS = Object.freeze({
   CANCEL_SENDER: 1,
@@ -68,8 +76,23 @@ export const STREAM_FLAGS = Object.freeze({
   TRANSFER_RECIPIENT: 8,
   PAUSABLE: 16,
   CAN_TOPUP: 32,
-  ALL: 1 | 2 | 4 | 8 | 16 | 32,
+  AUTO_WITHDRAW: FLAG_AUTO_WITHDRAW,
+  ALL: 1 | 2 | 4 | 8 | 16 | 32 | FLAG_AUTO_WITHDRAW,
 });
+
+// Merkle Token Airdrop Distributor (Tags 10..=12, Streamflow Distributor 1:1)
+export const AIRDROP_SEED = Buffer.from("pq-airdrop", "utf8");
+export const AIRDROP_VAULT_SEED = Buffer.from("pq-airdrop-vault", "utf8");
+export const CLAIM_STATUS_SEED = Buffer.from("pq-airdrop-claim", "utf8");
+export const DISTRIBUTOR_DISCRIMINATOR = Buffer.from("PQADRP01", "ascii");
+export const CLAIM_STATUS_DISCRIMINATOR = Buffer.from("PQACLM01", "ascii");
+export const DISTRIBUTOR_ACCOUNT_SIZE = 184;
+export const CLAIM_STATUS_ACCOUNT_SIZE = 64;
+export const CREATE_AIRDROP_PAYLOAD_LEN = 80;
+export const CLAIM_AIRDROP_HEADER_LEN = 17;
+export const MAX_PROOF_DEPTH = 20;
+export const AIRDROP_LEAF_PREFIX = Buffer.from("PQSOL_AIRDROP_LEAF_V1", "utf8");
+export const AIRDROP_NODE_PREFIX = Buffer.from("PQSOL_AIRDROP_NODE_V1", "utf8");
 
 export const STREAM_STATUS = Object.freeze({
   ACTIVE: 0,
@@ -206,6 +229,9 @@ function resolveFlags(input) {
     if (input.canTopup ?? input.topupable) {
       flags |= STREAM_FLAGS.CAN_TOPUP;
     }
+    if (input.autoWithdraw ?? input.automaticWithdrawal) {
+      flags |= STREAM_FLAGS.AUTO_WITHDRAW;
+    }
     return flags;
   }
   return 0;
@@ -308,6 +334,7 @@ export function decodeStreamAccount(data) {
     transferableByRecipient: Boolean(flags & STREAM_FLAGS.TRANSFER_RECIPIENT),
     pausable: Boolean(flags & STREAM_FLAGS.PAUSABLE),
     canTopup: Boolean(flags & STREAM_FLAGS.CAN_TOPUP),
+    autoWithdraw: Boolean(flags & STREAM_FLAGS.AUTO_WITHDRAW),
     status,
     statusLabel: STATUS_LABELS[status] ?? "unknown",
     pausedAt: buf.readBigInt64LE(178),
@@ -477,6 +504,7 @@ export function serializeStreamView(stream, { streamPda, vaultAddress, nowUnix }
     transferableByRecipient: stream.transferableByRecipient,
     pausable: stream.pausable,
     canTopup: stream.canTopup,
+    autoWithdraw: stream.autoWithdraw,
     status: stream.status,
     statusLabel: stream.statusLabel,
     pausedAt: Number(stream.pausedAt),
@@ -508,6 +536,7 @@ export function encodeCreateStreamData({
   pausable,
   canPause,
   canTopup,
+  autoWithdraw,
 } = {}) {
   const sid = parseU64(streamId, "streamId");
   const start = parseI64(startTime, "startTime");
@@ -536,7 +565,8 @@ export function encodeCreateStreamData({
     transferableByRecipient !== undefined ||
     pausable !== undefined ||
     canPause !== undefined ||
-    canTopup !== undefined;
+    canTopup !== undefined ||
+    autoWithdraw !== undefined;
   const flagByte = hasFlagBooleans
     ? resolveFlags({
         cancelableBySender,
@@ -546,6 +576,7 @@ export function encodeCreateStreamData({
         pausable,
         canPause,
         canTopup,
+        autoWithdraw,
       })
     : resolveFlags(flags);
   const nameBytes = encodeNameBytes(name);
@@ -600,6 +631,7 @@ export function decodeCreateStreamData(data) {
     transferableByRecipient: Boolean(flags & STREAM_FLAGS.TRANSFER_RECIPIENT),
     pausable: Boolean(flags & STREAM_FLAGS.PAUSABLE),
     canTopup: Boolean(flags & STREAM_FLAGS.CAN_TOPUP),
+    autoWithdraw: Boolean(flags & STREAM_FLAGS.AUTO_WITHDRAW),
     nameLen,
     name: buf.subarray(59, 59 + nameLen).toString("utf8"),
   };
@@ -729,6 +761,14 @@ export function decodeStreamInstruction(data) {
       return decodeTopupStreamData(buf);
     case STREAM_TAGS.TOGGLE_PAUSE_STREAM:
       return decodeTogglePauseStreamData(buf);
+    case STREAM_TAGS.CRANK_WITHDRAW_STREAM:
+      return decodeCrankWithdrawStreamData(buf);
+    case STREAM_TAGS.CREATE_AIRDROP:
+      return decodeCreateAirdropData(buf);
+    case STREAM_TAGS.CLAIM_AIRDROP:
+      return decodeClaimAirdropData(buf);
+    case STREAM_TAGS.CLAWBACK_AIRDROP:
+      return decodeClawbackAirdropData(buf);
     default:
       throw httpError(400, `unknown stream instruction tag ${buf[0]}`);
   }
@@ -759,6 +799,7 @@ export function buildCreateStreamInstruction({
   pausable,
   canPause,
   canTopup,
+  autoWithdraw,
   senderTokenAccount,
   streamVaultAccount,
   includeAtaProgram = true,
@@ -818,6 +859,7 @@ export function buildCreateStreamInstruction({
     pausable,
     canPause,
     canTopup,
+    autoWithdraw,
   });
 
   return {
@@ -1036,6 +1078,808 @@ function serializeInstruction(ix) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Auto-Withdraw Cranker (Tag 9) & Batch Payroll Helpers               */
+/* ------------------------------------------------------------------ */
+
+export function computeCrankBounty(
+  withdrawable,
+  { isNative = true, cranker, recipient } = {},
+) {
+  const amount = parseU64(withdrawable, "withdrawable");
+  if (!isNative || amount === 0n) return 0n;
+  if (cranker && recipient) {
+    const ck = toPublicKey(cranker, "cranker");
+    const rk = toPublicKey(recipient, "recipient");
+    if (ck.equals(rk)) return 0n;
+  }
+  const pct = amount / 1000n;
+  return pct < MAX_CRANK_BOUNTY_LAMPORTS ? pct : MAX_CRANK_BOUNTY_LAMPORTS;
+}
+
+export function encodeCrankWithdrawStreamData() {
+  return Buffer.from([STREAM_TAGS.CRANK_WITHDRAW_STREAM]);
+}
+
+export function decodeCrankWithdrawStreamData(data) {
+  const buf = coerceBuffer(data, "CrankWithdrawStream");
+  if (buf.length !== 1 || buf[0] !== STREAM_TAGS.CRANK_WITHDRAW_STREAM) {
+    throw httpError(400, "invalid CrankWithdrawStream instruction data");
+  }
+  return {
+    tag: STREAM_TAGS.CRANK_WITHDRAW_STREAM,
+    action: "crank",
+  };
+}
+
+export function buildCrankWithdrawStreamInstruction({
+  programId,
+  cranker,
+  recipient,
+  sender,
+  streamPda,
+  mint = NATIVE_MINT,
+  recipientTokenAccount,
+  streamVaultAccount,
+}) {
+  const programKey = toPublicKey(programId, "programId");
+  const crankerKey = toPublicKey(cranker, "cranker");
+  const recipientKey = toPublicKey(recipient, "recipient");
+  const streamKey = toPublicKey(streamPda, "streamPda");
+  const native = isNativeMint(mint);
+  const mintKey = native ? NATIVE_MINT : toPublicKey(mint, "mint");
+  const vaultKey = native
+    ? deriveStreamVaultPda(programKey, streamKey)
+    : streamVaultAccount
+      ? toPublicKey(streamVaultAccount, "streamVaultAccount")
+      : deriveStreamVaultAta(mintKey, streamKey);
+
+  const keys = [
+    { pubkey: crankerKey, isSigner: true, isWritable: native },
+    { pubkey: recipientKey, isSigner: false, isWritable: native },
+    { pubkey: streamKey, isSigner: false, isWritable: true },
+    { pubkey: vaultKey, isSigner: false, isWritable: true },
+    { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+  ];
+
+  if (native) {
+    if (sender) {
+      keys.push({
+        pubkey: toPublicKey(sender, "sender"),
+        isSigner: false,
+        isWritable: true,
+      });
+    }
+  } else {
+    const recipientAta = recipientTokenAccount
+      ? toPublicKey(recipientTokenAccount, "recipientTokenAccount")
+      : getAssociatedTokenAddressSync(mintKey, recipientKey, true);
+    keys.push(
+      { pubkey: recipientAta, isSigner: false, isWritable: true },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+    );
+  }
+
+  return new TransactionInstruction({
+    programId: programKey,
+    keys,
+    data: encodeCrankWithdrawStreamData(),
+  });
+}
+
+/**
+ * Streamflow Batch Payroll helper: builds an ordered batch of 1-signer
+ * `CreateStream` instructions sharing optional defaults (`mint`, `periodSeconds`,
+ * `startTime`, `cliffTime`, `flags`, etc.).
+ */
+export function buildBatchCreateStreamInstructions({
+  programId,
+  sender,
+  mint = NATIVE_MINT,
+  senderTokenAccount,
+  defaults = {},
+  streams,
+}) {
+  if (!Array.isArray(streams) || streams.length === 0) {
+    throw httpError(400, "streams must be a non-empty array");
+  }
+  let totalDeposited = 0n;
+  const items = streams.map((entry, i) => {
+    if (!entry || typeof entry !== "object") {
+      throw httpError(400, `streams[${i}] must be an object`);
+    }
+    const merged = {
+      ...defaults,
+      ...entry,
+      programId,
+      sender,
+      mint: entry.mint ?? mint,
+      senderTokenAccount: entry.senderTokenAccount ?? senderTokenAccount,
+    };
+    const built = buildCreateStreamInstruction(merged);
+    const depositedAmount = parseU64(merged.depositedAmount, `streams[${i}].depositedAmount`, {
+      allowZero: false,
+    });
+    totalDeposited += depositedAmount;
+    return {
+      index: i,
+      streamId: parseU64(merged.streamId, `streams[${i}].streamId`).toString(),
+      recipient: toPublicKey(merged.recipient, `streams[${i}].recipient`).toBase58(),
+      depositedAmount: depositedAmount.toString(),
+      streamPda: built.streamPda,
+      vault: built.vault,
+      mint: built.mint,
+      isNative: built.isNative,
+      instruction: built.instruction,
+    };
+  });
+  return {
+    count: items.length,
+    totalDeposited,
+    items,
+  };
+}
+
+/**
+ * Discovers all `Active` streams with `FLAG_AUTO_WITHDRAW` set and
+ * `withdrawableAmount > 0` at `nowUnix`.
+ */
+export async function findCrankableStreams(rpc, programId, nowUnix) {
+  const programKey = toPublicKey(programId, "programId");
+  const nowBig =
+    nowUnix === undefined || nowUnix === null
+      ? BigInt(Math.floor(Date.now() / 1000))
+      : parseI64(nowUnix, "nowUnix");
+  const accounts = await rpc.getProgramAccounts(programKey, {
+    commitment: "confirmed",
+    filters: [
+      { dataSize: STREAM_ACCOUNT_SIZE },
+      {
+        memcmp: {
+          offset: 0,
+          bytes: Buffer.from(STREAM_DISCRIMINATOR).toString("base64"),
+          encoding: "base64",
+        },
+      },
+    ],
+  });
+  const list = Array.isArray(accounts) ? accounts : [];
+  const crankable = [];
+  for (const item of list) {
+    try {
+      const decoded = decodeStreamAccount(item.account.data);
+      if (decoded.status !== STREAM_STATUS.ACTIVE) continue;
+      if ((decoded.flags & FLAG_AUTO_WITHDRAW) === 0) continue;
+      const withdrawable = computeWithdrawableAmount(decoded, nowBig);
+      if (withdrawable <= 0n) continue;
+      const vaultAddress = decoded.isNative
+        ? deriveStreamVaultPda(programKey, item.pubkey).toBase58()
+        : deriveStreamVaultAta(decoded.mint, item.pubkey).toBase58();
+      const view = serializeStreamView(decoded, {
+        streamPda: item.pubkey.toBase58(),
+        vaultAddress,
+        nowUnix: nowBig,
+      });
+      view.estimatedCrankBounty = computeCrankBounty(withdrawable, {
+        isNative: decoded.isNative,
+      }).toString();
+      crankable.push(view);
+    } catch {
+      /* skip malformed accounts */
+    }
+  }
+  crankable.sort((a, b) => {
+    const diff = BigInt(b.withdrawableAmount) - BigInt(a.withdrawableAmount);
+    return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+  });
+  return crankable;
+}
+
+/* ------------------------------------------------------------------ */
+/* Merkle Token Airdrop Distributor (Tags 10..=12)                     */
+/* ------------------------------------------------------------------ */
+
+function parseHash32(value, field = "hash") {
+  if (Buffer.isBuffer(value) && value.length === 32) return Buffer.from(value);
+  if (value instanceof Uint8Array && value.length === 32) return Buffer.from(value);
+  if (typeof value === "string") {
+    const clean = value.trim().replace(/^0x/i, "");
+    if (/^[0-9a-fA-F]{64}$/.test(clean)) {
+      return Buffer.from(clean, "hex");
+    }
+    const b64 = Buffer.from(value.trim(), "base64");
+    if (b64.length === 32) return b64;
+  }
+  throw httpError(400, `${field} must be 32 bytes (hex, base64, or Buffer)`);
+}
+
+function sha256v(parts) {
+  const hash = crypto.createHash("sha256");
+  for (const part of parts) hash.update(part);
+  return hash.digest();
+}
+
+/** Canonical distributor PDA: `[b"pq-airdrop", creator, distributor_id_le8]`. */
+export function deriveAirdropPda(programId, creator, distributorId) {
+  const programKey = toPublicKey(programId, "programId");
+  const creatorKey = toPublicKey(creator, "creator");
+  const idLe = u64le(distributorId, "distributorId");
+  return PublicKey.findProgramAddressSync(
+    [AIRDROP_SEED, creatorKey.toBuffer(), idLe],
+    programKey,
+  )[0];
+}
+
+/** Canonical native airdrop vault PDA: `[b"pq-airdrop-vault", distributor_pda]`. */
+export function deriveAirdropVaultPda(programId, distributorPda) {
+  const programKey = toPublicKey(programId, "programId");
+  const distKey = toPublicKey(distributorPda, "distributorPda");
+  return PublicKey.findProgramAddressSync(
+    [AIRDROP_VAULT_SEED, distKey.toBuffer()],
+    programKey,
+  )[0];
+}
+
+/** Canonical SPL Token vault ATA owned by `distributor_pda` (`allowOwnerOffCurve=true`). */
+export function deriveAirdropVaultAta(mint, distributorPda) {
+  const mintKey = toPublicKey(mint, "mint");
+  const distKey = toPublicKey(distributorPda, "distributorPda");
+  return getAssociatedTokenAddressSync(
+    mintKey,
+    distKey,
+    true,
+    TOKEN_PROGRAM_ID,
+    ASSOCIATED_TOKEN_PROGRAM_ID,
+  );
+}
+
+/** Canonical claim status PDA: `[b"pq-airdrop-claim", distributor_pda, index_le8]`. */
+export function deriveClaimStatusPda(programId, distributorPda, index) {
+  const programKey = toPublicKey(programId, "programId");
+  const distKey = toPublicKey(distributorPda, "distributorPda");
+  const indexLe = u64le(index, "index");
+  return PublicKey.findProgramAddressSync(
+    [CLAIM_STATUS_SEED, distKey.toBuffer(), indexLe],
+    programKey,
+  )[0];
+}
+
+/** Exact SHA-256 leaf hash matching Rust `compute_leaf_hash`. */
+export function computeAirdropLeafHash(index, claimant, amount) {
+  const claimantKey = toPublicKey(claimant, "claimant");
+  return sha256v([
+    AIRDROP_LEAF_PREFIX,
+    u64le(index, "index"),
+    claimantKey.toBuffer(),
+    u64le(amount, "amount"),
+  ]);
+}
+
+/** Exact sorted-pair SHA-256 internal node matching Rust `compute_parent_hash`. */
+export function computeAirdropParentHash(a, b) {
+  const left = parseHash32(a, "left");
+  const right = parseHash32(b, "right");
+  if (Buffer.compare(left, right) <= 0) {
+    return sha256v([AIRDROP_NODE_PREFIX, left, right]);
+  }
+  return sha256v([AIRDROP_NODE_PREFIX, right, left]);
+}
+
+/**
+ * Builds a sorted-pair SHA-256 Merkle tree matching `programs/edge-escrow/src/airdrop.rs`
+ * byte-for-byte. Odd trailing nodes are promoted unchanged to the next layer.
+ */
+export function buildAirdropMerkleTree(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    throw httpError(400, "entries must be a non-empty array");
+  }
+  let totalAmount = 0n;
+  const normalized = entries.map((entry, i) => {
+    if (!entry || typeof entry !== "object") {
+      throw httpError(400, `entries[${i}] must be an object`);
+    }
+    const index =
+      entry.index !== undefined ? parseU64(entry.index, `entries[${i}].index`) : BigInt(i);
+    const claimantKey = toPublicKey(entry.claimant, `entries[${i}].claimant`);
+    const amount = parseU64(entry.amount, `entries[${i}].amount`, { allowZero: false });
+    totalAmount += amount;
+    if (totalAmount > U64_MAX) {
+      throw httpError(400, "total airdrop amount exceeds u64 limit");
+    }
+    const leaf = computeAirdropLeafHash(index, claimantKey, amount);
+    return { index, claimant: claimantKey.toBase58(), amount, leaf };
+  });
+
+  const proofBuffers = normalized.map(() => []);
+  let layer = normalized.map((n, i) => ({ indices: [i], hash: n.leaf }));
+  while (layer.length > 1) {
+    const next = [];
+    for (let i = 0; i < layer.length; i += 2) {
+      if (i + 1 < layer.length) {
+        const left = layer[i];
+        const right = layer[i + 1];
+        for (const idx of left.indices) proofBuffers[idx].push(right.hash);
+        for (const idx of right.indices) proofBuffers[idx].push(left.hash);
+        next.push({
+          indices: left.indices.concat(right.indices),
+          hash: computeAirdropParentHash(left.hash, right.hash),
+        });
+      } else {
+        next.push(layer[i]);
+      }
+    }
+    layer = next;
+  }
+
+  const root = layer[0].hash;
+  const maxDepth = proofBuffers.reduce((m, p) => Math.max(m, p.length), 0);
+  if (maxDepth > MAX_PROOF_DEPTH) {
+    throw httpError(400, `merkle tree depth ${maxDepth} exceeds max ${MAX_PROOF_DEPTH}`);
+  }
+  const proofs = normalized.map((item, i) => ({
+    index: item.index.toString(),
+    claimant: item.claimant,
+    amount: item.amount.toString(),
+    leafHex: item.leaf.toString("hex"),
+    proof: proofBuffers[i],
+    proofHex: proofBuffers[i].map((p) => p.toString("hex")),
+  }));
+
+  return {
+    root,
+    rootHex: root.toString("hex"),
+    rootBase64: root.toString("base64"),
+    leaves: normalized.map((n) => n.leaf),
+    proofs,
+    totalAmount,
+    numNodes: normalized.length,
+    depth: maxDepth,
+  };
+}
+
+export function verifyAirdropMerkleProof({ root, index, claimant, amount, proof }) {
+  if (!Array.isArray(proof) || proof.length > MAX_PROOF_DEPTH) return false;
+  const rootBuf = parseHash32(root, "root");
+  let computed = computeAirdropLeafHash(index, claimant, amount);
+  for (const node of proof) {
+    computed = computeAirdropParentHash(computed, node);
+  }
+  return computed.equals(rootBuf);
+}
+
+export function decodeDistributorAccount(data) {
+  const buf = coerceBuffer(data, "DistributorAccount");
+  if (buf.length < DISTRIBUTOR_ACCOUNT_SIZE) {
+    throw httpError(
+      400,
+      `DistributorAccount must be at least ${DISTRIBUTOR_ACCOUNT_SIZE} bytes`,
+    );
+  }
+  if (!buf.subarray(0, 8).equals(DISTRIBUTOR_DISCRIMINATOR)) {
+    throw httpError(400, "DistributorAccount discriminator mismatch");
+  }
+  const clawedBackByte = buf[168];
+  if (clawedBackByte > 1) {
+    throw httpError(400, "DistributorAccount invalid clawed_back flag");
+  }
+  const mintKey = new PublicKey(buf.subarray(40, 72));
+  const merkleRoot = Buffer.from(buf.subarray(80, 112));
+  return {
+    creator: new PublicKey(buf.subarray(8, 40)).toBase58(),
+    mint: mintKey.toBase58(),
+    isNative: mintKey.equals(NATIVE_MINT),
+    distributorId: buf.readBigUInt64LE(72),
+    merkleRoot,
+    merkleRootHex: merkleRoot.toString("hex"),
+    maxTotalClaim: buf.readBigUInt64LE(112),
+    totalClaimed: buf.readBigUInt64LE(120),
+    maxNumNodes: buf.readBigUInt64LE(128),
+    numNodesClaimed: buf.readBigUInt64LE(136),
+    startTs: buf.readBigInt64LE(144),
+    endTs: buf.readBigInt64LE(152),
+    clawbackTs: buf.readBigInt64LE(160),
+    clawedBack: clawedBackByte === 1,
+    bump: buf[169],
+    vaultBump: buf[170],
+  };
+}
+
+export function encodeDistributorAccount(dist) {
+  const creator = toPublicKey(dist.creator, "creator");
+  const mint = isNativeMint(dist.mint)
+    ? NATIVE_MINT
+    : toPublicKey(dist.mint, "mint");
+  const merkleRoot = parseHash32(dist.merkleRoot ?? dist.merkleRootHex, "merkleRoot");
+  const buf = Buffer.alloc(DISTRIBUTOR_ACCOUNT_SIZE);
+  DISTRIBUTOR_DISCRIMINATOR.copy(buf, 0);
+  creator.toBuffer().copy(buf, 8);
+  mint.toBuffer().copy(buf, 40);
+  buf.writeBigUInt64LE(parseU64(dist.distributorId ?? 0n, "distributorId"), 72);
+  merkleRoot.copy(buf, 80);
+  buf.writeBigUInt64LE(parseU64(dist.maxTotalClaim, "maxTotalClaim"), 112);
+  buf.writeBigUInt64LE(parseU64(dist.totalClaimed ?? 0n, "totalClaimed"), 120);
+  buf.writeBigUInt64LE(parseU64(dist.maxNumNodes, "maxNumNodes"), 128);
+  buf.writeBigUInt64LE(parseU64(dist.numNodesClaimed ?? 0n, "numNodesClaimed"), 136);
+  buf.writeBigInt64LE(parseI64(dist.startTs ?? 0n, "startTs"), 144);
+  buf.writeBigInt64LE(parseI64(dist.endTs ?? 0n, "endTs"), 152);
+  buf.writeBigInt64LE(parseI64(dist.clawbackTs ?? 0n, "clawbackTs"), 160);
+  buf[168] = dist.clawedBack ? 1 : 0;
+  buf[169] = Number(dist.bump ?? 0) & 0xff;
+  buf[170] = Number(dist.vaultBump ?? 0) & 0xff;
+  return buf;
+}
+
+export function decodeClaimStatus(data) {
+  const buf = coerceBuffer(data, "ClaimStatus");
+  if (buf.length < CLAIM_STATUS_ACCOUNT_SIZE) {
+    throw httpError(
+      400,
+      `ClaimStatus must be at least ${CLAIM_STATUS_ACCOUNT_SIZE} bytes`,
+    );
+  }
+  if (!buf.subarray(0, 8).equals(CLAIM_STATUS_DISCRIMINATOR)) {
+    throw httpError(400, "ClaimStatus discriminator mismatch");
+  }
+  return {
+    distributor: new PublicKey(buf.subarray(8, 40)).toBase58(),
+    index: buf.readBigUInt64LE(40),
+    amount: buf.readBigUInt64LE(48),
+    claimedAt: buf.readBigInt64LE(56),
+  };
+}
+
+export function encodeClaimStatus(cs) {
+  const distributor = toPublicKey(cs.distributor, "distributor");
+  const buf = Buffer.alloc(CLAIM_STATUS_ACCOUNT_SIZE);
+  CLAIM_STATUS_DISCRIMINATOR.copy(buf, 0);
+  distributor.toBuffer().copy(buf, 8);
+  buf.writeBigUInt64LE(parseU64(cs.index ?? 0n, "index"), 40);
+  buf.writeBigUInt64LE(parseU64(cs.amount ?? 0n, "amount"), 48);
+  buf.writeBigInt64LE(parseI64(cs.claimedAt ?? 0n, "claimedAt"), 56);
+  return buf;
+}
+
+export function serializeDistributorView(dist, { distributorPda, vaultAddress, nowUnix }) {
+  const nowBig = parseI64(nowUnix, "nowUnix");
+  const remaining =
+    dist.maxTotalClaim > dist.totalClaimed
+      ? dist.maxTotalClaim - dist.totalClaimed
+      : 0n;
+  const claimedPct =
+    dist.maxTotalClaim > 0n
+      ? Number((dist.totalClaimed * 10000n) / dist.maxTotalClaim) / 100
+      : 0;
+  const canClawback = !dist.clawedBack && nowBig >= dist.clawbackTs;
+  const isActive =
+    !dist.clawedBack &&
+    nowBig >= dist.startTs &&
+    (dist.endTs === 0n || nowBig <= dist.endTs);
+  return {
+    distributorPda,
+    vault: vaultAddress,
+    creator: dist.creator,
+    mint: dist.mint,
+    isNative: dist.isNative,
+    distributorId: dist.distributorId.toString(),
+    merkleRootHex: dist.merkleRootHex,
+    maxTotalClaim: dist.maxTotalClaim.toString(),
+    totalClaimed: dist.totalClaimed.toString(),
+    remainingAmount: remaining.toString(),
+    maxNumNodes: dist.maxNumNodes.toString(),
+    numNodesClaimed: dist.numNodesClaimed.toString(),
+    claimedPct,
+    startTs: Number(dist.startTs),
+    endTs: Number(dist.endTs),
+    clawbackTs: Number(dist.clawbackTs),
+    clawedBack: dist.clawedBack,
+    canClawback,
+    isActive,
+    bump: dist.bump,
+    vaultBump: dist.vaultBump,
+  };
+}
+
+export function encodeCreateAirdropData({
+  distributorId,
+  merkleRoot,
+  maxTotalClaim,
+  maxNumNodes,
+  startTs = 0n,
+  endTs = 0n,
+  clawbackTs,
+}) {
+  const id = parseU64(distributorId, "distributorId");
+  const root = parseHash32(merkleRoot, "merkleRoot");
+  const maxTotal = parseU64(maxTotalClaim, "maxTotalClaim", { allowZero: false });
+  const maxNodes = parseU64(maxNumNodes, "maxNumNodes", { allowZero: false });
+  const start = parseI64(startTs, "startTs");
+  const end = parseI64(endTs, "endTs");
+  const clawback = parseI64(clawbackTs, "clawbackTs");
+  if (start < 0n || end < 0n || clawback <= 0n) {
+    throw httpError(400, "invalid airdrop timestamps (clawbackTs must be > 0)");
+  }
+  if (start > 0n && end > 0n && end < start) {
+    throw httpError(400, "endTs must be >= startTs");
+  }
+  if (start > 0n && clawback < start) {
+    throw httpError(400, "clawbackTs must be >= startTs");
+  }
+  if (end > 0n && clawback < end) {
+    throw httpError(400, "clawbackTs must be >= endTs");
+  }
+  const buf = Buffer.alloc(1 + CREATE_AIRDROP_PAYLOAD_LEN);
+  buf[0] = STREAM_TAGS.CREATE_AIRDROP;
+  buf.writeBigUInt64LE(id, 1);
+  root.copy(buf, 9);
+  buf.writeBigUInt64LE(maxTotal, 41);
+  buf.writeBigUInt64LE(maxNodes, 49);
+  buf.writeBigInt64LE(start, 57);
+  buf.writeBigInt64LE(end, 65);
+  buf.writeBigInt64LE(clawback, 73);
+  return buf;
+}
+
+export function decodeCreateAirdropData(data) {
+  const buf = coerceBuffer(data, "CreateAirdrop");
+  if (
+    buf.length !== 1 + CREATE_AIRDROP_PAYLOAD_LEN ||
+    buf[0] !== STREAM_TAGS.CREATE_AIRDROP
+  ) {
+    throw httpError(400, "invalid CreateAirdrop instruction data");
+  }
+  const merkleRoot = Buffer.from(buf.subarray(9, 41));
+  return {
+    tag: STREAM_TAGS.CREATE_AIRDROP,
+    action: "create",
+    distributorId: buf.readBigUInt64LE(1),
+    merkleRoot,
+    merkleRootHex: merkleRoot.toString("hex"),
+    maxTotalClaim: buf.readBigUInt64LE(41),
+    maxNumNodes: buf.readBigUInt64LE(49),
+    startTs: buf.readBigInt64LE(57),
+    endTs: buf.readBigInt64LE(65),
+    clawbackTs: buf.readBigInt64LE(73),
+  };
+}
+
+export function encodeClaimAirdropData({ index, amount, proof = [] }) {
+  if (!Array.isArray(proof)) {
+    throw httpError(400, "proof must be an array of 32-byte hashes");
+  }
+  if (proof.length > MAX_PROOF_DEPTH) {
+    throw httpError(400, `proof length exceeds max ${MAX_PROOF_DEPTH}`);
+  }
+  const idx = parseU64(index, "index");
+  const amt = parseU64(amount, "amount", { allowZero: false });
+  const nodes = proof.map((n, i) => parseHash32(n, `proof[${i}]`));
+  const buf = Buffer.alloc(1 + CLAIM_AIRDROP_HEADER_LEN + nodes.length * 32);
+  buf[0] = STREAM_TAGS.CLAIM_AIRDROP;
+  buf.writeBigUInt64LE(idx, 1);
+  buf.writeBigUInt64LE(amt, 9);
+  buf[17] = nodes.length;
+  nodes.forEach((n, i) => n.copy(buf, 18 + i * 32));
+  return buf;
+}
+
+export function decodeClaimAirdropData(data) {
+  const buf = coerceBuffer(data, "ClaimAirdrop");
+  if (
+    buf.length < 1 + CLAIM_AIRDROP_HEADER_LEN ||
+    buf[0] !== STREAM_TAGS.CLAIM_AIRDROP
+  ) {
+    throw httpError(400, "invalid ClaimAirdrop instruction data");
+  }
+  const proofLen = buf[17];
+  if (proofLen > MAX_PROOF_DEPTH) {
+    throw httpError(400, `proof length exceeds max ${MAX_PROOF_DEPTH}`);
+  }
+  if (buf.length !== 1 + CLAIM_AIRDROP_HEADER_LEN + proofLen * 32) {
+    throw httpError(400, "ClaimAirdrop proof length mismatch");
+  }
+  const proof = [];
+  for (let i = 0; i < proofLen; i++) {
+    proof.push(Buffer.from(buf.subarray(18 + i * 32, 18 + (i + 1) * 32)));
+  }
+  return {
+    tag: STREAM_TAGS.CLAIM_AIRDROP,
+    action: "claim",
+    index: buf.readBigUInt64LE(1),
+    amount: buf.readBigUInt64LE(9),
+    proofLen,
+    proof,
+    proofHex: proof.map((p) => p.toString("hex")),
+  };
+}
+
+export function encodeClawbackAirdropData() {
+  return Buffer.from([STREAM_TAGS.CLAWBACK_AIRDROP]);
+}
+
+export function decodeClawbackAirdropData(data) {
+  const buf = coerceBuffer(data, "ClawbackAirdrop");
+  if (buf.length !== 1 || buf[0] !== STREAM_TAGS.CLAWBACK_AIRDROP) {
+    throw httpError(400, "invalid ClawbackAirdrop instruction data");
+  }
+  return {
+    tag: STREAM_TAGS.CLAWBACK_AIRDROP,
+    action: "clawback",
+  };
+}
+
+export function buildCreateAirdropInstruction({
+  programId,
+  creator,
+  mint = NATIVE_MINT,
+  distributorId,
+  merkleRoot,
+  maxTotalClaim,
+  maxNumNodes,
+  startTs = 0n,
+  endTs = 0n,
+  clawbackTs,
+  creatorTokenAccount,
+  vaultAccount,
+  includeAtaProgram = true,
+}) {
+  const programKey = toPublicKey(programId, "programId");
+  const creatorKey = toPublicKey(creator, "creator");
+  const native = isNativeMint(mint);
+  const mintKey = native ? NATIVE_MINT : toPublicKey(mint, "mint");
+  const distributorPda = deriveAirdropPda(programKey, creatorKey, distributorId);
+  const vaultKey = native
+    ? deriveAirdropVaultPda(programKey, distributorPda)
+    : vaultAccount
+      ? toPublicKey(vaultAccount, "vaultAccount")
+      : deriveAirdropVaultAta(mintKey, distributorPda);
+
+  const keys = [
+    { pubkey: creatorKey, isSigner: true, isWritable: true },
+    { pubkey: mintKey, isSigner: false, isWritable: false },
+    { pubkey: distributorPda, isSigner: false, isWritable: true },
+    { pubkey: vaultKey, isSigner: false, isWritable: true },
+    { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+  ];
+
+  if (!native) {
+    const creatorAta = creatorTokenAccount
+      ? toPublicKey(creatorTokenAccount, "creatorTokenAccount")
+      : getAssociatedTokenAddressSync(mintKey, creatorKey, true);
+    keys.push(
+      { pubkey: creatorAta, isSigner: false, isWritable: true },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+    );
+    if (includeAtaProgram) {
+      keys.push({
+        pubkey: ASSOCIATED_TOKEN_PROGRAM_ID,
+        isSigner: false,
+        isWritable: false,
+      });
+    }
+  }
+
+  return {
+    instruction: new TransactionInstruction({
+      programId: programKey,
+      keys,
+      data: encodeCreateAirdropData({
+        distributorId,
+        merkleRoot,
+        maxTotalClaim,
+        maxNumNodes,
+        startTs,
+        endTs,
+        clawbackTs,
+      }),
+    }),
+    distributorPda,
+    vault: vaultKey,
+    mint: mintKey,
+    isNative: native,
+  };
+}
+
+export function buildClaimAirdropInstruction({
+  programId,
+  claimant,
+  distributorPda,
+  mint = NATIVE_MINT,
+  index,
+  amount,
+  proof = [],
+  claimantTokenAccount,
+  vaultAccount,
+}) {
+  const programKey = toPublicKey(programId, "programId");
+  const claimantKey = toPublicKey(claimant, "claimant");
+  const distKey = toPublicKey(distributorPda, "distributorPda");
+  const claimStatusPda = deriveClaimStatusPda(programKey, distKey, index);
+  const native = isNativeMint(mint);
+  const mintKey = native ? NATIVE_MINT : toPublicKey(mint, "mint");
+  const vaultKey = native
+    ? deriveAirdropVaultPda(programKey, distKey)
+    : vaultAccount
+      ? toPublicKey(vaultAccount, "vaultAccount")
+      : deriveAirdropVaultAta(mintKey, distKey);
+
+  const keys = [
+    { pubkey: claimantKey, isSigner: true, isWritable: true },
+    { pubkey: distKey, isSigner: false, isWritable: true },
+    { pubkey: claimStatusPda, isSigner: false, isWritable: true },
+    { pubkey: vaultKey, isSigner: false, isWritable: true },
+    { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+  ];
+
+  if (!native) {
+    const claimantAta = claimantTokenAccount
+      ? toPublicKey(claimantTokenAccount, "claimantTokenAccount")
+      : getAssociatedTokenAddressSync(mintKey, claimantKey, true);
+    keys.push(
+      { pubkey: claimantAta, isSigner: false, isWritable: true },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+    );
+  }
+
+  return {
+    instruction: new TransactionInstruction({
+      programId: programKey,
+      keys,
+      data: encodeClaimAirdropData({ index, amount, proof }),
+    }),
+    claimStatusPda,
+    vault: vaultKey,
+    mint: mintKey,
+    isNative: native,
+  };
+}
+
+export function buildClawbackAirdropInstruction({
+  programId,
+  creator,
+  distributorPda,
+  mint = NATIVE_MINT,
+  creatorTokenAccount,
+  vaultAccount,
+}) {
+  const programKey = toPublicKey(programId, "programId");
+  const creatorKey = toPublicKey(creator, "creator");
+  const distKey = toPublicKey(distributorPda, "distributorPda");
+  const native = isNativeMint(mint);
+  const mintKey = native ? NATIVE_MINT : toPublicKey(mint, "mint");
+  const vaultKey = native
+    ? deriveAirdropVaultPda(programKey, distKey)
+    : vaultAccount
+      ? toPublicKey(vaultAccount, "vaultAccount")
+      : deriveAirdropVaultAta(mintKey, distKey);
+
+  const keys = [
+    { pubkey: creatorKey, isSigner: true, isWritable: true },
+    { pubkey: distKey, isSigner: false, isWritable: true },
+    { pubkey: vaultKey, isSigner: false, isWritable: true },
+    { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+  ];
+
+  if (!native) {
+    const creatorAta = creatorTokenAccount
+      ? toPublicKey(creatorTokenAccount, "creatorTokenAccount")
+      : getAssociatedTokenAddressSync(mintKey, creatorKey, true);
+    keys.push(
+      { pubkey: creatorAta, isSigner: false, isWritable: true },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+    );
+  }
+
+  return {
+    instruction: new TransactionInstruction({
+      programId: programKey,
+      keys,
+      data: encodeClawbackAirdropData(),
+    }),
+    vault: vaultKey,
+    mint: mintKey,
+    isNative: native,
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* Wire-size benchmark proof (1 ML-DSA-44 signer <= 4,928 B)           */
 /* ------------------------------------------------------------------ */
 
@@ -1195,7 +2039,211 @@ export function createStreamsRouter({ rpc, programId, rpcTimeoutMs = RPC_TIMEOUT
         mlDsa44TypedSignatureBytes: ML_DSA_44_TYPED_SIGNATURE_BYTES,
         singleSignerSolvesStreamflow: true,
         upstreamStreamflowTwoSignerSigBytes: STREAMFLOW_TWO_SIGNER_SIG_BYTES,
+        maxCrankBountyLamports: MAX_CRANK_BOUNTY_LAMPORTS.toString(),
+        airdrop: {
+          discriminator: "PQADRP01",
+          accountSize: DISTRIBUTOR_ACCOUNT_SIZE,
+          claimStatusDiscriminator: "PQACLM01",
+          claimStatusAccountSize: CLAIM_STATUS_ACCOUNT_SIZE,
+          maxProofDepth: MAX_PROOF_DEPTH,
+          leafPrefix: "PQSOL_AIRDROP_LEAF_V1",
+          nodePrefix: "PQSOL_AIRDROP_NODE_V1",
+          seeds: {
+            distributor: ["pq-airdrop", "creator:32", "distributor_id:u64 LE"],
+            nativeVault: ["pq-airdrop-vault", "distributor_pda:32"],
+            splVault: "ATA(distributor_pda, mint, allowOwnerOffCurve=true)",
+            claimStatus: ["pq-airdrop-claim", "distributor_pda:32", "index:u64 LE"],
+          },
+        },
       });
+    }),
+  );
+
+  router.get(
+    "/api/streams/crankable",
+    wrap(async (_req, res) => {
+      const programKey = requireProgramKey();
+      const nowUnix = BigInt(Math.floor(now() / 1000));
+      const streams = await withTimeout(
+        findCrankableStreams(getConnection(), programKey, nowUnix),
+        rpcTimeoutMs,
+        "getProgramAccounts timed out",
+      );
+      res.json({
+        programId: programIdText,
+        nowUnix: Number(nowUnix),
+        count: streams.length,
+        streams,
+      });
+    }),
+  );
+
+  router.get(
+    "/api/streams/airdrops",
+    wrap(async (_req, res) => {
+      const programKey = requireProgramKey();
+      const conn = getConnection();
+      const nowUnix = BigInt(Math.floor(now() / 1000));
+      const accounts = await withTimeout(
+        conn.getProgramAccounts(programKey, {
+          commitment: "confirmed",
+          filters: [
+            { dataSize: DISTRIBUTOR_ACCOUNT_SIZE },
+            {
+              memcmp: {
+                offset: 0,
+                bytes: Buffer.from(DISTRIBUTOR_DISCRIMINATOR).toString("base64"),
+                encoding: "base64",
+              },
+            },
+          ],
+        }),
+        rpcTimeoutMs,
+        "getProgramAccounts timed out",
+      );
+      const list = Array.isArray(accounts) ? accounts : [];
+      const airdrops = [];
+      for (const item of list) {
+        try {
+          const decoded = decodeDistributorAccount(item.account.data);
+          const vaultAddress = decoded.isNative
+            ? deriveAirdropVaultPda(programKey, item.pubkey).toBase58()
+            : deriveAirdropVaultAta(decoded.mint, item.pubkey).toBase58();
+          airdrops.push(
+            serializeDistributorView(decoded, {
+              distributorPda: item.pubkey.toBase58(),
+              vaultAddress,
+              nowUnix,
+            }),
+          );
+        } catch {
+          /* skip malformed accounts */
+        }
+      }
+      airdrops.sort(
+        (a, b) =>
+          b.startTs - a.startTs ||
+          Number(BigInt(b.distributorId) - BigInt(a.distributorId)),
+      );
+      res.json({
+        programId: programIdText,
+        nowUnix: Number(nowUnix),
+        count: airdrops.length,
+        airdrops,
+      });
+    }),
+  );
+
+  router.post(
+    "/api/streams/airdrops/build-tree",
+    wrap(async (req, res) => {
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const tree = buildAirdropMerkleTree(body.entries);
+      res.json({
+        rootHex: tree.rootHex,
+        rootBase64: tree.rootBase64,
+        totalAmount: tree.totalAmount.toString(),
+        numNodes: tree.numNodes,
+        depth: tree.depth,
+        proofs: tree.proofs.map((p) => ({
+          index: p.index,
+          claimant: p.claimant,
+          amount: p.amount,
+          leafHex: p.leafHex,
+          proofHex: p.proofHex,
+        })),
+      });
+    }),
+  );
+
+  router.post(
+    "/api/streams/airdrops/build/:action",
+    wrap(async (req, res) => {
+      const programKey = requireProgramKey();
+      const action = String(req.params.action || "").toLowerCase();
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+
+      switch (action) {
+        case "create": {
+          const result = buildCreateAirdropInstruction({
+            programId: programKey,
+            ...body,
+          });
+          res.json({
+            action,
+            distributorPda: result.distributorPda.toBase58(),
+            vault: result.vault.toBase58(),
+            mint: result.mint.toBase58(),
+            isNative: result.isNative,
+            instruction: serializeInstruction(result.instruction),
+          });
+          return;
+        }
+        case "claim": {
+          const result = buildClaimAirdropInstruction({
+            programId: programKey,
+            ...body,
+            proof: body.proof ?? body.proofHex ?? [],
+          });
+          res.json({
+            action,
+            claimStatusPda: result.claimStatusPda.toBase58(),
+            vault: result.vault.toBase58(),
+            mint: result.mint.toBase58(),
+            isNative: result.isNative,
+            instruction: serializeInstruction(result.instruction),
+          });
+          return;
+        }
+        case "clawback": {
+          const result = buildClawbackAirdropInstruction({
+            programId: programKey,
+            ...body,
+          });
+          res.json({
+            action,
+            vault: result.vault.toBase58(),
+            mint: result.mint.toBase58(),
+            isNative: result.isNative,
+            instruction: serializeInstruction(result.instruction),
+          });
+          return;
+        }
+        default:
+          throw httpError(
+            400,
+            `unsupported airdrop action '${action}' (expected create|claim|clawback)`,
+          );
+      }
+    }),
+  );
+
+  router.get(
+    "/api/streams/airdrops/:pda",
+    wrap(async (req, res) => {
+      const programKey = requireProgramKey();
+      const distKey = toPublicKey(req.params.pda, "pda");
+      const conn = getConnection();
+      const info = await withTimeout(
+        conn.getAccountInfo(distKey, "confirmed"),
+        rpcTimeoutMs,
+        "getAccountInfo timed out",
+      );
+      if (!info?.data || !info.owner?.equals?.(programKey)) {
+        throw httpError(404, "airdrop distributor not found");
+      }
+      const decoded = decodeDistributorAccount(info.data);
+      const nowUnix = BigInt(Math.floor(now() / 1000));
+      const vaultAddress = decoded.isNative
+        ? deriveAirdropVaultPda(programKey, distKey).toBase58()
+        : deriveAirdropVaultAta(decoded.mint, distKey).toBase58();
+      res.json(
+        serializeDistributorView(decoded, {
+          distributorPda: distKey.toBase58(),
+          vaultAddress,
+          nowUnix,
+        }),
+      );
     }),
   );
 
@@ -1338,10 +2386,16 @@ export function createStreamsRouter({ rpc, programId, rpcTimeoutMs = RPC_TIMEOUT
             pause: false,
           });
           break;
+        case "crank":
+          built = buildCrankWithdrawStreamInstruction({
+            programId: programKey,
+            ...body,
+          });
+          break;
         default:
           throw httpError(
             400,
-            `unsupported stream action '${action}' (expected create|withdraw|cancel|transfer|topup|pause|resume)`,
+            `unsupported stream action '${action}' (expected create|withdraw|cancel|transfer|topup|pause|resume|crank)`,
           );
       }
 

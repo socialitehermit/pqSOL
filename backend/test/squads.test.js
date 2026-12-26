@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { DatabaseSync } from "node:sqlite";
 import express from "express";
 import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { deriveMlDsa44Keypair } from "../src/pq.js";
+import { buildSignedV2Transaction, deriveMlDsa44Keypair } from "../src/pq.js";
+import { sha256 } from "../src/util.js";
 import {
   ACTION_ADD_MEMBER,
   ACTION_ADD_SPENDING_LIMIT,
@@ -13,10 +15,15 @@ import {
   ACTION_REMOVE_SPENDING_LIMIT,
   ACTION_SET_RENT_COLLECTOR,
   ACTION_SET_TIME_LOCK,
+  BATCH_SIZE,
+  BATCH_TX_HEADER_SIZE,
+  DISC_BATCH,
+  DISC_BATCH_TX,
   DISC_CONFIG_TX,
   DISC_MULTISIG,
   DISC_PROPOSAL,
   DISC_SPENDING_LIMIT,
+  DISC_TX_BUFFER,
   DISC_VAULT_TX,
   MAX_PQ_SINGLE_SIGNER_WIRE_BYTES,
   MULTISIG_HEADER_SIZE,
@@ -34,47 +41,73 @@ import {
   SPENDING_LIMIT_DESTINATIONS_OFFSET,
   SPENDING_LIMIT_MEMBERS_OFFSET,
   SPENDING_LIMIT_SIZE,
+  STATUS_ACTIVE,
   STATUS_APPROVED,
+  TAG_BATCH_ADD_TX,
+  TAG_BATCH_CREATE,
+  TAG_BATCH_EXECUTE_TX,
   TAG_CONFIG_TX_CREATE,
   TAG_CONFIG_TX_EXECUTE,
   TAG_MULTISIG_CREATE,
   TAG_PROPOSAL_ACTIVATE,
   TAG_PROPOSAL_APPROVE,
   TAG_PROPOSAL_CANCEL,
+  TAG_PROPOSAL_CLOSE,
   TAG_PROPOSAL_CREATE,
   TAG_PROPOSAL_REJECT,
   TAG_SPENDING_LIMIT_ADD,
   TAG_SPENDING_LIMIT_REMOVE,
   TAG_SPENDING_LIMIT_USE,
+  TAG_TX_BUFFER_CLOSE,
+  TAG_TX_BUFFER_CREATE,
+  TAG_TX_BUFFER_EXTEND,
   TAG_VAULT_TX_CREATE,
+  TAG_VAULT_TX_CREATE_FROM_BUFFER,
   TAG_VAULT_TX_EXECUTE,
+  TX_BUFFER_HEADER_SIZE,
+  buildBatchAddTransactionIx,
+  buildBatchCreateIx,
+  buildBatchExecuteTransactionIx,
+  buildBufferedVaultTxInstructions,
   buildConfigTransactionCreateIx,
   buildConfigTransactionExecuteIx,
   buildMultisigCreateIx,
   buildProposalActivateIx,
   buildProposalApproveIx,
   buildProposalCancelIx,
+  buildProposalCloseIx,
   buildProposalCreateIx,
   buildProposalRejectIx,
   buildSpendingLimitAddIx,
   buildSpendingLimitRemoveIx,
   buildSpendingLimitUseIx,
+  buildTransactionBufferCloseIx,
+  buildTransactionBufferCreateIx,
+  buildTransactionBufferExtendIx,
+  buildVaultTransactionCreateFromBufferIx,
   buildVaultTransactionCreateIx,
   buildVaultTransactionExecuteIx,
   createSquadsRouter,
+  decodeBatch,
+  decodeBatchTransaction,
   decodeConfigTransaction,
   decodeMultisig,
   decodeProposal,
   decodeSpendingLimit,
   decodeSquadsInstruction,
+  decodeTransactionBuffer,
   decodeVaultTransaction,
+  deriveBatchPda,
+  deriveBatchTransactionPda,
   deriveMultisigPda,
   deriveProposalPda,
   deriveSpendingLimitPda,
+  deriveTransactionBufferPda,
   deriveTransactionPda,
   deriveVaultPda,
   encodeConfigActions,
   encodeStoredInstructions,
+  ensureSquadsIndexSchema,
   measureSquadsWireSizes,
 } from "../src/squads.js";
 
@@ -158,6 +191,45 @@ function encodeFakeSpendingLimit({ multisig, seed, vaultIndex, mint, amount, per
   members.forEach((m, i) => m.toBuffer().copy(buf, SPENDING_LIMIT_MEMBERS_OFFSET + i * 32));
   destinations.forEach((d, i) => d.toBuffer().copy(buf, SPENDING_LIMIT_DESTINATIONS_OFFSET + i * 32));
   return buf;
+}
+
+function encodeFakeTxBuffer({ multisig, creator, bufferIndex, vaultIndex = 0, hash, finalSize, written }) {
+  const buf = Buffer.alloc(TX_BUFFER_HEADER_SIZE + finalSize);
+  DISC_TX_BUFFER.copy(buf, 0);
+  multisig.toBuffer().copy(buf, 8);
+  creator.toBuffer().copy(buf, 40);
+  buf[72] = bufferIndex;
+  buf[73] = vaultIndex;
+  hash.copy(buf, 74);
+  buf.writeUInt16LE(finalSize, 106);
+  buf.writeUInt16LE(written.length, 108);
+  buf[110] = 249;
+  written.copy(buf, TX_BUFFER_HEADER_SIZE);
+  return buf;
+}
+
+function encodeFakeBatch({ multisig, creator, index, vaultIndex = 0, size = 0, executed = 0 }) {
+  const buf = Buffer.alloc(BATCH_SIZE);
+  DISC_BATCH.copy(buf, 0);
+  multisig.toBuffer().copy(buf, 8);
+  creator.toBuffer().copy(buf, 40);
+  buf.writeBigUInt64LE(BigInt(index), 72);
+  buf[80] = vaultIndex;
+  buf[81] = 254;
+  buf.writeUInt32LE(size, 82);
+  buf.writeUInt32LE(executed, 86);
+  buf[90] = 248;
+  return buf;
+}
+
+function encodeFakeBatchTx({ multisig, batchIndex, txIdx, instructions }) {
+  const hdr = Buffer.alloc(BATCH_TX_HEADER_SIZE);
+  DISC_BATCH_TX.copy(hdr, 0);
+  multisig.toBuffer().copy(hdr, 8);
+  hdr.writeBigUInt64LE(BigInt(batchIndex), 40);
+  hdr.writeUInt32LE(txIdx, 48);
+  hdr[52] = 247;
+  return Buffer.concat([hdr, encodeStoredInstructions(instructions)]);
 }
 
 test("PDA helpers derive distinct deterministic off-curve addresses", () => {
@@ -579,5 +651,476 @@ test("Express router serves spec, multisig, proposals, spending-limits, and buil
     assert.equal(decodeSquadsInstruction(Buffer.from(built.instruction.dataBase64, "base64")).tag, TAG_PROPOSAL_APPROVE);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("Tags 13..=20 builders, decoders, PDAs, and account layouts roundtrip byte-for-byte", () => {
+  const pid = Keypair.generate().publicKey;
+  const s1 = pqSigner(41).address;
+  const s2 = pqSigner(42).address;
+  const dest = pqSigner(43).address;
+  const [ms] = deriveMultisigPda(pid, s1, 12n);
+  const [vault] = deriveVaultPda(pid, ms, 0);
+
+  const [bf0] = deriveTransactionBufferPda(pid, ms, s1, 0);
+  const [bf1] = deriveTransactionBufferPda(pid, ms, s1, 1);
+  assert.notEqual(bf0.toBase58(), bf1.toBase58());
+
+  const [bt1] = deriveBatchPda(pid, ms, 1n);
+  const [bt2] = deriveBatchPda(pid, ms, 2n);
+  assert.notEqual(bt1.toBase58(), bt2.toBase58());
+
+  const [btx1] = deriveBatchTransactionPda(pid, ms, 1n, 1);
+  const [btx2] = deriveBatchTransactionPda(pid, ms, 1n, 2);
+  assert.notEqual(btx1.toBase58(), btx2.toBase58());
+
+  const hash = sha256(Buffer.from("hello-buffer"));
+  const ix13 = buildTransactionBufferCreateIx({
+    programId: pid,
+    creator: s1,
+    multisig: ms,
+    bufferIndex: 2,
+    vaultIndex: 0,
+    finalBufferHash: hash,
+    finalBufferSize: 1200,
+    initialChunk: Buffer.alloc(100, 0xab),
+  });
+  const d13 = decodeSquadsInstruction(ix13.data);
+  assert.equal(d13.tag, TAG_TX_BUFFER_CREATE);
+  assert.equal(d13.bufferIndex, 2);
+  assert.equal(d13.finalBufferSize, 1200);
+  assert.equal(d13.finalBufferHashHex, hash.toString("hex"));
+  assert.equal(d13.initialChunk.length, 100);
+
+  const ix14 = buildTransactionBufferExtendIx({
+    programId: pid,
+    creator: s1,
+    multisig: ms,
+    bufferIndex: 2,
+    chunk: Buffer.alloc(200, 0xcd),
+  });
+  const d14 = decodeSquadsInstruction(ix14.data);
+  assert.equal(d14.tag, TAG_TX_BUFFER_EXTEND);
+  assert.equal(d14.chunk.length, 200);
+
+  const ix15 = buildTransactionBufferCloseIx({
+    programId: pid,
+    closer: s2,
+    creator: s1,
+    multisig: ms,
+    bufferIndex: 2,
+    rentRecipient: s2,
+  });
+  assert.equal(decodeSquadsInstruction(ix15.data).tag, TAG_TX_BUFFER_CLOSE);
+  assert.equal(ix15.keys[2].pubkey.toBase58(), deriveTransactionBufferPda(pid, ms, s1, 2)[0].toBase58());
+
+  const ix16 = buildVaultTransactionCreateFromBufferIx({
+    programId: pid,
+    creator: s1,
+    multisig: ms,
+    txIndex: 5n,
+    bufferIndex: 2,
+  });
+  assert.equal(decodeSquadsInstruction(ix16.data).tag, TAG_VAULT_TX_CREATE_FROM_BUFFER);
+
+  const ix17 = buildBatchCreateIx({ programId: pid, creator: s1, multisig: ms, txIndex: 6n, vaultIndex: 0 });
+  assert.equal(decodeSquadsInstruction(ix17.data).tag, TAG_BATCH_CREATE);
+
+  const sampleIxs = [
+    {
+      programId: SystemProgram.programId,
+      accounts: [
+        { pubkey: vault, isSigner: true, isWritable: true },
+        { pubkey: dest, isSigner: false, isWritable: true },
+      ],
+      data: Buffer.from([2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]),
+    },
+  ];
+  const ix18 = buildBatchAddTransactionIx({
+    programId: pid,
+    creator: s1,
+    multisig: ms,
+    batchIndex: 6n,
+    txIdx: 1,
+    instructions: sampleIxs,
+  });
+  const d18 = decodeSquadsInstruction(ix18.data);
+  assert.equal(d18.tag, TAG_BATCH_ADD_TX);
+  assert.equal(d18.batchIndex, 6n);
+  assert.equal(d18.instructions.length, 1);
+
+  const ix19 = buildBatchExecuteTransactionIx({
+    programId: pid,
+    member: s1,
+    multisig: ms,
+    batchIndex: 6n,
+    txIdx: 1,
+    remainingAccounts: [
+      { pubkey: vault, isSigner: false, isWritable: true },
+      { pubkey: dest, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+  });
+  const d19 = decodeSquadsInstruction(ix19.data);
+  assert.equal(d19.tag, TAG_BATCH_EXECUTE_TX);
+  assert.equal(d19.batchIndex, 6n);
+
+  const ix20 = buildProposalCloseIx({
+    programId: pid,
+    closer: s1,
+    multisig: ms,
+    txIndex: 5n,
+    rentRecipient: s1,
+  });
+  const d20 = decodeSquadsInstruction(ix20.data);
+  assert.equal(d20.tag, TAG_PROPOSAL_CLOSE);
+  assert.equal(d20.txIndex, 5n);
+
+  // Account decoder roundtrips.
+  const bfData = encodeFakeTxBuffer({
+    multisig: ms,
+    creator: s1,
+    bufferIndex: 2,
+    hash,
+    finalSize: 16,
+    written: Buffer.from("0123456789abcdef"),
+  });
+  const bfDec = decodeTransactionBuffer(bfData);
+  assert.equal(bfDec.bufferIndex, 2);
+  assert.equal(bfDec.finalBufferSize, 16);
+  assert.equal(bfDec.writtenLen, 16);
+  assert.equal(bfDec.complete, true);
+  assert.equal(bfDec.finalBufferHashHex, hash.toString("hex"));
+
+  const btDec = decodeBatch(
+    encodeFakeBatch({ multisig: ms, creator: s1, index: 6, vaultIndex: 0, size: 3, executed: 1 }),
+  );
+  assert.equal(btDec.index, 6n);
+  assert.equal(btDec.size, 3);
+  assert.equal(btDec.executedTransactionIndex, 1);
+
+  const btxDec = decodeBatchTransaction(
+    encodeFakeBatchTx({ multisig: ms, batchIndex: 6, txIdx: 1, instructions: sampleIxs }),
+  );
+  assert.equal(btxDec.batchIndex, 6n);
+  assert.equal(btxDec.transactionIndex, 1);
+  assert.deepEqual(btxDec.instructions[0].data, sampleIxs[0].data);
+});
+
+test("buildBufferedVaultTxInstructions chunks large payload into <= 4,928 B V2 ML-DSA-44 txs", () => {
+  const pid = Keypair.generate().publicKey;
+  const s1 = pqSigner(51);
+  const dest = pqSigner(52).address;
+  const [ms] = deriveMultisigPda(pid, s1.address, 3n);
+  const [vault] = deriveVaultPda(pid, ms, 0);
+
+  const bigIxs = [0x11, 0x22, 0x33].map((fill) => ({
+    programId: SystemProgram.programId,
+    accounts: [
+      { pubkey: vault, isSigner: true, isWritable: true },
+      { pubkey: dest, isSigner: false, isWritable: true },
+    ],
+    data: Buffer.alloc(900, fill),
+  }));
+
+  const plan = buildBufferedVaultTxInstructions({
+    programId: pid,
+    creator: s1.address,
+    multisig: ms,
+    txIndex: 10n,
+    bufferIndex: 1,
+    vaultIndex: 0,
+    instructions: bigIxs,
+  });
+
+  assert.ok(plan.finalBufferSize > 2700 && plan.finalBufferSize <= 4096);
+  assert.ok(plan.extendIxs.length >= 2);
+  assert.equal(plan.instructions.length, 2 + plan.extendIxs.length);
+
+  // Reassemble chunks and verify SHA-256 hash.
+  const dCreate = decodeSquadsInstruction(plan.createIx.data);
+  const chunks = [dCreate.initialChunk];
+  for (const ext of plan.extendIxs) {
+    chunks.push(decodeSquadsInstruction(ext.data).chunk);
+  }
+  const reassembled = Buffer.concat(chunks);
+  assert.deepEqual(reassembled, plan.payload);
+  assert.equal(sha256(reassembled).toString("hex"), plan.finalBufferHashHex);
+
+  // Every single staged tx fits within 1-signer ML-DSA-44 wire budget!
+  for (let i = 0; i < plan.instructions.length; i++) {
+    const built = buildSignedV2Transaction({
+      feePayer: s1.address,
+      recentBlockhash: Buffer.alloc(32, 0x44),
+      instructions: [plan.instructions[i]],
+      signers: [s1],
+    });
+    assert.ok(
+      built.wireBytes.length <= MAX_PQ_SINGLE_SIGNER_WIRE_BYTES,
+      `buffered step ${i} wire size ${built.wireBytes.length} B exceeded ${MAX_PQ_SINGLE_SIGNER_WIRE_BYTES} B`,
+    );
+  }
+});
+
+test("SQLite member indexer, /member/:address, /batches, and Tags 13..=20 build endpoints", async () => {
+  const pid = Keypair.generate().publicKey;
+  const s1 = pqSigner(61).address;
+  const s2 = pqSigner(62).address;
+  const s3 = pqSigner(63).address; // initiate-only (no vote perm)
+  const dest = pqSigner(64).address;
+  const [msPda] = deriveMultisigPda(pid, s1, 77n);
+  const [p1Pda] = deriveProposalPda(pid, msPda, 1n); // Active, awaiting s1 & s2
+  const [p2Pda] = deriveProposalPda(pid, msPda, 2n); // Active, s1 already approved
+  const [b3Pda] = deriveBatchPda(pid, msPda, 3n);
+  const [p3Pda] = deriveProposalPda(pid, msPda, 3n); // Batch proposal (Approved)
+  const [b3t1Pda] = deriveBatchTransactionPda(pid, msPda, 3n, 1);
+  const [b3t2Pda] = deriveBatchTransactionPda(pid, msPda, 3n, 2);
+  const [vault] = deriveVaultPda(pid, msPda, 0);
+
+  const msRaw = encodeFakeMultisig({
+    creator: s1,
+    salt: 77,
+    threshold: 2,
+    timeLock: 60,
+    txIndex: 3,
+    staleIndex: 0,
+    members: [
+      { key: s1, permissions: PERM_ALL },
+      { key: s2, permissions: PERM_ALL },
+      { key: s3, permissions: PERM_INITIATE },
+    ],
+  });
+
+  const sampleIx = (byte) => [
+    {
+      programId: SystemProgram.programId,
+      accounts: [
+        { pubkey: vault, isSigner: true, isWritable: true },
+        { pubkey: dest, isSigner: false, isWritable: true },
+      ],
+      data: Buffer.from([2, 0, 0, 0, byte, 0, 0, 0, 0, 0, 0, 0]),
+    },
+  ];
+
+  const accounts = new Map([
+    [msPda.toBase58(), { data: msRaw }],
+    [
+      p1Pda.toBase58(),
+      {
+        data: encodeFakeProposal({
+          multisig: msPda,
+          txIndex: 1,
+          status: STATUS_ACTIVE,
+          timestamp: 1000,
+          approved: [],
+        }),
+      },
+    ],
+    [
+      p2Pda.toBase58(),
+      {
+        data: encodeFakeProposal({
+          multisig: msPda,
+          txIndex: 2,
+          status: STATUS_ACTIVE,
+          timestamp: 2000,
+          approved: [s1],
+        }),
+      },
+    ],
+    [
+      b3Pda.toBase58(),
+      {
+        data: encodeFakeBatch({
+          multisig: msPda,
+          creator: s1,
+          index: 3,
+          vaultIndex: 0,
+          size: 2,
+          executed: 1,
+        }),
+      },
+    ],
+    [
+      p3Pda.toBase58(),
+      {
+        data: encodeFakeProposal({
+          multisig: msPda,
+          txIndex: 3,
+          status: STATUS_APPROVED,
+          timestamp: 3000,
+          approved: [s1, s2],
+        }),
+      },
+    ],
+    [
+      b3t1Pda.toBase58(),
+      {
+        data: encodeFakeBatchTx({
+          multisig: msPda,
+          batchIndex: 3,
+          txIdx: 1,
+          instructions: sampleIx(10),
+        }),
+      },
+    ],
+    [
+      b3t2Pda.toBase58(),
+      {
+        data: encodeFakeBatchTx({
+          multisig: msPda,
+          batchIndex: 3,
+          txIdx: 2,
+          instructions: sampleIx(20),
+        }),
+      },
+    ],
+  ]);
+
+  let getProgramAccountsCalls = 0;
+  const rpc = {
+    async getAccountInfo(pk) {
+      return accounts.get(pk.toBase58()) || null;
+    },
+    async getBalance() {
+      return 9_000_000_000;
+    },
+    async getProgramAccounts() {
+      getProgramAccountsCalls++;
+      return [{ pubkey: msPda, account: { data: msRaw } }];
+    },
+  };
+
+  const db = new DatabaseSync(":memory:");
+  ensureSquadsIndexSchema(db);
+
+  const app = express();
+  app.use(createSquadsRouter({ rpc, programId: pid, db }));
+  app.use((err, _req, res, _next) => {
+    res.status(err.status || 500).json({ error: err.message });
+  });
+
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    // First call hits RPC fallback and populates SQLite index.
+    const m1First = await fetch(`${base}/api/squads/member/${s1.toBase58()}`).then((r) => r.json());
+    assert.equal(m1First.source, "sqlite+rpc");
+    assert.equal(m1First.multisigs.length, 1);
+    assert.equal(m1First.pendingProposals.length, 1); // only tx 1 (already voted on tx 2)
+    assert.equal(m1First.pendingProposals[0].transactionIndex, "1");
+    assert.equal(getProgramAccountsCalls, 1);
+
+    // Second call for s2 serves directly from SQLite with zero RPC scan!
+    const m2Indexed = await fetch(`${base}/api/squads/member/${s2.toBase58()}`).then((r) => r.json());
+    assert.equal(m2Indexed.source, "sqlite");
+    assert.equal(m2Indexed.pendingProposals.length, 2); // tx 1 and tx 2 await s2's vote
+    assert.equal(getProgramAccountsCalls, 1);
+
+    // Initiate-only member s3 has 0 pending votes.
+    const m3Indexed = await fetch(`${base}/api/squads/member/${s3.toBase58()}`).then((r) => r.json());
+    assert.equal(m3Indexed.source, "sqlite");
+    assert.equal(m3Indexed.pendingProposals.length, 0);
+
+    // Batches endpoint decodes batch + all 1-indexed BatchTransactions.
+    const batchesRes = await fetch(`${base}/api/squads/multisig/${msPda.toBase58()}/batches`).then((r) => r.json());
+    assert.equal(batchesRes.batches.length, 1);
+    assert.equal(batchesRes.batches[0].batch.size, 2);
+    assert.equal(batchesRes.batches[0].batch.executedTransactionIndex, 1);
+    assert.equal(batchesRes.batches[0].transactions.length, 2);
+    assert.equal(batchesRes.batches[0].transactions[0].txIdx, 1);
+    assert.equal(batchesRes.batches[0].transactions[1].txIdx, 2);
+
+    // Build endpoints for Tags 13..=20.
+    const postBuild = async (action, body) =>
+      fetch(`${base}/api/squads/build/${action}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }).then((r) => r.json());
+
+    const b13 = await postBuild("buffer-create", {
+      creator: s1.toBase58(),
+      multisig: msPda.toBase58(),
+      bufferIndex: 0,
+      vaultIndex: 0,
+      finalBufferHash: sha256(Buffer.from("abc")).toString("hex"),
+      finalBufferSize: 100,
+      initialChunk: Buffer.from("abc").toString("base64"),
+    });
+    assert.equal(decodeSquadsInstruction(Buffer.from(b13.instruction.dataBase64, "base64")).tag, TAG_TX_BUFFER_CREATE);
+
+    const b14 = await postBuild("buffer-extend", {
+      creator: s1.toBase58(),
+      multisig: msPda.toBase58(),
+      bufferIndex: 0,
+      chunk: Buffer.from("def").toString("base64"),
+    });
+    assert.equal(decodeSquadsInstruction(Buffer.from(b14.instruction.dataBase64, "base64")).tag, TAG_TX_BUFFER_EXTEND);
+
+    const b15 = await postBuild("buffer-close", {
+      closer: s1.toBase58(),
+      creator: s1.toBase58(),
+      multisig: msPda.toBase58(),
+      bufferIndex: 0,
+      rentRecipient: s1.toBase58(),
+    });
+    assert.equal(decodeSquadsInstruction(Buffer.from(b15.instruction.dataBase64, "base64")).tag, TAG_TX_BUFFER_CLOSE);
+
+    const b16 = await postBuild("vault-tx-from-buffer", {
+      creator: s1.toBase58(),
+      multisig: msPda.toBase58(),
+      txIndex: "4",
+      bufferIndex: 0,
+    });
+    assert.equal(decodeSquadsInstruction(Buffer.from(b16.instruction.dataBase64, "base64")).tag, TAG_VAULT_TX_CREATE_FROM_BUFFER);
+
+    const b17 = await postBuild("batch-create", {
+      creator: s1.toBase58(),
+      multisig: msPda.toBase58(),
+      txIndex: "5",
+      vaultIndex: 0,
+    });
+    assert.equal(decodeSquadsInstruction(Buffer.from(b17.instruction.dataBase64, "base64")).tag, TAG_BATCH_CREATE);
+
+    const b18 = await postBuild("batch-add-tx", {
+      creator: s1.toBase58(),
+      multisig: msPda.toBase58(),
+      batchIndex: "5",
+      txIdx: 1,
+      instructions: [
+        {
+          programId: SystemProgram.programId.toBase58(),
+          accounts: [{ pubkey: dest.toBase58(), isSigner: false, isWritable: true }],
+          data: Buffer.from([1, 2, 3]).toString("base64"),
+        },
+      ],
+    });
+    assert.equal(decodeSquadsInstruction(Buffer.from(b18.instruction.dataBase64, "base64")).tag, TAG_BATCH_ADD_TX);
+
+    const b19 = await postBuild("batch-execute-tx", {
+      member: s1.toBase58(),
+      multisig: msPda.toBase58(),
+      batchIndex: "5",
+      txIdx: 1,
+    });
+    assert.equal(decodeSquadsInstruction(Buffer.from(b19.instruction.dataBase64, "base64")).tag, TAG_BATCH_EXECUTE_TX);
+
+    const b20 = await postBuild("proposal-close", {
+      closer: s1.toBase58(),
+      multisig: msPda.toBase58(),
+      txIndex: "1",
+      rentRecipient: s1.toBase58(),
+    });
+    assert.equal(decodeSquadsInstruction(Buffer.from(b20.instruction.dataBase64, "base64")).tag, TAG_PROPOSAL_CLOSE);
+
+    // Backward-compat: proposals route detects Batch discriminator.
+    const propsRes = await fetch(`${base}/api/squads/multisig/${msPda.toBase58()}/proposals`).then((r) => r.json());
+    const batchProp = propsRes.proposals.find((p) => p.index === 3);
+    assert.equal(batchProp.transactionType, "Batch");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
   }
 });

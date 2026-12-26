@@ -18,6 +18,12 @@
 //!                       val_len:u8, val[val_len]]
 //!   9 DeleteRecord     [9, record_type:u8]
 //!  10 ClearReverse     [10]
+//!  11 ListName         [11, name_len:u8, name[name_len], price_lamports:u64, expires_at:i64]
+//!  12 CancelListing    [12, name_len:u8, name[name_len]]
+//!  13 BuyListedName    [13, name_len:u8, name[name_len], max_price_lamports:u64]
+//!  14 MakeOffer        [14, name_len:u8, name[name_len], price_lamports:u64, expires_at:i64]
+//!  15 CancelOffer      [15, name_len:u8, name[name_len]]
+//!  16 AcceptOffer      [16, name_len:u8, name[name_len], min_price_lamports:u64]
 //!
 //! SIMD-0759 V2 ML-DSA-44 signers are valid System-owned PDAs that lie off the
 //! Ed25519 curve. This program therefore never checks `is_on_curve` on any
@@ -40,11 +46,14 @@ use solana_program::{
 
 pub mod state;
 use state::{
-    config_pda, name_pda, profile_record_pda, reverse_pda, subdomain_pda, NameRecord,
-    NamesConfig, ProfileRecord, ReverseRecord, SubdomainRecord, BPS_DENOMINATOR, CONFIG_SEED,
-    CONFIG_SIZE, DOMAIN_KIND_ROOT, DOMAIN_KIND_SUB, MAX_NAME_LEN, MAX_RECORD_VALUE_LEN, NAME_SEED,
-    PROFILE_RECORD_SEED, PROFILE_RECORD_SIZE, RECORD_DISC, RECORD_SIZE, RECORD_TYPE_COUNT,
-    REVERSE_SEED, REVERSE_SIZE, SHORT_NAME_MAX_LEN, SUB_DISC, SUB_SEED, SUB_SIZE,
+    config_pda, name_listing_pda, name_offer_pda, name_pda, offer_escrow_pda, profile_record_pda,
+    reverse_pda, subdomain_pda, NameListing, NameOffer, NameRecord, NamesConfig, ProfileRecord,
+    ReverseRecord, SubdomainRecord, BPS_DENOMINATOR, CONFIG_SEED, CONFIG_SIZE, DOMAIN_KIND_ROOT,
+    DOMAIN_KIND_SUB, LISTING_SEED, LISTING_SIZE, MARKETPLACE_FEE_BPS, MAX_NAME_LEN,
+    MAX_RECORD_VALUE_LEN, MIN_LISTING_PRICE_LAMPORTS, NAME_SEED, OFFER_ESCROW_SEED, OFFER_SEED,
+    OFFER_SIZE, PROFILE_RECORD_SEED, PROFILE_RECORD_SIZE, RECORD_DISC, RECORD_SIZE,
+    RECORD_TYPE_COUNT, REVERSE_SEED, REVERSE_SIZE, SHORT_NAME_MAX_LEN, SUB_DISC, SUB_SEED,
+    SUB_SIZE,
 };
 
 pub const TAG_INIT_CONFIG: u8 = 0;
@@ -58,6 +67,12 @@ pub const TAG_UPDATE_SUBDOMAIN: u8 = 7;
 pub const TAG_SET_RECORD: u8 = 8;
 pub const TAG_DELETE_RECORD: u8 = 9;
 pub const TAG_CLEAR_REVERSE: u8 = 10;
+pub const TAG_LIST_NAME: u8 = 11;
+pub const TAG_CANCEL_LISTING: u8 = 12;
+pub const TAG_BUY_LISTED_NAME: u8 = 13;
+pub const TAG_MAKE_OFFER: u8 = 14;
+pub const TAG_CANCEL_OFFER: u8 = 15;
+pub const TAG_ACCEPT_OFFER: u8 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -79,6 +94,16 @@ pub enum EdgeNamesError {
     InvalidRecordValue = 6314,
     BadProfileRecord = 6315,
     BadDomainKind = 6316,
+    BadListing = 6317,
+    BadOffer = 6318,
+    ListingExpired = 6319,
+    OfferExpired = 6320,
+    SlippageExceeded = 6321,
+    SelfTrade = 6322,
+    InvalidPrice = 6323,
+    InvalidExpiry = 6324,
+    StaleListing = 6325,
+    InsufficientEscrow = 6326,
 }
 
 impl From<EdgeNamesError> for ProgramError {
@@ -109,6 +134,12 @@ pub fn process_instruction(
         TAG_SET_RECORD => set_record(program_id, accounts, rest),
         TAG_DELETE_RECORD => delete_record(program_id, accounts, rest),
         TAG_CLEAR_REVERSE => clear_reverse(program_id, accounts, rest),
+        TAG_LIST_NAME => list_name(program_id, accounts, rest),
+        TAG_CANCEL_LISTING => cancel_listing(program_id, accounts, rest),
+        TAG_BUY_LISTED_NAME => buy_listed_name(program_id, accounts, rest),
+        TAG_MAKE_OFFER => make_offer(program_id, accounts, rest),
+        TAG_CANCEL_OFFER => cancel_offer(program_id, accounts, rest),
+        TAG_ACCEPT_OFFER => accept_offer(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -149,6 +180,99 @@ pub fn validate_name(name: &[u8]) -> Result<(), EdgeNamesError> {
 pub fn split_fee(fee: u64, burn_share_bps: u16) -> (u64, u64) {
     let burned = ((fee as u128 * burn_share_bps as u128) / BPS_DENOMINATOR as u128) as u64;
     (burned, fee - burned)
+}
+
+/// Marketplace fee split (2.5% total fee, split using `burn_share_bps`).
+/// Returns `(burn_fee, treasury_fee, seller_proceeds)` with sum == `price`.
+pub fn split_marketplace_fee(price: u64, burn_share_bps: u16) -> (u64, u64, u64) {
+    let total_fee =
+        ((price as u128 * MARKETPLACE_FEE_BPS as u128) / BPS_DENOMINATOR as u128) as u64;
+    let (burn_fee, treasury_fee) = split_fee(total_fee, burn_share_bps);
+    let seller_proceeds = price - total_fee;
+    (burn_fee, treasury_fee, seller_proceeds)
+}
+
+pub fn validate_listing_price(price_lamports: u64) -> Result<(), EdgeNamesError> {
+    if price_lamports < MIN_LISTING_PRICE_LAMPORTS {
+        return Err(EdgeNamesError::InvalidPrice);
+    }
+    Ok(())
+}
+
+pub fn validate_future_expiry(expires_at: i64, now: i64) -> Result<(), EdgeNamesError> {
+    if expires_at == 0 {
+        return Ok(());
+    }
+    if expires_at < 0 || expires_at <= now {
+        return Err(EdgeNamesError::InvalidExpiry);
+    }
+    Ok(())
+}
+
+pub fn is_expired(expires_at: i64, now: i64) -> bool {
+    expires_at != 0 && now > expires_at
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PriceExpiryArgs {
+    pub name_args: NameArgs,
+    pub price_lamports: u64,
+    pub expires_at: i64,
+}
+
+pub fn parse_price_expiry(d: &[u8]) -> Result<PriceExpiryArgs, ProgramError> {
+    if d.is_empty() {
+        return Err(EdgeNamesError::InvalidInstruction.into());
+    }
+    let name_len = d[0] as usize;
+    if name_len > MAX_NAME_LEN {
+        return Err(EdgeNamesError::InvalidName.into());
+    }
+    let expected = 1 + name_len + 8 + 8;
+    if d.len() != expected {
+        return Err(EdgeNamesError::InvalidInstruction.into());
+    }
+    let name_args = parse_name_args(&d[..1 + name_len])?;
+    let price_off = 1 + name_len;
+    let price_lamports = u64::from_le_bytes(d[price_off..price_off + 8].try_into().unwrap());
+    let expires_at = i64::from_le_bytes(d[price_off + 8..expected].try_into().unwrap());
+    Ok(PriceExpiryArgs {
+        name_args,
+        price_lamports,
+        expires_at,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NamePriceBoundArgs {
+    pub name_args: NameArgs,
+    pub price_bound_lamports: u64,
+}
+
+pub fn parse_name_price_bound(d: &[u8]) -> Result<NamePriceBoundArgs, ProgramError> {
+    if d.is_empty() {
+        return Err(EdgeNamesError::InvalidInstruction.into());
+    }
+    let name_len = d[0] as usize;
+    if name_len > MAX_NAME_LEN {
+        return Err(EdgeNamesError::InvalidName.into());
+    }
+    let expected = 1 + name_len + 8;
+    if d.len() != expected {
+        return Err(EdgeNamesError::InvalidInstruction.into());
+    }
+    let name_args = parse_name_args(&d[..1 + name_len])?;
+    let price_off = 1 + name_len;
+    let price_bound_lamports =
+        u64::from_le_bytes(d[price_off..expected].try_into().unwrap());
+    Ok(NamePriceBoundArgs {
+        name_args,
+        price_bound_lamports,
+    })
+}
+
+pub fn parse_name_only(d: &[u8]) -> Result<NameArgs, ProgramError> {
+    parse_name_args(d)
 }
 
 /// Short names (len <= 4) pay `short_fee_lamports`, longer pay `base_fee`.
@@ -563,6 +687,64 @@ fn system_transfer<'a>(
     }
     let ix = system_instruction::transfer(from.key, to.key, amount);
     invoke(&ix, &[from.clone(), to.clone(), system_program_ai.clone()])
+}
+
+fn system_transfer_signed<'a>(
+    from: &AccountInfo<'a>,
+    to: &AccountInfo<'a>,
+    system_program_ai: &AccountInfo<'a>,
+    amount: u64,
+    signer_seeds: &[&[u8]],
+) -> ProgramResult {
+    require_system_program(system_program_ai)?;
+    if amount == 0 {
+        return Ok(());
+    }
+    let ix = system_instruction::transfer(from.key, to.key, amount);
+    invoke_signed(
+        &ix,
+        &[from.clone(), to.clone(), system_program_ai.clone()],
+        &[signer_seeds],
+    )
+}
+
+fn load_listing(
+    program_id: &Pubkey,
+    ai: &AccountInfo,
+    name_pda_key: &Pubkey,
+) -> Result<NameListing, ProgramError> {
+    if ai.owner != program_id {
+        return Err(EdgeNamesError::BadListing.into());
+    }
+    let listing = NameListing::unpack(&ai.data.borrow())?;
+    let (expected, bump) = name_listing_pda(program_id, name_pda_key);
+    if ai.key != &expected || listing.bump != bump {
+        return Err(EdgeNamesError::BadPda.into());
+    }
+    if listing.name_pda != *name_pda_key {
+        return Err(EdgeNamesError::BadListing.into());
+    }
+    Ok(listing)
+}
+
+fn load_offer(
+    program_id: &Pubkey,
+    ai: &AccountInfo,
+    name_pda_key: &Pubkey,
+    buyer_key: &Pubkey,
+) -> Result<NameOffer, ProgramError> {
+    if ai.owner != program_id {
+        return Err(EdgeNamesError::BadOffer.into());
+    }
+    let offer = NameOffer::unpack(&ai.data.borrow())?;
+    let (expected, bump) = name_offer_pda(program_id, name_pda_key, buyer_key);
+    if ai.key != &expected || offer.bump != bump {
+        return Err(EdgeNamesError::BadPda.into());
+    }
+    if offer.name_pda != *name_pda_key || offer.buyer != *buyer_key {
+        return Err(EdgeNamesError::BadOffer.into());
+    }
+    Ok(offer)
 }
 
 fn load_config(
@@ -1347,6 +1529,455 @@ fn clear_reverse(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> 
 }
 
 // ---------------------------------------------------------------------------
+// 11 - ListName
+// ---------------------------------------------------------------------------
+
+fn list_name(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramResult {
+    let args = parse_price_expiry(rest)?;
+    validate_listing_price(args.price_lamports)?;
+
+    let seller = account(accounts, 0)?;
+    let record_ai = account(accounts, 1)?;
+    let listing_ai = account(accounts, 2)?;
+    let system_program_ai = account(accounts, 3)?;
+
+    if !seller.is_signer {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+    require_system_program(system_program_ai)?;
+
+    let name = args.name_args.name_bytes();
+    let record = load_record(program_id, record_ai, name)?;
+    if record.owner != *seller.key {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+
+    let now = Clock::get()?.unix_timestamp;
+    validate_future_expiry(args.expires_at, now)?;
+
+    let (listing_key, listing_bump) = name_listing_pda(program_id, record_ai.key);
+    if listing_ai.key != &listing_key {
+        return Err(EdgeNamesError::BadPda.into());
+    }
+
+    if listing_ai.owner == program_id {
+        // Existing listing (including a stale listing from a prior owner after
+        // TransferName): verify canonical PDA metadata and overwrite cleanly.
+        let existing = NameListing::unpack(&listing_ai.data.borrow())?;
+        if existing.name_pda != *record_ai.key || existing.bump != listing_bump {
+            return Err(EdgeNamesError::BadListing.into());
+        }
+    } else {
+        account_is_fresh(
+            listing_ai.owner,
+            listing_ai.lamports(),
+            listing_ai.data_is_empty(),
+            program_id,
+        )?;
+        create_program_account(
+            seller,
+            listing_ai,
+            system_program_ai,
+            program_id,
+            LISTING_SIZE,
+            &[LISTING_SEED, record_ai.key.as_ref(), &[listing_bump]],
+        )?;
+    }
+
+    let listing = NameListing {
+        name_pda: *record_ai.key,
+        seller: *seller.key,
+        price_lamports: args.price_lamports,
+        created_at: now,
+        expires_at: args.expires_at,
+        bump: listing_bump,
+    };
+    listing.pack(&mut listing_ai.data.borrow_mut())?;
+
+    let name_str = core::str::from_utf8(name).map_err(|_| EdgeNamesError::InvalidName)?;
+    solana_program::msg!(
+        "PQ_NAME_LISTED:{}:{}:{}",
+        name_str,
+        seller.key,
+        args.price_lamports
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 12 - CancelListing
+// ---------------------------------------------------------------------------
+
+fn cancel_listing(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramResult {
+    let name_args = parse_name_only(rest)?;
+
+    let signer = account(accounts, 0)?;
+    let record_ai = account(accounts, 1)?;
+    let listing_ai = account(accounts, 2)?;
+
+    if !signer.is_signer {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+
+    let name = name_args.name_bytes();
+    let record = load_record(program_id, record_ai, name)?;
+    let listing = load_listing(program_id, listing_ai, record_ai.key)?;
+
+    // Authorized by listing.seller OR current NameRecord.owner.
+    // Non-stale listings only allow listing.seller (== record.owner), refunding
+    // rent to listing.seller. Stale listings also allow the current owner to
+    // clear them, refunding rent to signer.
+    if *signer.key != listing.seller && *signer.key != record.owner {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+
+    close_program_account(listing_ai, signer)?;
+
+    let name_str = core::str::from_utf8(name).map_err(|_| EdgeNamesError::InvalidName)?;
+    solana_program::msg!("PQ_NAME_LISTING_CANCELLED:{}", name_str);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 13 - BuyListedName
+// ---------------------------------------------------------------------------
+
+fn buy_listed_name(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramResult {
+    let args = parse_name_price_bound(rest)?;
+    let max_price_lamports = args.price_bound_lamports;
+
+    let buyer = account(accounts, 0)?;
+    let seller = account(accounts, 1)?;
+    let config_ai = account(accounts, 2)?;
+    let record_ai = account(accounts, 3)?;
+    let listing_ai = account(accounts, 4)?;
+    let burn_sink_ai = account(accounts, 5)?;
+    let treasury_ai = account(accounts, 6)?;
+    let system_program_ai = account(accounts, 7)?;
+
+    if !buyer.is_signer {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+    require_system_program(system_program_ai)?;
+
+    let mut cfg = load_config(program_id, config_ai)?;
+    if cfg.is_paused() {
+        return Err(EdgeNamesError::Paused.into());
+    }
+    if burn_sink_ai.key != &cfg.burn_sink || treasury_ai.key != &cfg.treasury {
+        return Err(EdgeNamesError::InvalidArgument.into());
+    }
+
+    let name = args.name_args.name_bytes();
+    let mut record = load_record(program_id, record_ai, name)?;
+    let listing = load_listing(program_id, listing_ai, record_ai.key)?;
+
+    if listing.seller != *seller.key {
+        return Err(EdgeNamesError::BadListing.into());
+    }
+    if record.owner != listing.seller {
+        return Err(EdgeNamesError::StaleListing.into());
+    }
+    if buyer.key == &listing.seller {
+        return Err(EdgeNamesError::SelfTrade.into());
+    }
+    validate_listing_price(listing.price_lamports)?;
+
+    let now = Clock::get()?.unix_timestamp;
+    if is_expired(listing.expires_at, now) {
+        return Err(EdgeNamesError::ListingExpired.into());
+    }
+    if listing.price_lamports > max_price_lamports {
+        return Err(EdgeNamesError::SlippageExceeded.into());
+    }
+    validate_payer_balance(buyer.lamports(), listing.price_lamports)?;
+
+    let (burn_fee, treasury_fee, seller_proceeds) =
+        split_marketplace_fee(listing.price_lamports, cfg.burn_share_bps);
+
+    system_transfer(buyer, burn_sink_ai, system_program_ai, burn_fee)?;
+    system_transfer(buyer, treasury_ai, system_program_ai, treasury_fee)?;
+    system_transfer(buyer, seller, system_program_ai, seller_proceeds)?;
+
+    record.owner = *buyer.key;
+    record.target = *buyer.key;
+    record.updated_at = now;
+    write_record(record_ai, &record)?;
+
+    close_program_account(listing_ai, seller)?;
+
+    cfg.total_burned = cfg
+        .total_burned
+        .checked_add(burn_fee)
+        .ok_or(EdgeNamesError::InvalidArgument)?;
+    write_config(config_ai, &cfg)?;
+
+    let name_str = core::str::from_utf8(name).map_err(|_| EdgeNamesError::InvalidName)?;
+    solana_program::msg!(
+        "PQ_NAME_SOLD:{}:{}:{}:{}:{}",
+        name_str,
+        seller.key,
+        buyer.key,
+        listing.price_lamports,
+        burn_fee
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 14 - MakeOffer
+// ---------------------------------------------------------------------------
+
+fn make_offer(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramResult {
+    let args = parse_price_expiry(rest)?;
+    validate_listing_price(args.price_lamports)?;
+
+    let buyer = account(accounts, 0)?;
+    let record_ai = account(accounts, 1)?;
+    let offer_ai = account(accounts, 2)?;
+    let escrow_ai = account(accounts, 3)?;
+    let system_program_ai = account(accounts, 4)?;
+
+    if !buyer.is_signer {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+    require_system_program(system_program_ai)?;
+
+    let name = args.name_args.name_bytes();
+    let record = load_record(program_id, record_ai, name)?;
+    if record.owner == *buyer.key {
+        return Err(EdgeNamesError::SelfTrade.into());
+    }
+
+    let now = Clock::get()?.unix_timestamp;
+    validate_future_expiry(args.expires_at, now)?;
+
+    let (offer_key, offer_bump) = name_offer_pda(program_id, record_ai.key, buyer.key);
+    if offer_ai.key != &offer_key {
+        return Err(EdgeNamesError::BadPda.into());
+    }
+    account_is_fresh(
+        offer_ai.owner,
+        offer_ai.lamports(),
+        offer_ai.data_is_empty(),
+        program_id,
+    )?;
+
+    let (escrow_key, escrow_bump) = offer_escrow_pda(program_id, record_ai.key, buyer.key);
+    if escrow_ai.key != &escrow_key {
+        return Err(EdgeNamesError::BadPda.into());
+    }
+    account_is_fresh(
+        escrow_ai.owner,
+        escrow_ai.lamports(),
+        escrow_ai.data_is_empty(),
+        program_id,
+    )?;
+
+    validate_payer_balance(buyer.lamports(), args.price_lamports)?;
+
+    create_program_account(
+        buyer,
+        offer_ai,
+        system_program_ai,
+        program_id,
+        OFFER_SIZE,
+        &[
+            OFFER_SEED,
+            record_ai.key.as_ref(),
+            buyer.key.as_ref(),
+            &[offer_bump],
+        ],
+    )?;
+    system_transfer(buyer, escrow_ai, system_program_ai, args.price_lamports)?;
+
+    let offer = NameOffer {
+        name_pda: *record_ai.key,
+        buyer: *buyer.key,
+        price_lamports: args.price_lamports,
+        created_at: now,
+        expires_at: args.expires_at,
+        bump: offer_bump,
+        escrow_bump,
+    };
+    offer.pack(&mut offer_ai.data.borrow_mut())?;
+
+    let name_str = core::str::from_utf8(name).map_err(|_| EdgeNamesError::InvalidName)?;
+    solana_program::msg!(
+        "PQ_NAME_OFFER:{}:{}:{}",
+        name_str,
+        buyer.key,
+        args.price_lamports
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 15 - CancelOffer
+// ---------------------------------------------------------------------------
+
+fn cancel_offer(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramResult {
+    let name_args = parse_name_only(rest)?;
+
+    let buyer = account(accounts, 0)?;
+    let record_ai = account(accounts, 1)?;
+    let offer_ai = account(accounts, 2)?;
+    let escrow_ai = account(accounts, 3)?;
+    let system_program_ai = account(accounts, 4)?;
+
+    if !buyer.is_signer {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+    require_system_program(system_program_ai)?;
+
+    let name = name_args.name_bytes();
+    let (expected_name_pda, _) = name_pda(program_id, name);
+    if record_ai.key != &expected_name_pda {
+        return Err(EdgeNamesError::BadPda.into());
+    }
+
+    let offer = load_offer(program_id, offer_ai, &expected_name_pda, buyer.key)?;
+    let (expected_escrow, escrow_bump) =
+        offer_escrow_pda(program_id, &expected_name_pda, buyer.key);
+    if escrow_ai.key != &expected_escrow || escrow_bump != offer.escrow_bump {
+        return Err(EdgeNamesError::BadPda.into());
+    }
+    if escrow_ai.owner != &system_program::ID || !escrow_ai.data_is_empty() {
+        return Err(EdgeNamesError::BadOffer.into());
+    }
+
+    let escrow_lamports = escrow_ai.lamports();
+    if escrow_lamports > 0 {
+        system_transfer_signed(
+            escrow_ai,
+            buyer,
+            system_program_ai,
+            escrow_lamports,
+            &[
+                OFFER_ESCROW_SEED,
+                expected_name_pda.as_ref(),
+                buyer.key.as_ref(),
+                &[offer.escrow_bump],
+            ],
+        )?;
+    }
+
+    close_program_account(offer_ai, buyer)?;
+
+    let name_str = core::str::from_utf8(name).map_err(|_| EdgeNamesError::InvalidName)?;
+    solana_program::msg!("PQ_NAME_OFFER_CANCELLED:{}:{}", name_str, buyer.key);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 16 - AcceptOffer
+// ---------------------------------------------------------------------------
+
+fn accept_offer(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramResult {
+    let args = parse_name_price_bound(rest)?;
+    let min_price_lamports = args.price_bound_lamports;
+
+    let seller = account(accounts, 0)?;
+    let buyer = account(accounts, 1)?;
+    let config_ai = account(accounts, 2)?;
+    let record_ai = account(accounts, 3)?;
+    let offer_ai = account(accounts, 4)?;
+    let escrow_ai = account(accounts, 5)?;
+    let burn_sink_ai = account(accounts, 6)?;
+    let treasury_ai = account(accounts, 7)?;
+    let system_program_ai = account(accounts, 8)?;
+
+    if !seller.is_signer {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+    require_system_program(system_program_ai)?;
+
+    let mut cfg = load_config(program_id, config_ai)?;
+    if cfg.is_paused() {
+        return Err(EdgeNamesError::Paused.into());
+    }
+    if burn_sink_ai.key != &cfg.burn_sink || treasury_ai.key != &cfg.treasury {
+        return Err(EdgeNamesError::InvalidArgument.into());
+    }
+
+    let name = args.name_args.name_bytes();
+    let mut record = load_record(program_id, record_ai, name)?;
+    if record.owner != *seller.key {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+
+    let offer = load_offer(program_id, offer_ai, record_ai.key, buyer.key)?;
+    if offer.buyer != *buyer.key {
+        return Err(EdgeNamesError::BadOffer.into());
+    }
+    if offer.buyer == *seller.key {
+        return Err(EdgeNamesError::SelfTrade.into());
+    }
+
+    let now = Clock::get()?.unix_timestamp;
+    if is_expired(offer.expires_at, now) {
+        return Err(EdgeNamesError::OfferExpired.into());
+    }
+    if offer.price_lamports < min_price_lamports {
+        return Err(EdgeNamesError::SlippageExceeded.into());
+    }
+
+    let (expected_escrow, escrow_bump) = offer_escrow_pda(program_id, record_ai.key, buyer.key);
+    if escrow_ai.key != &expected_escrow || escrow_bump != offer.escrow_bump {
+        return Err(EdgeNamesError::BadPda.into());
+    }
+    if escrow_ai.owner != &system_program::ID || !escrow_ai.data_is_empty() {
+        return Err(EdgeNamesError::BadOffer.into());
+    }
+
+    let escrow_lamports = escrow_ai.lamports();
+    if escrow_lamports < offer.price_lamports {
+        return Err(EdgeNamesError::InsufficientEscrow.into());
+    }
+
+    let (burn_fee, treasury_fee, _seller_proceeds) =
+        split_marketplace_fee(offer.price_lamports, cfg.burn_share_bps);
+    let seller_payout = escrow_lamports
+        .checked_sub(burn_fee)
+        .and_then(|v| v.checked_sub(treasury_fee))
+        .ok_or(EdgeNamesError::InvalidArgument)?;
+
+    let escrow_seeds: &[&[u8]] = &[
+        OFFER_ESCROW_SEED,
+        record_ai.key.as_ref(),
+        buyer.key.as_ref(),
+        &[offer.escrow_bump],
+    ];
+    system_transfer_signed(escrow_ai, burn_sink_ai, system_program_ai, burn_fee, escrow_seeds)?;
+    system_transfer_signed(escrow_ai, treasury_ai, system_program_ai, treasury_fee, escrow_seeds)?;
+    system_transfer_signed(escrow_ai, seller, system_program_ai, seller_payout, escrow_seeds)?;
+
+    record.owner = offer.buyer;
+    record.target = offer.buyer;
+    record.updated_at = now;
+    write_record(record_ai, &record)?;
+
+    close_program_account(offer_ai, buyer)?;
+
+    cfg.total_burned = cfg
+        .total_burned
+        .checked_add(burn_fee)
+        .ok_or(EdgeNamesError::InvalidArgument)?;
+    write_config(config_ai, &cfg)?;
+
+    let name_str = core::str::from_utf8(name).map_err(|_| EdgeNamesError::InvalidName)?;
+    solana_program::msg!(
+        "PQ_NAME_OFFER_ACCEPTED:{}:{}:{}:{}:{}",
+        name_str,
+        seller.key,
+        buyer.key,
+        offer.price_lamports,
+        burn_fee
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
 
@@ -1854,7 +2485,7 @@ mod tests {
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(
-            process_instruction(&pid, &[], &[11u8]),
+            process_instruction(&pid, &[], &[17u8]),
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(
@@ -2083,6 +2714,54 @@ mod tests {
                 core::ptr::write_unaligned(var_addr as *mut Clock, clock);
             }
             0
+        }
+
+        fn sol_invoke_signed(
+            &self,
+            instruction: &solana_program::instruction::Instruction,
+            account_infos: &[AccountInfo],
+            signers_seeds: &[&[&[u8]]],
+        ) -> ProgramResult {
+            if instruction.program_id != system_program::ID {
+                return Err(ProgramError::IncorrectProgramId);
+            }
+            // SystemInstruction::Transfer has discriminant 2u32 LE followed by u64 LE lamports.
+            if instruction.data.len() == 12
+                && u32::from_le_bytes(instruction.data[0..4].try_into().unwrap()) == 2
+            {
+                let amount = u64::from_le_bytes(instruction.data[4..12].try_into().unwrap());
+                let from_key = instruction.accounts[0].pubkey;
+                let to_key = instruction.accounts[1].pubkey;
+                let from_ai = account_infos
+                    .iter()
+                    .find(|a| a.key == &from_key)
+                    .ok_or(ProgramError::NotEnoughAccountKeys)?;
+                let to_ai = account_infos
+                    .iter()
+                    .find(|a| a.key == &to_key)
+                    .ok_or(ProgramError::NotEnoughAccountKeys)?;
+                if !from_ai.is_signer {
+                    let authorized = signers_seeds.iter().any(|seeds| {
+                        Pubkey::create_program_address(seeds, &program_id())
+                            .map(|p| p == from_key)
+                            .unwrap_or(false)
+                    });
+                    if !authorized {
+                        return Err(ProgramError::MissingRequiredSignature);
+                    }
+                }
+                let from_bal = from_ai.lamports();
+                if from_bal < amount {
+                    return Err(ProgramError::InsufficientFunds);
+                }
+                **from_ai.try_borrow_mut_lamports()? = from_bal - amount;
+                **to_ai.try_borrow_mut_lamports()? = to_ai
+                    .lamports()
+                    .checked_add(amount)
+                    .ok_or(ProgramError::ArithmeticOverflow)?;
+                return Ok(());
+            }
+            Err(ProgramError::InvalidInstructionData)
         }
     }
 
@@ -2570,5 +3249,622 @@ mod tests {
         assert_eq!(rev_acc.owner, system_program::ID);
         assert_eq!(rev_acc.data_len_header(), 0);
         assert_eq!(owner_signed.lamports, 500_000 + rent);
+    }
+
+    // ---- Marketplace (Tags 11..=16) ----
+
+    fn make_config_bytes(pid: &Pubkey, authority: Pubkey, burn_sink: Pubkey, treasury: Pubkey, burn_share_bps: u16, paused: u8) -> (Pubkey, Vec<u8>) {
+        let (pda, bump) = config_pda(pid);
+        let cfg = NamesConfig {
+            authority,
+            burn_sink,
+            treasury,
+            base_fee_lamports: 10_000_000,
+            short_fee_lamports: 50_000_000,
+            burn_share_bps,
+            total_registered: 1,
+            total_burned: 0,
+            paused,
+            bump,
+        };
+        let mut buf = vec![0u8; CONFIG_SIZE];
+        cfg.pack(&mut buf).unwrap();
+        (pda, buf)
+    }
+
+    fn make_listing_bytes(
+        pid: &Pubkey,
+        name_key: &Pubkey,
+        seller: Pubkey,
+        price_lamports: u64,
+        expires_at: i64,
+    ) -> (Pubkey, Vec<u8>) {
+        let (pda, bump) = name_listing_pda(pid, name_key);
+        let listing = NameListing {
+            name_pda: *name_key,
+            seller,
+            price_lamports,
+            created_at: 1_750_000_000,
+            expires_at,
+            bump,
+        };
+        let mut buf = vec![0u8; LISTING_SIZE];
+        listing.pack(&mut buf).unwrap();
+        (pda, buf)
+    }
+
+    fn make_offer_bytes(
+        pid: &Pubkey,
+        name_key: &Pubkey,
+        buyer: Pubkey,
+        price_lamports: u64,
+        expires_at: i64,
+    ) -> (Pubkey, Vec<u8>, Pubkey, u8) {
+        let (pda, bump) = name_offer_pda(pid, name_key, &buyer);
+        let (escrow_pda, escrow_bump) = offer_escrow_pda(pid, name_key, &buyer);
+        let offer = NameOffer {
+            name_pda: *name_key,
+            buyer,
+            price_lamports,
+            created_at: 1_750_000_000,
+            expires_at,
+            bump,
+            escrow_bump,
+        };
+        let mut buf = vec![0u8; OFFER_SIZE];
+        offer.pack(&mut buf).unwrap();
+        (pda, buf, escrow_pda, escrow_bump)
+    }
+
+    fn price_expiry_ix(tag: u8, name: &[u8], price: u64, expires_at: i64) -> Vec<u8> {
+        let mut d = vec![tag, name.len() as u8];
+        d.extend_from_slice(name);
+        d.extend_from_slice(&price.to_le_bytes());
+        d.extend_from_slice(&expires_at.to_le_bytes());
+        d
+    }
+
+    fn name_only_ix(tag: u8, name: &[u8]) -> Vec<u8> {
+        let mut d = vec![tag, name.len() as u8];
+        d.extend_from_slice(name);
+        d
+    }
+
+    fn name_bound_ix(tag: u8, name: &[u8], bound: u64) -> Vec<u8> {
+        let mut d = vec![tag, name.len() as u8];
+        d.extend_from_slice(name);
+        d.extend_from_slice(&bound.to_le_bytes());
+        d
+    }
+
+    #[test]
+    fn marketplace_state_layouts_and_fee_split() {
+        assert_eq!(LISTING_SIZE, 104);
+        assert_eq!(OFFER_SIZE, 104);
+        assert_eq!(MARKETPLACE_FEE_BPS, 250);
+        assert_eq!(MIN_LISTING_PRICE_LAMPORTS, 1_000_000);
+
+        let pid = program_id();
+        let name_key = name_pda(&pid, b"alice").0;
+        let seller = off_curve_pda(b"mkt-seller");
+        let buyer = off_curve_pda(b"mkt-buyer");
+
+        let (lst_pda, lst_buf) = make_listing_bytes(&pid, &name_key, seller, 2_000_000_000, 1_800_000_000);
+        assert_eq!(&lst_buf[0..8], b"PQLST001");
+        assert_eq!(&lst_buf[8..40], name_key.as_ref());
+        assert_eq!(&lst_buf[40..72], seller.as_ref());
+        assert_eq!(&lst_buf[72..80], &2_000_000_000u64.to_le_bytes());
+        assert_eq!(&lst_buf[80..88], &1_750_000_000i64.to_le_bytes());
+        assert_eq!(&lst_buf[88..96], &1_800_000_000i64.to_le_bytes());
+        assert_eq!(&lst_buf[97..104], &[0u8; 7]);
+        assert_eq!(lst_pda, Pubkey::find_program_address(&[b"pq-listing", name_key.as_ref()], &pid).0);
+        let decoded_lst = NameListing::unpack(&lst_buf).unwrap();
+        assert_eq!(decoded_lst.seller, seller);
+        assert_eq!(decoded_lst.price_lamports, 2_000_000_000);
+
+        let (ofr_pda, ofr_buf, esc_pda, esc_bump) = make_offer_bytes(&pid, &name_key, buyer, 1_500_000_000, 0);
+        assert_eq!(&ofr_buf[0..8], b"PQOFR001");
+        assert_eq!(&ofr_buf[8..40], name_key.as_ref());
+        assert_eq!(&ofr_buf[40..72], buyer.as_ref());
+        assert_eq!(&ofr_buf[72..80], &1_500_000_000u64.to_le_bytes());
+        assert_eq!(ofr_buf[97], esc_bump);
+        assert_eq!(&ofr_buf[98..104], &[0u8; 6]);
+        assert_eq!(ofr_pda, Pubkey::find_program_address(&[b"pq-offer", name_key.as_ref(), buyer.as_ref()], &pid).0);
+        assert_eq!(esc_pda, Pubkey::find_program_address(&[b"pq-offer-escrow", name_key.as_ref(), buyer.as_ref()], &pid).0);
+        let decoded_ofr = NameOffer::unpack(&ofr_buf).unwrap();
+        assert_eq!(decoded_ofr.buyer, buyer);
+        assert_eq!(decoded_ofr.escrow_bump, esc_bump);
+
+        // 2.5% fee split: 80% burn / 20% treasury / 97.5% seller.
+        assert_eq!(split_marketplace_fee(1_000_000_000, 8000), (20_000_000, 5_000_000, 975_000_000));
+        assert_eq!(split_marketplace_fee(1_000_000, 8000), (20_000, 5_000, 975_000));
+        let (b, t, s) = split_marketplace_fee(1_000_003, 8000);
+        assert_eq!(b + t + s, 1_000_003);
+        let (b, t, s) = split_marketplace_fee(u64::MAX, 8000);
+        assert_eq!(b as u128 + t as u128 + s as u128, u64::MAX as u128);
+    }
+
+    #[test]
+    fn list_name_validates_price_expiry_and_overwrites_stale_listing() {
+        install_test_clock();
+        let pid = program_id();
+        let prior_owner = off_curve_pda(b"lst-prior");
+        let new_owner = off_curve_pda(b"lst-new");
+        let attacker = off_curve_pda(b"lst-atk");
+        let sys_id = system_program::ID;
+
+        let (name_key, name_data) = make_root_record_bytes(&pid, b"alice", new_owner, new_owner);
+        // Existing stale listing from prior_owner after off-market TransferName.
+        let (lst_key, lst_data) = make_listing_bytes(&pid, &name_key, prior_owner, 5_000_000, 0);
+
+        let mut seller_acc = TestAccount::new(new_owner, sys_id, 10_000_000, &[], true, true, false);
+        let mut atk_acc = TestAccount::new(attacker, sys_id, 10_000_000, &[], true, true, false);
+        let mut rec_acc = TestAccount::new(name_key, pid, 1_800_000, &name_data, false, false, false);
+        let mut lst_acc = TestAccount::new(lst_key, pid, 1_614_720, &lst_data, false, true, false);
+        let mut sys_acc = TestAccount::new(sys_id, sys_id, 1, &[], false, false, true);
+
+        // Price below 0.001 PQSOL rejected.
+        {
+            let accts = vec![
+                seller_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                lst_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &price_expiry_ix(TAG_LIST_NAME, b"alice", 999_999, 0)),
+                Err(EdgeNamesError::InvalidPrice.into())
+            );
+            // Past or current expiry rejected (mock clock is 1_750_000_123).
+            assert_eq!(
+                process_instruction(&pid, &accts, &price_expiry_ix(TAG_LIST_NAME, b"alice", 1_000_000, 1_750_000_123)),
+                Err(EdgeNamesError::InvalidExpiry.into())
+            );
+            assert_eq!(
+                process_instruction(&pid, &accts, &price_expiry_ix(TAG_LIST_NAME, b"alice", 1_000_000, -1)),
+                Err(EdgeNamesError::InvalidExpiry.into())
+            );
+        }
+
+        // Non-owner rejected.
+        {
+            let accts = vec![
+                atk_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                lst_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &price_expiry_ix(TAG_LIST_NAME, b"alice", 2_000_000, 0)),
+                Err(EdgeNamesError::Unauthorized.into())
+            );
+        }
+
+        // Current owner cleanly overwrites stale listing from prior_owner.
+        {
+            let accts = vec![
+                seller_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                lst_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            process_instruction(
+                &pid,
+                &accts,
+                &price_expiry_ix(TAG_LIST_NAME, b"alice", 2_000_000_000, 1_750_009_000),
+            )
+            .unwrap();
+        }
+        let updated = NameListing::unpack(&lst_acc.data_buf[8..]).unwrap();
+        assert_eq!(updated.seller, new_owner);
+        assert_eq!(updated.price_lamports, 2_000_000_000);
+        assert_eq!(updated.created_at, 1_750_000_123);
+        assert_eq!(updated.expires_at, 1_750_009_000);
+    }
+
+    #[test]
+    fn cancel_listing_authorizes_seller_or_current_owner_and_closes_cleanly() {
+        let pid = program_id();
+        let prior_seller = off_curve_pda(b"cl-prior");
+        let current_owner = off_curve_pda(b"cl-owner");
+        let attacker = off_curve_pda(b"cl-atk");
+        let sys_id = system_program::ID;
+        let rent = 1_614_720u64;
+
+        let (name_key, name_data) = make_root_record_bytes(&pid, b"alice", current_owner, current_owner);
+        let (lst_key, lst_data) = make_listing_bytes(&pid, &name_key, prior_seller, 1_000_000_000, 0);
+
+        let mut atk_acc = TestAccount::new(attacker, sys_id, 500_000, &[], true, true, false);
+        let mut owner_acc = TestAccount::new(current_owner, sys_id, 500_000, &[], true, true, false);
+        let mut rec_acc = TestAccount::new(name_key, pid, 1_800_000, &name_data, false, false, false);
+        let mut lst_acc = TestAccount::new(lst_key, pid, rent, &lst_data, false, true, false);
+
+        // Random attacker rejected.
+        {
+            let accts = vec![
+                atk_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                lst_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &name_only_ix(TAG_CANCEL_LISTING, b"alice")),
+                Err(EdgeNamesError::Unauthorized.into())
+            );
+        }
+
+        // Current owner clears stale listing and gets rent refund cleanly.
+        {
+            let accts = vec![
+                owner_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                lst_acc.as_account_info(),
+            ];
+            process_instruction(&pid, &accts, &name_only_ix(TAG_CANCEL_LISTING, b"alice")).unwrap();
+            assert_eq!(accts[2].lamports(), 0);
+            assert_eq!(accts[2].data_len(), 0);
+            assert_eq!(accts[2].owner, &system_program::ID);
+        }
+        assert_eq!(lst_acc.lamports, 0);
+        assert_eq!(lst_acc.owner, system_program::ID);
+        assert_eq!(lst_acc.data_len_header(), 0);
+        assert_eq!(owner_acc.lamports, 500_000 + rent);
+    }
+
+    #[test]
+    fn buy_listed_name_splits_fee_80_20_swaps_owner_and_target_and_blocks_stale_or_expired() {
+        install_test_clock();
+        let pid = program_id();
+        let authority = off_curve_pda(b"buy-auth");
+        let burn_sink = off_curve_pda(b"buy-burn");
+        let treasury = off_curve_pda(b"buy-treasury");
+        let seller = off_curve_pda(b"buy-seller");
+        let new_owner = off_curve_pda(b"buy-new-owner");
+        let buyer = off_curve_pda(b"buy-buyer");
+        let sys_id = system_program::ID;
+        let price = 1_000_000_000u64;
+        let listing_rent = 1_614_720u64;
+
+        let (cfg_key, cfg_data) = make_config_bytes(&pid, authority, burn_sink, treasury, 8000, 0);
+        let (name_key, name_data) = make_root_record_bytes(&pid, b"alice", seller, seller);
+        let (lst_key, lst_data) = make_listing_bytes(&pid, &name_key, seller, price, 1_750_000_500);
+
+        let mut buyer_acc = TestAccount::new(buyer, sys_id, 5_000_000_000, &[], true, true, false);
+        let mut seller_acc = TestAccount::new(seller, sys_id, 2_000_000, &[], false, true, false);
+        let mut cfg_acc = TestAccount::new(cfg_key, pid, 2_000_000, &cfg_data, false, true, false);
+        let mut rec_acc = TestAccount::new(name_key, pid, 1_800_000, &name_data, false, true, false);
+        let mut lst_acc = TestAccount::new(lst_key, pid, listing_rent, &lst_data, false, true, false);
+        let mut burn_acc = TestAccount::new(burn_sink, sys_id, 0, &[], false, true, false);
+        let mut trs_acc = TestAccount::new(treasury, sys_id, 0, &[], false, true, false);
+        let mut sys_acc = TestAccount::new(sys_id, sys_id, 1, &[], false, false, true);
+
+        // Slippage rejected.
+        {
+            let accts = vec![
+                buyer_acc.as_account_info(),
+                seller_acc.as_account_info(),
+                cfg_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                lst_acc.as_account_info(),
+                burn_acc.as_account_info(),
+                trs_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &name_bound_ix(TAG_BUY_LISTED_NAME, b"alice", price - 1)),
+                Err(EdgeNamesError::SlippageExceeded.into())
+            );
+        }
+
+        // Expired listing rejected.
+        let (_, expired_lst_data) = make_listing_bytes(&pid, &name_key, seller, price, 1_750_000_122);
+        let mut expired_lst_acc = TestAccount::new(lst_key, pid, listing_rent, &expired_lst_data, false, true, false);
+        {
+            let accts = vec![
+                buyer_acc.as_account_info(),
+                seller_acc.as_account_info(),
+                cfg_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                expired_lst_acc.as_account_info(),
+                burn_acc.as_account_info(),
+                trs_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &name_bound_ix(TAG_BUY_LISTED_NAME, b"alice", price)),
+                Err(EdgeNamesError::ListingExpired.into())
+            );
+        }
+
+        // Stale listing after off-market TransferName rejected.
+        let (_, moved_name_data) = make_root_record_bytes(&pid, b"alice", new_owner, new_owner);
+        let mut moved_rec_acc = TestAccount::new(name_key, pid, 1_800_000, &moved_name_data, false, true, false);
+        {
+            let accts = vec![
+                buyer_acc.as_account_info(),
+                seller_acc.as_account_info(),
+                cfg_acc.as_account_info(),
+                moved_rec_acc.as_account_info(),
+                lst_acc.as_account_info(),
+                burn_acc.as_account_info(),
+                trs_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &name_bound_ix(TAG_BUY_LISTED_NAME, b"alice", price)),
+                Err(EdgeNamesError::StaleListing.into())
+            );
+        }
+
+        // Self-buy rejected.
+        let mut self_buyer_acc = TestAccount::new(seller, sys_id, 5_000_000_000, &[], true, true, false);
+        {
+            let accts = vec![
+                self_buyer_acc.as_account_info(),
+                seller_acc.as_account_info(),
+                cfg_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                lst_acc.as_account_info(),
+                burn_acc.as_account_info(),
+                trs_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &name_bound_ix(TAG_BUY_LISTED_NAME, b"alice", price)),
+                Err(EdgeNamesError::SelfTrade.into())
+            );
+        }
+
+        // Valid purchase executes fee split, atomic owner+target transfer, and closes listing.
+        {
+            let accts = vec![
+                buyer_acc.as_account_info(),
+                seller_acc.as_account_info(),
+                cfg_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                lst_acc.as_account_info(),
+                burn_acc.as_account_info(),
+                trs_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            process_instruction(&pid, &accts, &name_bound_ix(TAG_BUY_LISTED_NAME, b"alice", price)).unwrap();
+            assert_eq!(accts[4].lamports(), 0);
+            assert_eq!(accts[4].data_len(), 0);
+            assert_eq!(accts[4].owner, &system_program::ID);
+        }
+        assert_eq!(buyer_acc.lamports, 5_000_000_000 - price);
+        assert_eq!(burn_acc.lamports, 20_000_000);
+        assert_eq!(trs_acc.lamports, 5_000_000);
+        assert_eq!(seller_acc.lamports, 2_000_000 + 975_000_000 + listing_rent);
+        let sold = NameRecord::unpack(&rec_acc.data_buf[8..]).unwrap();
+        assert_eq!(sold.owner, buyer);
+        assert_eq!(sold.target, buyer);
+        assert_eq!(sold.updated_at, 1_750_000_123);
+        let cfg_after = NamesConfig::unpack(&cfg_acc.data_buf[8..]).unwrap();
+        assert_eq!(cfg_after.total_burned, 20_000_000);
+    }
+
+    #[test]
+    fn make_offer_rejects_invalid_and_self_offer() {
+        install_test_clock();
+        let pid = program_id();
+        let owner = off_curve_pda(b"mo-owner");
+        let buyer = off_curve_pda(b"mo-buyer");
+        let sys_id = system_program::ID;
+
+        let (name_key, name_data) = make_root_record_bytes(&pid, b"alice", owner, owner);
+        let (offer_key, _) = name_offer_pda(&pid, &name_key, &owner);
+        let (escrow_key, _) = offer_escrow_pda(&pid, &name_key, &owner);
+
+        let mut owner_acc = TestAccount::new(owner, sys_id, 5_000_000_000, &[], true, true, false);
+        let mut buyer_acc = TestAccount::new(buyer, sys_id, 5_000_000_000, &[], true, true, false);
+        let mut rec_acc = TestAccount::new(name_key, pid, 1_800_000, &name_data, false, false, false);
+        let mut offer_acc = TestAccount::new(offer_key, sys_id, 0, &[], false, true, false);
+        let mut escrow_acc = TestAccount::new(escrow_key, sys_id, 0, &[], false, true, false);
+        let mut sys_acc = TestAccount::new(sys_id, sys_id, 1, &[], false, false, true);
+
+        // Below minimum price rejected.
+        {
+            let accts = vec![
+                buyer_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                offer_acc.as_account_info(),
+                escrow_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &price_expiry_ix(TAG_MAKE_OFFER, b"alice", 500_000, 0)),
+                Err(EdgeNamesError::InvalidPrice.into())
+            );
+        }
+
+        // Self-offer rejected.
+        {
+            let accts = vec![
+                owner_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                offer_acc.as_account_info(),
+                escrow_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &price_expiry_ix(TAG_MAKE_OFFER, b"alice", 2_000_000, 0)),
+                Err(EdgeNamesError::SelfTrade.into())
+            );
+        }
+
+        // Expired timestamp rejected.
+        let (buyer_ofr_key, _) = name_offer_pda(&pid, &name_key, &buyer);
+        let (buyer_esc_key, _) = offer_escrow_pda(&pid, &name_key, &buyer);
+        let mut buyer_ofr_acc = TestAccount::new(buyer_ofr_key, sys_id, 0, &[], false, true, false);
+        let mut buyer_esc_acc = TestAccount::new(buyer_esc_key, sys_id, 0, &[], false, true, false);
+        {
+            let accts = vec![
+                buyer_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                buyer_ofr_acc.as_account_info(),
+                buyer_esc_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &price_expiry_ix(TAG_MAKE_OFFER, b"alice", 2_000_000, 1_750_000_100)),
+                Err(EdgeNamesError::InvalidExpiry.into())
+            );
+        }
+    }
+
+    #[test]
+    fn cancel_offer_drains_escrow_and_closes_offer_pda_cleanly() {
+        let pid = program_id();
+        let buyer = off_curve_pda(b"co-buyer");
+        let attacker = off_curve_pda(b"co-atk");
+        let sys_id = system_program::ID;
+        let offer_price = 2_000_000_000u64;
+        let offer_rent = 1_614_720u64;
+
+        let (name_key, name_data) = make_root_record_bytes(&pid, b"alice", off_curve_pda(b"co-owner"), off_curve_pda(b"co-owner"));
+        let (offer_key, offer_data, escrow_key, _) = make_offer_bytes(&pid, &name_key, buyer, offer_price, 0);
+
+        let mut buyer_acc = TestAccount::new(buyer, sys_id, 5_000_000, &[], true, true, false);
+        let mut atk_acc = TestAccount::new(attacker, sys_id, 5_000_000, &[], true, true, false);
+        let mut rec_acc = TestAccount::new(name_key, pid, 1_800_000, &name_data, false, false, false);
+        let mut offer_acc = TestAccount::new(offer_key, pid, offer_rent, &offer_data, false, true, false);
+        let mut escrow_acc = TestAccount::new(escrow_key, sys_id, offer_price, &[], false, true, false);
+        let mut sys_acc = TestAccount::new(sys_id, sys_id, 1, &[], false, false, true);
+
+        // Attacker rejected (offer PDA bound to buyer).
+        {
+            let accts = vec![
+                atk_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                offer_acc.as_account_info(),
+                escrow_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &name_only_ix(TAG_CANCEL_OFFER, b"alice")),
+                Err(EdgeNamesError::BadPda.into())
+            );
+        }
+
+        // Valid buyer cancel drains 100% escrow + refunds offer rent.
+        {
+            let accts = vec![
+                buyer_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                offer_acc.as_account_info(),
+                escrow_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            process_instruction(&pid, &accts, &name_only_ix(TAG_CANCEL_OFFER, b"alice")).unwrap();
+            assert_eq!(accts[2].lamports(), 0);
+            assert_eq!(accts[2].data_len(), 0);
+            assert_eq!(accts[2].owner, &system_program::ID);
+        }
+        assert_eq!(escrow_acc.lamports, 0);
+        assert_eq!(offer_acc.lamports, 0);
+        assert_eq!(offer_acc.owner, system_program::ID);
+        assert_eq!(offer_acc.data_len_header(), 0);
+        assert_eq!(buyer_acc.lamports, 5_000_000 + offer_price + offer_rent);
+    }
+
+    #[test]
+    fn accept_offer_splits_escrow_drains_to_zero_swaps_owner_and_blocks_expired_or_slippage() {
+        install_test_clock();
+        let pid = program_id();
+        let authority = off_curve_pda(b"ao-auth");
+        let burn_sink = off_curve_pda(b"ao-burn");
+        let treasury = off_curve_pda(b"ao-treasury");
+        let seller = off_curve_pda(b"ao-seller");
+        let buyer = off_curve_pda(b"ao-buyer");
+        let sys_id = system_program::ID;
+        let offer_price = 4_000_000_000u64;
+        let offer_rent = 1_614_720u64;
+
+        let (cfg_key, cfg_data) = make_config_bytes(&pid, authority, burn_sink, treasury, 8000, 0);
+        let (name_key, name_data) = make_root_record_bytes(&pid, b"alice", seller, seller);
+        let (offer_key, offer_data, escrow_key, _) = make_offer_bytes(&pid, &name_key, buyer, offer_price, 1_750_000_999);
+
+        let mut seller_acc = TestAccount::new(seller, sys_id, 1_000_000, &[], true, true, false);
+        let mut buyer_acc = TestAccount::new(buyer, sys_id, 500_000, &[], false, true, false);
+        let mut cfg_acc = TestAccount::new(cfg_key, pid, 2_000_000, &cfg_data, false, true, false);
+        let mut rec_acc = TestAccount::new(name_key, pid, 1_800_000, &name_data, false, true, false);
+        let mut offer_acc = TestAccount::new(offer_key, pid, offer_rent, &offer_data, false, true, false);
+        let mut escrow_acc = TestAccount::new(escrow_key, sys_id, offer_price, &[], false, true, false);
+        let mut burn_acc = TestAccount::new(burn_sink, sys_id, 0, &[], false, true, false);
+        let mut trs_acc = TestAccount::new(treasury, sys_id, 0, &[], false, true, false);
+        let mut sys_acc = TestAccount::new(sys_id, sys_id, 1, &[], false, false, true);
+
+        // Slippage rejected when min_price > offer.price.
+        {
+            let accts = vec![
+                seller_acc.as_account_info(),
+                buyer_acc.as_account_info(),
+                cfg_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                offer_acc.as_account_info(),
+                escrow_acc.as_account_info(),
+                burn_acc.as_account_info(),
+                trs_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &name_bound_ix(TAG_ACCEPT_OFFER, b"alice", offer_price + 1)),
+                Err(EdgeNamesError::SlippageExceeded.into())
+            );
+        }
+
+        // Expired offer rejected.
+        let (_, expired_offer_data, _, _) = make_offer_bytes(&pid, &name_key, buyer, offer_price, 1_750_000_122);
+        let mut expired_offer_acc = TestAccount::new(offer_key, pid, offer_rent, &expired_offer_data, false, true, false);
+        {
+            let accts = vec![
+                seller_acc.as_account_info(),
+                buyer_acc.as_account_info(),
+                cfg_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                expired_offer_acc.as_account_info(),
+                escrow_acc.as_account_info(),
+                burn_acc.as_account_info(),
+                trs_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &name_bound_ix(TAG_ACCEPT_OFFER, b"alice", offer_price)),
+                Err(EdgeNamesError::OfferExpired.into())
+            );
+        }
+
+        // Valid accept splits 4 PQSOL: 2.5% = 0.1 PQSOL (0.08 burn, 0.02 treasury), 3.9 PQSOL seller.
+        {
+            let accts = vec![
+                seller_acc.as_account_info(),
+                buyer_acc.as_account_info(),
+                cfg_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                offer_acc.as_account_info(),
+                escrow_acc.as_account_info(),
+                burn_acc.as_account_info(),
+                trs_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            process_instruction(&pid, &accts, &name_bound_ix(TAG_ACCEPT_OFFER, b"alice", offer_price)).unwrap();
+            assert_eq!(accts[4].lamports(), 0);
+            assert_eq!(accts[4].data_len(), 0);
+            assert_eq!(accts[4].owner, &system_program::ID);
+        }
+        assert_eq!(escrow_acc.lamports, 0);
+        assert_eq!(burn_acc.lamports, 80_000_000);
+        assert_eq!(trs_acc.lamports, 20_000_000);
+        assert_eq!(seller_acc.lamports, 1_000_000 + 3_900_000_000);
+        assert_eq!(buyer_acc.lamports, 500_000 + offer_rent);
+        assert_eq!(offer_acc.lamports, 0);
+        assert_eq!(offer_acc.owner, system_program::ID);
+        assert_eq!(offer_acc.data_len_header(), 0);
+        let sold = NameRecord::unpack(&rec_acc.data_buf[8..]).unwrap();
+        assert_eq!(sold.owner, buyer);
+        assert_eq!(sold.target, buyer);
+        assert_eq!(sold.updated_at, 1_750_000_123);
+        let cfg_after = NamesConfig::unpack(&cfg_acc.data_buf[8..]).unwrap();
+        assert_eq!(cfg_after.total_burned, 80_000_000);
     }
 }

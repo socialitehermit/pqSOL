@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import express from "express";
+import WebSocket from "ws";
+import { openDatabase, upsertPqTxArchive, upsertTxArchive } from "../src/db.js";
 import {
   ComputeBudgetProgram,
   Keypair,
@@ -34,6 +36,7 @@ import {
   V2_MAX_WIRE_BYTES,
   analyzeBlockPqMetrics,
   analyzeTransactionPqMetrics,
+  attachPqFirehoseWs,
   buildProtocolMatrix,
   createPqMetricsRouter,
 } from "../src/pq-metrics.js";
@@ -503,6 +506,245 @@ test("Express router serves tx-metrics (with .pq handles), block-metrics, and pr
     assert.equal(matJson.protocolCount, 9);
     assert.equal(matJson.protocols.length, 9);
   } finally {
+    await srv.close();
+  }
+});
+
+test("GET /api/pq/token-holders/:mint returns top holders with pctOfSupply, uiAmount, and .pq handles", async () => {
+  const mint = Keypair.generate().publicKey;
+  const aliceOwner = deriveMlDsa44Keypair(Buffer.alloc(32, 0x61)).address;
+  const bobOwner = Keypair.generate().publicKey;
+  const aliceAta = Keypair.generate().publicKey;
+  const bobAta = Keypair.generate().publicKey;
+
+  const makeSplRaw = (m, owner, amount) => {
+    const b = Buffer.alloc(165);
+    m.toBuffer().copy(b, 0);
+    owner.toBuffer().copy(b, 32);
+    b.writeBigUInt64LE(BigInt(amount), 64);
+    return b;
+  };
+
+  const rootRec = makeRootNameAccount("alice", aliceOwner, aliceOwner);
+  const revRec = makeReverseNameAccount(aliceOwner, "alice");
+  const accountMap = new Map([
+    [aliceAta.toBase58(), { owner: TOKEN_PROGRAM_ID, lamports: 2_039_280, data: makeSplRaw(mint, aliceOwner, 750_000_000n) }],
+    [bobAta.toBase58(), { owner: TOKEN_PROGRAM_ID, lamports: 2_039_280, data: makeSplRaw(mint, bobOwner, 250_000_000n) }],
+    [rootRec.pda.toBase58(), rootRec.info],
+    [revRec.pda.toBase58(), revRec.info],
+  ]);
+
+  const mockRpc = {
+    async getTokenLargestAccounts(m) {
+      assert.equal(m.toBase58(), mint.toBase58());
+      return {
+        value: [
+          { address: aliceAta.toBase58(), amount: "750000000", decimals: 6, uiAmount: 750, uiAmountString: "750" },
+          { address: bobAta.toBase58(), amount: "250000000", decimals: 6, uiAmount: 250, uiAmountString: "250" },
+        ],
+      };
+    },
+    async getTokenSupply(m) {
+      assert.equal(m.toBase58(), mint.toBase58());
+      return {
+        value: { amount: "1000000000", decimals: 6, uiAmount: 1000, uiAmountString: "1000" },
+      };
+    },
+    async getMultipleAccountsInfo(keys) {
+      return keys.map((k) => accountMap.get(k.toBase58()) ?? null);
+    },
+  };
+
+  const srv = await startServer(createPqMetricsRouter({ rpc: mockRpc, programIds: PROGRAM_IDS }));
+  try {
+    const res = await fetch(`${srv.url}/api/pq/token-holders/${mint.toBase58()}`);
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.mint, mint.toBase58());
+    assert.equal(json.supply.amount, "1000000000");
+    assert.equal(json.holderCount, 2);
+    assert.equal(json.holders[0].rank, 1);
+    assert.equal(json.holders[0].owner, aliceOwner.toBase58());
+    assert.equal(json.holders[0].handle, "alice.pq");
+    assert.equal(json.holders[0].uiAmount, 750);
+    assert.equal(json.holders[0].pctOfSupply, 75);
+    assert.equal(json.holders[1].handle, null);
+    assert.equal(json.holders[1].pctOfSupply, 25);
+
+    assert.equal((await fetch(`${srv.url}/api/pq/token-holders/invalid-mint`)).status, 400);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("GET /api/pq/program-stats handles missing db gracefully and aggregates tx_archive + pq_tx_archive", async () => {
+  // 1. Backward-compatible without db
+  const noDbSrv = await startServer(createPqMetricsRouter({ rpc: {}, programIds: PROGRAM_IDS }));
+  try {
+    const res = await fetch(`${noDbSrv.url}/api/pq/program-stats`);
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.hasDb, false);
+    assert.equal(json.totalTxs, 0);
+    assert.deepEqual(json.programs, []);
+  } finally {
+    await noDbSrv.close();
+  }
+
+  // 2. With populated in-memory sqlite db
+  const db = openDatabase(":memory:");
+  try {
+    upsertTxArchive(
+      {
+        signature: "aa".repeat(32),
+        slot: 10,
+        version: "2",
+        isPostQuantum: true,
+        summary: { programs: [AMM_PID.toBase58()], wireBytes: 4200 },
+      },
+      db,
+    );
+    upsertTxArchive(
+      {
+        signature: "legacySig123",
+        slot: 11,
+        version: "0",
+        isPostQuantum: false,
+        summary: { programs: [AMM_PID.toBase58()] },
+      },
+      db,
+    );
+    // Duplicate txid already in tx_archive (must NOT double count tx total)
+    upsertPqTxArchive(
+      {
+        txid: "aa".repeat(32),
+        slot: 10,
+        wireBytes: 4200,
+        wireBase64: "AA==",
+        summary: { programs: [AMM_PID.toBase58()] },
+      },
+      db,
+    );
+    // Unique V2 tx only in pq_tx_archive
+    upsertPqTxArchive(
+      {
+        txid: "bb".repeat(32),
+        slot: 12,
+        wireBytes: 4000,
+        wireBase64: "AA==",
+        summary: { programs: [NAMES_PID.toBase58()] },
+      },
+      db,
+    );
+
+    const srv = await startServer(createPqMetricsRouter({ rpc: {}, programIds: PROGRAM_IDS, db }));
+    try {
+      const res = await fetch(`${srv.url}/api/pq/program-stats`);
+      assert.equal(res.status, 200);
+      const json = await res.json();
+      assert.equal(json.hasDb, true);
+      assert.equal(json.totalTxs, 3);
+      assert.equal(json.totalVerifiedV2Txs, 2);
+      assert.equal(json.v2AdoptionPct, 66.67);
+      assert.equal(json.avgV2WireBytes, 4100);
+      const amm = json.programs.find((p) => p.program === "edge-amm");
+      assert.ok(amm);
+      assert.equal(amm.totalTxs, 2);
+      assert.equal(amm.v2Txs, 1);
+      assert.equal(amm.v2AdoptionPct, 50);
+      assert.equal(amm.avgV2WireBytes, 4200);
+      const names = json.programs.find((p) => p.program === "edge-names");
+      assert.ok(names);
+      assert.equal(names.totalTxs, 1);
+      assert.equal(names.v2Txs, 1);
+      assert.equal(names.v2AdoptionPct, 100);
+      assert.equal(names.avgV2WireBytes, 4000);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("attachPqFirehoseWs streams live finalized slot & block-metrics only on /ws/explorer", async () => {
+  const k0 = Keypair.generate().publicKey.toBase58();
+  const sampleV2Tx = {
+    version: 2,
+    meta: { computeUnitsConsumed: 42_000 },
+    typedSignatures: [{ scheme: "ml-dsa-44" }],
+    transaction: {
+      signatures: ["cc".repeat(32)],
+      message: {
+        header: { numRequiredSignatures: 1, numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: 1 },
+        staticAccountKeys: [k0, SystemProgram.programId.toBase58()],
+        compiledInstructions: [{ programIdIndex: 1, accountKeyIndexes: [0], data: base58Encode(Buffer.from([2, 0, 0, 0])) }],
+      },
+    },
+  };
+
+  let slotSeq = 500;
+  const mockRpc = {
+    async getSlot() {
+      slotSeq += 1;
+      return slotSeq;
+    },
+    async getBlock(slot) {
+      return { parentSlot: slot - 1, transactions: [sampleV2Tx] };
+    },
+  };
+
+  const srv = await startServer(createPqMetricsRouter({ rpc: mockRpc, programIds: PROGRAM_IDS }));
+  const wsPort = srv.server.address().port;
+  const firehose = attachPqFirehoseWs(srv.server, {
+    rpc: mockRpc,
+    intervalMs: 120,
+    programIds: PROGRAM_IDS,
+  });
+
+  try {
+    const frame = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${wsPort}/ws/explorer`);
+      const timeout = setTimeout(() => {
+        ws.terminate();
+        reject(new Error("timed out waiting for firehose frame"));
+      }, 3000);
+      ws.on("message", (raw) => {
+        clearTimeout(timeout);
+        const parsed = JSON.parse(raw.toString("utf8"));
+        ws.close();
+        resolve(parsed);
+      });
+      ws.on("error", (err) => {
+        clearTimeout(timeout);
+        reject(err);
+      });
+    });
+
+    assert.equal(frame.type, "block-metrics");
+    assert.ok(frame.slot >= 501);
+    assert.equal(frame.metrics.txCount, 1);
+    assert.equal(frame.metrics.mlDsaTxCount, 1);
+    assert.equal(frame.metrics.totalComputeUnits, 42_000);
+
+    // Non-matching upgrade path must NOT be handled by /ws/explorer firehose
+    let nonMatchingUpgradeSawRequest = false;
+    const onOtherUpgrade = (req, socket) => {
+      if (req.url === "/ws/other") {
+        nonMatchingUpgradeSawRequest = true;
+        socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
+      }
+    };
+    srv.server.on("upgrade", onOtherUpgrade);
+    await new Promise((resolve) => {
+      const wsOther = new WebSocket(`ws://127.0.0.1:${wsPort}/ws/other`);
+      wsOther.on("error", () => resolve());
+      wsOther.on("unexpected-response", () => resolve());
+    });
+    srv.server.off("upgrade", onOtherUpgrade);
+    assert.equal(nonMatchingUpgradeSawRequest, true);
+  } finally {
+    firehose.close();
     await srv.close();
   }
 });

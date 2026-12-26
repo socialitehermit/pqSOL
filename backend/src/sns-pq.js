@@ -2,18 +2,32 @@ import express from "express";
 import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { resolveNamesProgramId } from "./config.js";
 import {
+  BPS_DENOMINATOR,
+  LAMPORTS_PER_EDGE,
   MAX_NAME_LEN,
+  NAMES_CONFIG_DISCRIMINATOR,
+  NAMES_CONFIG_SIZE,
   NAME_RECORD_DISCRIMINATOR,
   NAME_RECORD_SIZE,
   REVERSE_RECORD_DISCRIMINATOR,
   REVERSE_RECORD_SIZE,
   decodeNameRecord,
+  decodeNamesConfig,
   decodeReverseRecord,
   deriveNameRecordPda,
+  deriveNamesConfigPda,
   deriveReverseRecordPda,
   normalizePqName,
 } from "./names.js";
-import { httpError, toOptionalPublicKey, toPublicKey, wrap } from "./util.js";
+import {
+  base58Encode,
+  formatDecimal,
+  httpError,
+  parseU64,
+  toOptionalPublicKey,
+  toPublicKey,
+  wrap,
+} from "./util.js";
 
 /*
  * PQ SNS (Solana Name Service) protocol module for `edge-names` on PQSOL L1
@@ -25,24 +39,41 @@ import { httpError, toOptionalPublicKey, toPublicKey, wrap } from "./util.js";
  *   8 SetRecord        [8, domain_kind:u8, record_type:u8, val_len:u8, val]
  *   9 DeleteRecord     [9, record_type:u8]
  *  10 ClearReverse     [10]
+ *  11 ListName         [11, name_len:u8, name, price_lamports:u64, expires_at:i64]
+ *  12 CancelListing    [12, name_len:u8, name]
+ *  13 BuyListedName    [13, name_len:u8, name, max_price_lamports:u64]
+ *  14 MakeOffer        [14, name_len:u8, name, price_lamports:u64, expires_at:i64]
+ *  15 CancelOffer      [15, name_len:u8, name]
+ *  16 AcceptOffer      [16, name_len:u8, name, min_price_lamports:u64]
  *
  * Upstream reference: SolanaNameService/sns-sdk (SNS-IP-1 record types,
- * subdomain resolution, parent revoke/reassign, reverse lookup).
+ * subdomain resolution, parent revoke/reassign, reverse lookup) and
+ * on-chain `.pq` domain marketplace (fixed-price listings + escrowed offers,
+ * 2.5% fee with 80% burned / 20% treasury).
  * Zero `isOnCurve` checks anywhere — off-curve ML-DSA-44 PDAs are first-class.
  */
 
 export const SUBDOMAIN_DISCRIMINATOR = Buffer.from("PQSUB001", "ascii");
 export const PROFILE_RECORD_DISCRIMINATOR = Buffer.from("PQREC001", "ascii");
+export const LISTING_DISCRIMINATOR = Buffer.from("PQLST001", "ascii");
+export const OFFER_DISCRIMINATOR = Buffer.from("PQOFR001", "ascii");
 
 export const SUBDOMAIN_SIZE = 180;
 export const PROFILE_RECORD_SIZE = 216;
+export const LISTING_SIZE = 104;
+export const OFFER_SIZE = 104;
 
 export const SUBDOMAIN_SEED = Buffer.from("pq-sub", "utf8");
 export const PROFILE_RECORD_SEED = Buffer.from("pq-rec", "utf8");
+export const LISTING_SEED = Buffer.from("pq-listing", "utf8");
+export const OFFER_SEED = Buffer.from("pq-offer", "utf8");
+export const OFFER_ESCROW_SEED = Buffer.from("pq-offer-escrow", "utf8");
 
 export const MAX_RECORD_VALUE_LEN = 160;
 export const RECORD_TYPE_COUNT = 12;
 export const REVERSE_BATCH_MAX = 100;
+export const MARKETPLACE_FEE_BPS = 250;
+export const MIN_LISTING_PRICE_LAMPORTS = 1_000_000;
 
 export const DOMAIN_KIND_ROOT = 0;
 export const DOMAIN_KIND_SUB = 1;
@@ -52,6 +83,12 @@ export const TAG_UPDATE_SUBDOMAIN = 7;
 export const TAG_SET_RECORD = 8;
 export const TAG_DELETE_RECORD = 9;
 export const TAG_CLEAR_REVERSE = 10;
+export const TAG_LIST_NAME = 11;
+export const TAG_CANCEL_LISTING = 12;
+export const TAG_BUY_LISTED_NAME = 13;
+export const TAG_MAKE_OFFER = 14;
+export const TAG_CANCEL_OFFER = 15;
+export const TAG_ACCEPT_OFFER = 16;
 
 export const SNS_RECORD_TYPES = Object.freeze({
   0: "PQSOL",
@@ -218,6 +255,50 @@ export function deriveProfileRecordPda(programId, domainPda, recordType) {
   )[0];
 }
 
+/** Canonical NameListing PDA: `[b"pq-listing", name_pda]`. */
+export function deriveNameListingPda(programId, namePda) {
+  const programKey = toPublicKey(programId, "programId");
+  const nameKey = toPublicKey(namePda, "namePda");
+  return PublicKey.findProgramAddressSync(
+    [LISTING_SEED, nameKey.toBuffer()],
+    programKey,
+  )[0];
+}
+
+/** Canonical NameOffer PDA: `[b"pq-offer", name_pda, buyer]`. */
+export function deriveNameOfferPda(programId, namePda, buyer) {
+  const programKey = toPublicKey(programId, "programId");
+  const nameKey = toPublicKey(namePda, "namePda");
+  const buyerKey = toPublicKey(buyer, "buyer");
+  return PublicKey.findProgramAddressSync(
+    [OFFER_SEED, nameKey.toBuffer(), buyerKey.toBuffer()],
+    programKey,
+  )[0];
+}
+
+/** Canonical OfferEscrow PDA: `[b"pq-offer-escrow", name_pda, buyer]`. */
+export function deriveOfferEscrowPda(programId, namePda, buyer) {
+  const programKey = toPublicKey(programId, "programId");
+  const nameKey = toPublicKey(namePda, "namePda");
+  const buyerKey = toPublicKey(buyer, "buyer");
+  return PublicKey.findProgramAddressSync(
+    [OFFER_ESCROW_SEED, nameKey.toBuffer(), buyerKey.toBuffer()],
+    programKey,
+  )[0];
+}
+
+/** Matches on-chain `split_marketplace_fee` (2.5% total, split via `burnShareBps`). */
+export function splitMarketplaceFee(priceLamports, burnShareBps = 8000) {
+  const price = BigInt(priceLamports);
+  const bps = BigInt(burnShareBps);
+  const denom = BigInt(BPS_DENOMINATOR);
+  const totalFee = (price * BigInt(MARKETPLACE_FEE_BPS)) / denom;
+  const burnFee = (totalFee * bps) / denom;
+  const treasuryFee = totalFee - burnFee;
+  const sellerProceeds = price - totalFee;
+  return { totalFee, burnFee, treasuryFee, sellerProceeds };
+}
+
 function deriveDomainTarget(programKey, { domain, domainPda, domainKind }) {
   if (domain !== undefined && domain !== null && String(domain).trim() !== "") {
     const parsed = parsePqDomain(String(domain));
@@ -323,6 +404,45 @@ export function decodeProfileRecord(data) {
     valLen,
     value,
     bump: buffer[210],
+  };
+}
+
+/** Decodes the fixed 104-byte `NameListing` layout (`PQLST001`). */
+export function decodeNameListing(data) {
+  const buffer = toAccountBuffer(data);
+  if (!buffer || buffer.length < LISTING_SIZE) {
+    throw httpError(400, `NameListing must be at least ${LISTING_SIZE} bytes`);
+  }
+  if (!buffer.subarray(0, 8).equals(LISTING_DISCRIMINATOR)) {
+    throw httpError(400, "NameListing discriminator mismatch");
+  }
+  return {
+    namePda: decodePubkey(buffer, 8, "NameListing name_pda"),
+    seller: decodePubkey(buffer, 40, "NameListing seller"),
+    priceLamports: buffer.readBigUInt64LE(72),
+    createdAt: Number(buffer.readBigInt64LE(80)),
+    expiresAt: Number(buffer.readBigInt64LE(88)),
+    bump: buffer[96],
+  };
+}
+
+/** Decodes the fixed 104-byte `NameOffer` layout (`PQOFR001`). */
+export function decodeNameOffer(data) {
+  const buffer = toAccountBuffer(data);
+  if (!buffer || buffer.length < OFFER_SIZE) {
+    throw httpError(400, `NameOffer must be at least ${OFFER_SIZE} bytes`);
+  }
+  if (!buffer.subarray(0, 8).equals(OFFER_DISCRIMINATOR)) {
+    throw httpError(400, "NameOffer discriminator mismatch");
+  }
+  return {
+    namePda: decodePubkey(buffer, 8, "NameOffer name_pda"),
+    buyer: decodePubkey(buffer, 40, "NameOffer buyer"),
+    priceLamports: buffer.readBigUInt64LE(72),
+    createdAt: Number(buffer.readBigInt64LE(80)),
+    expiresAt: Number(buffer.readBigInt64LE(88)),
+    bump: buffer[96],
+    escrowBump: buffer[97],
   };
 }
 
@@ -598,6 +718,327 @@ export function decodeClearReverseIx(data) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Marketplace instruction encoders & decoders (Tags 11..=16)          */
+/* ------------------------------------------------------------------ */
+
+function parseRootName(nameOrDomain) {
+  const parsed = parsePqDomain(String(nameOrDomain ?? ""));
+  if (parsed.kind !== "root") {
+    throw httpError(400, "marketplace supports root .pq domains only");
+  }
+  return parsed.root;
+}
+
+function parseListingPrice(value, field = "priceLamports") {
+  const lamports = parseU64(value, field, { allowZero: false });
+  if (lamports < BigInt(MIN_LISTING_PRICE_LAMPORTS)) {
+    throw httpError(
+      400,
+      `${field} must be at least ${MIN_LISTING_PRICE_LAMPORTS} lamports (0.001 PQSOL)`,
+    );
+  }
+  return lamports;
+}
+
+function parseExpiresAt(value) {
+  if (value === undefined || value === null || value === "" || value === 0 || value === "0" || value === 0n) {
+    return 0n;
+  }
+  let n;
+  if (typeof value === "bigint") {
+    n = value;
+  } else if (typeof value === "number" && Number.isInteger(value)) {
+    n = BigInt(value);
+  } else if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    n = BigInt(value.trim());
+  } else {
+    throw httpError(400, "expiresAt must be 0 or a positive unix timestamp");
+  }
+  if (n < 0n || n > 0x7fffffffffffffffn) {
+    throw httpError(400, "expiresAt out of i64 range");
+  }
+  return n;
+}
+
+function encodePriceExpiryData(tag, name, priceLamports, expiresAt) {
+  const nameBuf = Buffer.from(name, "utf8");
+  const out = Buffer.alloc(1 + 1 + nameBuf.length + 8 + 8);
+  let off = 0;
+  out[off++] = tag;
+  out[off++] = nameBuf.length;
+  nameBuf.copy(out, off);
+  off += nameBuf.length;
+  out.writeBigUInt64LE(priceLamports, off);
+  off += 8;
+  out.writeBigInt64LE(expiresAt, off);
+  return out;
+}
+
+function decodePriceExpiryData(data, expectedTag) {
+  const buf = Buffer.from(data);
+  if (buf.length < 1 + 1 + 1 + 16 || buf[0] !== expectedTag) {
+    throw httpError(400, `invalid instruction data for tag ${expectedTag}`);
+  }
+  const nameLen = buf[1];
+  if (nameLen < 1 || nameLen > MAX_NAME_LEN || 2 + nameLen + 16 !== buf.length) {
+    throw httpError(400, "invalid name length in instruction data");
+  }
+  const name = normalizePqName(buf.subarray(2, 2 + nameLen).toString("utf8"));
+  const priceLamports = buf.readBigUInt64LE(2 + nameLen);
+  const expiresAt = Number(buf.readBigInt64LE(2 + nameLen + 8));
+  return { tag: expectedTag, name, priceLamports, expiresAt };
+}
+
+function encodeNameOnlyData(tag, name) {
+  const nameBuf = Buffer.from(name, "utf8");
+  const out = Buffer.alloc(2 + nameBuf.length);
+  out[0] = tag;
+  out[1] = nameBuf.length;
+  nameBuf.copy(out, 2);
+  return out;
+}
+
+function decodeNameOnlyData(data, expectedTag) {
+  const buf = Buffer.from(data);
+  if (buf.length < 3 || buf[0] !== expectedTag) {
+    throw httpError(400, `invalid instruction data for tag ${expectedTag}`);
+  }
+  const nameLen = buf[1];
+  if (nameLen < 1 || nameLen > MAX_NAME_LEN || 2 + nameLen !== buf.length) {
+    throw httpError(400, "invalid name length in instruction data");
+  }
+  const name = normalizePqName(buf.subarray(2, 2 + nameLen).toString("utf8"));
+  return { tag: expectedTag, name };
+}
+
+function encodeNamePriceBoundData(tag, name, boundLamports) {
+  const nameBuf = Buffer.from(name, "utf8");
+  const out = Buffer.alloc(2 + nameBuf.length + 8);
+  out[0] = tag;
+  out[1] = nameBuf.length;
+  nameBuf.copy(out, 2);
+  out.writeBigUInt64LE(boundLamports, 2 + nameBuf.length);
+  return out;
+}
+
+function decodeNamePriceBoundData(data, expectedTag, field) {
+  const buf = Buffer.from(data);
+  if (buf.length < 1 + 1 + 1 + 8 || buf[0] !== expectedTag) {
+    throw httpError(400, `invalid instruction data for tag ${expectedTag}`);
+  }
+  const nameLen = buf[1];
+  if (nameLen < 1 || nameLen > MAX_NAME_LEN || 2 + nameLen + 8 !== buf.length) {
+    throw httpError(400, "invalid name length in instruction data");
+  }
+  const name = normalizePqName(buf.subarray(2, 2 + nameLen).toString("utf8"));
+  const bound = buf.readBigUInt64LE(2 + nameLen);
+  return { tag: expectedTag, name, [field]: bound };
+}
+
+/** Tag 11 `ListName`. */
+export function buildListNameIx({
+  programId,
+  seller,
+  name,
+  domain,
+  priceLamports,
+  expiresAt = 0,
+}) {
+  const programKey = toPublicKey(programId, "programId");
+  const sellerKey = toPublicKey(seller, "seller");
+  const rootName = parseRootName(name ?? domain);
+  const price = parseListingPrice(priceLamports, "priceLamports");
+  const expiry = parseExpiresAt(expiresAt);
+  const namePda = deriveNameRecordPda(programKey, rootName);
+  const listingPda = deriveNameListingPda(programKey, namePda);
+  return new TransactionInstruction({
+    programId: programKey,
+    keys: [
+      { pubkey: sellerKey, isSigner: true, isWritable: true },
+      { pubkey: namePda, isSigner: false, isWritable: false },
+      { pubkey: listingPda, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: encodePriceExpiryData(TAG_LIST_NAME, rootName, price, expiry),
+  });
+}
+
+export function decodeListNameIx(data) {
+  return decodePriceExpiryData(data, TAG_LIST_NAME);
+}
+
+/** Tag 12 `CancelListing`. */
+export function buildCancelListingIx({ programId, signer, name, domain }) {
+  const programKey = toPublicKey(programId, "programId");
+  const signerKey = toPublicKey(signer, "signer");
+  const rootName = parseRootName(name ?? domain);
+  const namePda = deriveNameRecordPda(programKey, rootName);
+  const listingPda = deriveNameListingPda(programKey, namePda);
+  return new TransactionInstruction({
+    programId: programKey,
+    keys: [
+      { pubkey: signerKey, isSigner: true, isWritable: true },
+      { pubkey: namePda, isSigner: false, isWritable: false },
+      { pubkey: listingPda, isSigner: false, isWritable: true },
+    ],
+    data: encodeNameOnlyData(TAG_CANCEL_LISTING, rootName),
+  });
+}
+
+export function decodeCancelListingIx(data) {
+  return decodeNameOnlyData(data, TAG_CANCEL_LISTING);
+}
+
+/** Tag 13 `BuyListedName`. */
+export function buildBuyListedNameIx({
+  programId,
+  buyer,
+  seller,
+  burnSink,
+  treasury,
+  name,
+  domain,
+  maxPriceLamports,
+}) {
+  const programKey = toPublicKey(programId, "programId");
+  const buyerKey = toPublicKey(buyer, "buyer");
+  const sellerKey = toPublicKey(seller, "seller");
+  const burnSinkKey = toPublicKey(burnSink, "burnSink");
+  const treasuryKey = toPublicKey(treasury, "treasury");
+  const rootName = parseRootName(name ?? domain);
+  const maxPrice = parseListingPrice(maxPriceLamports, "maxPriceLamports");
+  if (buyerKey.equals(sellerKey)) {
+    throw httpError(400, "buyer cannot be the seller");
+  }
+  const configPda = deriveNamesConfigPda(programKey);
+  const namePda = deriveNameRecordPda(programKey, rootName);
+  const listingPda = deriveNameListingPda(programKey, namePda);
+  return new TransactionInstruction({
+    programId: programKey,
+    keys: [
+      { pubkey: buyerKey, isSigner: true, isWritable: true },
+      { pubkey: sellerKey, isSigner: false, isWritable: true },
+      { pubkey: configPda, isSigner: false, isWritable: true },
+      { pubkey: namePda, isSigner: false, isWritable: true },
+      { pubkey: listingPda, isSigner: false, isWritable: true },
+      { pubkey: burnSinkKey, isSigner: false, isWritable: true },
+      { pubkey: treasuryKey, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: encodeNamePriceBoundData(TAG_BUY_LISTED_NAME, rootName, maxPrice),
+  });
+}
+
+export function decodeBuyListedNameIx(data) {
+  return decodeNamePriceBoundData(data, TAG_BUY_LISTED_NAME, "maxPriceLamports");
+}
+
+/** Tag 14 `MakeOffer`. */
+export function buildMakeOfferIx({
+  programId,
+  buyer,
+  name,
+  domain,
+  priceLamports,
+  expiresAt = 0,
+}) {
+  const programKey = toPublicKey(programId, "programId");
+  const buyerKey = toPublicKey(buyer, "buyer");
+  const rootName = parseRootName(name ?? domain);
+  const price = parseListingPrice(priceLamports, "priceLamports");
+  const expiry = parseExpiresAt(expiresAt);
+  const namePda = deriveNameRecordPda(programKey, rootName);
+  const offerPda = deriveNameOfferPda(programKey, namePda, buyerKey);
+  const escrowPda = deriveOfferEscrowPda(programKey, namePda, buyerKey);
+  return new TransactionInstruction({
+    programId: programKey,
+    keys: [
+      { pubkey: buyerKey, isSigner: true, isWritable: true },
+      { pubkey: namePda, isSigner: false, isWritable: false },
+      { pubkey: offerPda, isSigner: false, isWritable: true },
+      { pubkey: escrowPda, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: encodePriceExpiryData(TAG_MAKE_OFFER, rootName, price, expiry),
+  });
+}
+
+export function decodeMakeOfferIx(data) {
+  return decodePriceExpiryData(data, TAG_MAKE_OFFER);
+}
+
+/** Tag 15 `CancelOffer`. */
+export function buildCancelOfferIx({ programId, buyer, name, domain }) {
+  const programKey = toPublicKey(programId, "programId");
+  const buyerKey = toPublicKey(buyer, "buyer");
+  const rootName = parseRootName(name ?? domain);
+  const namePda = deriveNameRecordPda(programKey, rootName);
+  const offerPda = deriveNameOfferPda(programKey, namePda, buyerKey);
+  const escrowPda = deriveOfferEscrowPda(programKey, namePda, buyerKey);
+  return new TransactionInstruction({
+    programId: programKey,
+    keys: [
+      { pubkey: buyerKey, isSigner: true, isWritable: true },
+      { pubkey: namePda, isSigner: false, isWritable: false },
+      { pubkey: offerPda, isSigner: false, isWritable: true },
+      { pubkey: escrowPda, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: encodeNameOnlyData(TAG_CANCEL_OFFER, rootName),
+  });
+}
+
+export function decodeCancelOfferIx(data) {
+  return decodeNameOnlyData(data, TAG_CANCEL_OFFER);
+}
+
+/** Tag 16 `AcceptOffer`. */
+export function buildAcceptOfferIx({
+  programId,
+  seller,
+  buyer,
+  burnSink,
+  treasury,
+  name,
+  domain,
+  minPriceLamports,
+}) {
+  const programKey = toPublicKey(programId, "programId");
+  const sellerKey = toPublicKey(seller, "seller");
+  const buyerKey = toPublicKey(buyer, "buyer");
+  const burnSinkKey = toPublicKey(burnSink, "burnSink");
+  const treasuryKey = toPublicKey(treasury, "treasury");
+  const rootName = parseRootName(name ?? domain);
+  const minPrice = parseListingPrice(minPriceLamports, "minPriceLamports");
+  if (sellerKey.equals(buyerKey)) {
+    throw httpError(400, "seller cannot accept their own offer");
+  }
+  const configPda = deriveNamesConfigPda(programKey);
+  const namePda = deriveNameRecordPda(programKey, rootName);
+  const offerPda = deriveNameOfferPda(programKey, namePda, buyerKey);
+  const escrowPda = deriveOfferEscrowPda(programKey, namePda, buyerKey);
+  return new TransactionInstruction({
+    programId: programKey,
+    keys: [
+      { pubkey: sellerKey, isSigner: true, isWritable: true },
+      { pubkey: buyerKey, isSigner: false, isWritable: true },
+      { pubkey: configPda, isSigner: false, isWritable: true },
+      { pubkey: namePda, isSigner: false, isWritable: true },
+      { pubkey: offerPda, isSigner: false, isWritable: true },
+      { pubkey: escrowPda, isSigner: false, isWritable: true },
+      { pubkey: burnSinkKey, isSigner: false, isWritable: true },
+      { pubkey: treasuryKey, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: encodeNamePriceBoundData(TAG_ACCEPT_OFFER, rootName, minPrice),
+  });
+}
+
+export function decodeAcceptOfferIx(data) {
+  return decodeNamePriceBoundData(data, TAG_ACCEPT_OFFER, "minPriceLamports");
+}
+
+/* ------------------------------------------------------------------ */
 /* RPC helpers + resolvers                                             */
 /* ------------------------------------------------------------------ */
 
@@ -853,6 +1294,220 @@ export async function reverseResolveBatch(rpc, programId, addresses) {
   return out;
 }
 
+async function fetchProgramAccounts(rpc, programKey, filters) {
+  if (!rpc || typeof rpc.getProgramAccounts !== "function") {
+    throw httpError(503, "RPC getProgramAccounts unavailable");
+  }
+  const res = await rpc.getProgramAccounts(programKey, { filters, commitment: "confirmed" });
+  return Array.isArray(res) ? res : [];
+}
+
+async function fetchNamesConfig(rpc, programKey) {
+  const configPda = deriveNamesConfigPda(programKey);
+  const infos = await fetchMultipleAccounts(rpc, [configPda]);
+  const info = infos[0];
+  if (!info || !ownerMatches(info, programKey)) {
+    throw httpError(503, "NamesConfig account not found on-chain");
+  }
+  return decodeNamesConfig(info.data);
+}
+
+async function safeReverseMap(rpc, programKey, addresses) {
+  const unique = [...new Set(addresses.filter(Boolean))];
+  if (!unique.length) return {};
+  const out = {};
+  for (let i = 0; i < unique.length; i += REVERSE_BATCH_MAX) {
+    const chunk = unique.slice(i, i + REVERSE_BATCH_MAX);
+    try {
+      Object.assign(out, await reverseResolveBatch(rpc, programKey, chunk));
+    } catch {
+      // Best-effort handle annotation; never fail marketplace reads on reverse miss.
+    }
+  }
+  return out;
+}
+
+/** Discovers & decodes active `PQLST001` listings annotated with name, seller handle & expiry. */
+export async function listActiveMarketplaceListings(
+  rpc,
+  programId,
+  { nowSec = Math.floor(Date.now() / 1000), includeExpired = false, sort = "recent" } = {},
+) {
+  const programKey = toPublicKey(programId, "programId");
+  const rawAccounts = await fetchProgramAccounts(rpc, programKey, [
+    { dataSize: LISTING_SIZE },
+    { memcmp: { offset: 0, bytes: base58Encode(LISTING_DISCRIMINATOR) } },
+  ]);
+
+  const decoded = [];
+  for (const item of rawAccounts) {
+    const account = item?.account ?? item;
+    if (!account || !ownerMatches(account, programKey)) continue;
+    let listing;
+    try {
+      listing = decodeNameListing(account.data);
+    } catch {
+      continue;
+    }
+    const expired = listing.expiresAt !== 0 && nowSec > listing.expiresAt;
+    if (expired && !includeExpired) continue;
+    const pubkeyText = item?.pubkey ? toPublicKey(item.pubkey, "listingPda").toBase58() : null;
+    decoded.push({ listingPda: pubkeyText, expired, ...listing });
+  }
+  if (!decoded.length) return [];
+
+  const nameInfos = await fetchMultipleAccounts(
+    rpc,
+    decoded.map((d) => new PublicKey(d.namePda)),
+  );
+  const active = [];
+  for (let i = 0; i < decoded.length; i += 1) {
+    const d = decoded[i];
+    const info = nameInfos[i];
+    if (!info || !ownerMatches(info, programKey)) continue;
+    let rec;
+    try {
+      rec = decodeNameRecord(info.data);
+    } catch {
+      continue;
+    }
+    const stale = rec.owner !== d.seller;
+    if (stale) continue;
+    const expectedListingPda = deriveNameListingPda(programKey, new PublicKey(d.namePda)).toBase58();
+    if (d.listingPda && d.listingPda !== expectedListingPda) continue;
+    active.push({
+      listingPda: d.listingPda ?? expectedListingPda,
+      namePda: d.namePda,
+      name: rec.name,
+      fqdn: `${rec.name}.pq`,
+      seller: d.seller,
+      priceLamports: d.priceLamports.toString(),
+      pricePqsol: formatDecimal(d.priceLamports, 9),
+      createdAt: d.createdAt,
+      expiresAt: d.expiresAt,
+      expired: d.expired,
+      bump: d.bump,
+      _priceBig: d.priceLamports,
+    });
+  }
+  if (!active.length) return [];
+
+  const sellerHandles = await safeReverseMap(
+    rpc,
+    programKey,
+    active.map((a) => a.seller),
+  );
+  const result = active.map(({ _priceBig, ...rest }) => ({
+    ...rest,
+    sellerHandle: sellerHandles[rest.seller] ?? null,
+    _priceBig,
+  }));
+
+  if (sort === "price_asc") {
+    result.sort((a, b) => (a._priceBig < b._priceBig ? -1 : a._priceBig > b._priceBig ? 1 : 0));
+  } else if (sort === "price_desc") {
+    result.sort((a, b) => (a._priceBig > b._priceBig ? -1 : a._priceBig < b._priceBig ? 1 : 0));
+  } else {
+    result.sort((a, b) => b.createdAt - a.createdAt);
+  }
+  return result.map(({ _priceBig, ...rest }) => rest);
+}
+
+/** Lists active `PQOFR001` offers for a root `.pq` domain with escrow balance & buyer handle. */
+export async function listMarketplaceOffersForDomain(
+  rpc,
+  programId,
+  domainText,
+  { nowSec = Math.floor(Date.now() / 1000), includeExpired = false } = {},
+) {
+  const programKey = toPublicKey(programId, "programId");
+  const rootName = parseRootName(domainText);
+  const namePda = deriveNameRecordPda(programKey, rootName);
+  const namePdaText = namePda.toBase58();
+
+  const [nameInfos, rawOffers] = await Promise.all([
+    fetchMultipleAccounts(rpc, [namePda]),
+    fetchProgramAccounts(rpc, programKey, [
+      { dataSize: OFFER_SIZE },
+      { memcmp: { offset: 0, bytes: base58Encode(OFFER_DISCRIMINATOR) } },
+      { memcmp: { offset: 8, bytes: namePdaText } },
+    ]),
+  ]);
+
+  let owner = null;
+  if (nameInfos[0] && ownerMatches(nameInfos[0], programKey)) {
+    try {
+      const rec = decodeNameRecord(nameInfos[0].data);
+      if (rec.name === rootName) owner = rec.owner;
+    } catch {
+      owner = null;
+    }
+  }
+
+  const decoded = [];
+  for (const item of rawOffers) {
+    const account = item?.account ?? item;
+    if (!account || !ownerMatches(account, programKey)) continue;
+    let offer;
+    try {
+      offer = decodeNameOffer(account.data);
+    } catch {
+      continue;
+    }
+    if (offer.namePda !== namePdaText) continue;
+    const expired = offer.expiresAt !== 0 && nowSec > offer.expiresAt;
+    if (expired && !includeExpired) continue;
+    const buyerKey = new PublicKey(offer.buyer);
+    const expectedOfferPda = deriveNameOfferPda(programKey, namePda, buyerKey).toBase58();
+    const pubkeyText = item?.pubkey ? toPublicKey(item.pubkey, "offerPda").toBase58() : expectedOfferPda;
+    if (pubkeyText !== expectedOfferPda) continue;
+    const escrowPda = deriveOfferEscrowPda(programKey, namePda, buyerKey);
+    decoded.push({ offerPda: pubkeyText, escrowPda, expired, ...offer });
+  }
+
+  if (!decoded.length) {
+    return { name: rootName, fqdn: `${rootName}.pq`, namePda: namePdaText, owner, offers: [] };
+  }
+
+  const [escrowInfos, buyerHandles] = await Promise.all([
+    fetchMultipleAccounts(
+      rpc,
+      decoded.map((d) => d.escrowPda),
+    ),
+    safeReverseMap(
+      rpc,
+      programKey,
+      decoded.map((d) => d.buyer),
+    ),
+  ]);
+
+  const offers = decoded
+    .map((d, i) => {
+      const escrowLamports = BigInt(escrowInfos[i]?.lamports ?? 0);
+      return {
+        offerPda: d.offerPda,
+        escrowPda: d.escrowPda.toBase58(),
+        escrowLamports: escrowLamports.toString(),
+        funded: escrowLamports >= d.priceLamports,
+        namePda: d.namePda,
+        buyer: d.buyer,
+        buyerHandle: buyerHandles[d.buyer] ?? null,
+        priceLamports: d.priceLamports.toString(),
+        pricePqsol: formatDecimal(d.priceLamports, 9),
+        createdAt: d.createdAt,
+        expiresAt: d.expiresAt,
+        expired: d.expired,
+        bump: d.bump,
+        escrowBump: d.escrowBump,
+        _priceBig: d.priceLamports,
+      };
+    })
+    .sort((a, b) => (a._priceBig > b._priceBig ? -1 : a._priceBig < b._priceBig ? 1 : 0))
+    .map(({ _priceBig, ...rest }) => rest);
+
+  return { name: rootName, fqdn: `${rootName}.pq`, namePda: namePdaText, owner, offers };
+}
+
 /* ------------------------------------------------------------------ */
 /* Express router factory                                              */
 /* ------------------------------------------------------------------ */
@@ -893,12 +1548,16 @@ export function createSnsPqRouter({ rpc, programId } = {}) {
       maxNameLen: MAX_NAME_LEN,
       maxRecordValueLen: MAX_RECORD_VALUE_LEN,
       reverseBatchMax: REVERSE_BATCH_MAX,
+      marketplaceFeeBps: MARKETPLACE_FEE_BPS,
+      minListingPriceLamports: MIN_LISTING_PRICE_LAMPORTS,
       discriminators: {
-        namesConfig: { disc: "PQNAME01", size: 140 },
-        nameRecord: { disc: "PQNAME02", size: NAME_RECORD_SIZE },
-        reverseRecord: { disc: "PQNAME03", size: REVERSE_RECORD_SIZE },
+        namesConfig: { disc: NAMES_CONFIG_DISCRIMINATOR.toString("ascii"), size: NAMES_CONFIG_SIZE },
+        nameRecord: { disc: NAME_RECORD_DISCRIMINATOR.toString("ascii"), size: NAME_RECORD_SIZE },
+        reverseRecord: { disc: REVERSE_RECORD_DISCRIMINATOR.toString("ascii"), size: REVERSE_RECORD_SIZE },
         subdomainRecord: { disc: SUBDOMAIN_DISCRIMINATOR.toString("ascii"), size: SUBDOMAIN_SIZE },
         profileRecord: { disc: PROFILE_RECORD_DISCRIMINATOR.toString("ascii"), size: PROFILE_RECORD_SIZE },
+        nameListing: { disc: LISTING_DISCRIMINATOR.toString("ascii"), size: LISTING_SIZE },
+        nameOffer: { disc: OFFER_DISCRIMINATOR.toString("ascii"), size: OFFER_SIZE },
       },
       tags: {
         0: "InitNamesConfig",
@@ -912,6 +1571,12 @@ export function createSnsPqRouter({ rpc, programId } = {}) {
         8: "SetRecord",
         9: "DeleteRecord",
         10: "ClearReverse",
+        11: "ListName",
+        12: "CancelListing",
+        13: "BuyListedName",
+        14: "MakeOffer",
+        15: "CancelOffer",
+        16: "AcceptOffer",
       },
       recordTypes: SNS_RECORD_TYPES,
       records: SNS_RECORD_SPECS,
@@ -978,6 +1643,98 @@ export function createSnsPqRouter({ rpc, programId } = {}) {
           break;
         default:
           throw httpError(400, `unknown SNS build action: ${action}`);
+      }
+      res.json(serializeInstruction(action, tag, ix));
+    }),
+  );
+
+  router.get(
+    "/api/sns/marketplace/listings",
+    wrap(async (req, res) => {
+      const programKey = getProgramKey();
+      const includeExpired = req.query.includeExpired === "1" || req.query.includeExpired === "true";
+      const sort = typeof req.query.sort === "string" ? req.query.sort.trim().toLowerCase() : "recent";
+      const listings = await listActiveMarketplaceListings(rpc, programKey, {
+        includeExpired,
+        sort,
+      });
+      res.json({
+        feeBps: MARKETPLACE_FEE_BPS,
+        minPriceLamports: String(MIN_LISTING_PRICE_LAMPORTS),
+        count: listings.length,
+        listings,
+      });
+    }),
+  );
+
+  router.get(
+    "/api/sns/marketplace/offers/:domain",
+    wrap(async (req, res) => {
+      const programKey = getProgramKey();
+      const includeExpired = req.query.includeExpired === "1" || req.query.includeExpired === "true";
+      const result = await listMarketplaceOffersForDomain(rpc, programKey, req.params.domain, {
+        includeExpired,
+      });
+      res.json({
+        feeBps: MARKETPLACE_FEE_BPS,
+        minPriceLamports: String(MIN_LISTING_PRICE_LAMPORTS),
+        count: result.offers.length,
+        ...result,
+      });
+    }),
+  );
+
+  router.post(
+    "/api/sns/marketplace/build/:action",
+    express.json({ limit: "32kb" }),
+    wrap(async (req, res) => {
+      const programKey = getProgramKey();
+      const action = String(req.params.action || "").trim().toLowerCase();
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+
+      let ix;
+      let tag;
+      switch (action) {
+        case "list":
+          tag = TAG_LIST_NAME;
+          ix = buildListNameIx({ programId: programKey, ...body });
+          break;
+        case "cancel-listing":
+          tag = TAG_CANCEL_LISTING;
+          ix = buildCancelListingIx({ programId: programKey, ...body });
+          break;
+        case "buy": {
+          tag = TAG_BUY_LISTED_NAME;
+          let { burnSink, treasury } = body;
+          if (!burnSink || !treasury) {
+            const cfg = await fetchNamesConfig(rpc, programKey);
+            burnSink = burnSink ?? cfg.burnSink;
+            treasury = treasury ?? cfg.treasury;
+          }
+          ix = buildBuyListedNameIx({ programId: programKey, ...body, burnSink, treasury });
+          break;
+        }
+        case "make-offer":
+          tag = TAG_MAKE_OFFER;
+          ix = buildMakeOfferIx({ programId: programKey, ...body });
+          break;
+        case "cancel-offer":
+          tag = TAG_CANCEL_OFFER;
+          ix = buildCancelOfferIx({ programId: programKey, ...body });
+          break;
+        case "accept-offer": {
+          tag = TAG_ACCEPT_OFFER;
+          let { burnSink, treasury } = body;
+          if (!burnSink || !treasury) {
+            const cfg = await fetchNamesConfig(rpc, programKey);
+            burnSink = burnSink ?? cfg.burnSink;
+            treasury = treasury ?? cfg.treasury;
+          }
+          ix = buildAcceptOfferIx({ programId: programKey, ...body, burnSink, treasury });
+          break;
+        }
+        default:
+          throw httpError(400, `unknown marketplace build action: ${action}`);
       }
       res.json(serializeInstruction(action, tag, ix));
     }),

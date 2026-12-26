@@ -13,6 +13,13 @@ import {
   verifyMlDsa44TypedSignature,
 } from "../src/pq.js";
 import {
+  AIRDROP_LEAF_PREFIX,
+  AIRDROP_NODE_PREFIX,
+  CLAIM_STATUS_ACCOUNT_SIZE,
+  DISTRIBUTOR_ACCOUNT_SIZE,
+  FLAG_AUTO_WITHDRAW,
+  MAX_CRANK_BOUNTY_LAMPORTS,
+  MAX_PROOF_DEPTH,
   NATIVE_MINT,
   STREAM_ACCOUNT_SIZE,
   STREAM_DISCRIMINATOR,
@@ -20,24 +27,42 @@ import {
   STREAM_STATUS,
   STREAM_TAGS,
   V2_MAX_WIRE_BYTES,
+  buildAirdropMerkleTree,
+  buildBatchCreateStreamInstructions,
   buildCancelStreamInstruction,
+  buildClaimAirdropInstruction,
+  buildClawbackAirdropInstruction,
+  buildCrankWithdrawStreamInstruction,
+  buildCreateAirdropInstruction,
   buildCreateStreamInstruction,
   buildTogglePauseStreamInstruction,
   buildTopupStreamInstruction,
   buildTransferStreamInstruction,
   buildWithdrawStreamInstruction,
+  computeAirdropLeafHash,
+  computeCrankBounty,
   computeEndTime,
   computeUnlockedAmount,
   computeVestedPct,
   computeWithdrawableAmount,
   createStreamsRouter,
+  decodeClaimStatus,
+  decodeDistributorAccount,
   decodeStreamAccount,
   decodeStreamInstruction,
+  deriveAirdropPda,
+  deriveAirdropVaultAta,
+  deriveAirdropVaultPda,
+  deriveClaimStatusPda,
   deriveStreamPda,
   deriveStreamVaultAta,
   deriveStreamVaultPda,
+  encodeClaimStatus,
+  encodeDistributorAccount,
   encodeStreamAccount,
+  findCrankableStreams,
   measureStreamWireSizes,
+  verifyAirdropMerkleProof,
 } from "../src/streams.js";
 
 function u64le(value) {
@@ -133,7 +158,7 @@ test("StreamAccount binary layout is exact 261 bytes and matches Rust offsets", 
   assert.throws(() => decodeStreamAccount(badDisc), /discriminator/i);
   assert.throws(() => decodeStreamAccount(raw.subarray(0, 260)), /261/);
   const badFlags = Buffer.from(raw);
-  badFlags[176] = 64;
+  badFlags[176] = 128;
   assert.throws(() => decodeStreamAccount(badFlags), /flag/i);
   const badStatus = Buffer.from(raw);
   badStatus[177] = 4;
@@ -519,6 +544,579 @@ test("Express router serves /spec, /address/:addr, /:streamPda, and /build/:acti
       body: "{}",
     });
     assert.equal(badRes.status, 400);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("FLAG_AUTO_WITHDRAW, CrankWithdrawStream (Tag 9), bounty math, and findCrankableStreams", async () => {
+  assert.equal(FLAG_AUTO_WITHDRAW, 64);
+  assert.equal(STREAM_FLAGS.AUTO_WITHDRAW, 64);
+  assert.equal(STREAM_FLAGS.ALL, 127);
+
+  const programId = Keypair.generate().publicKey;
+  const sender = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x41)).address;
+  const recipient = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x42)).address;
+  const cranker = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x43)).address;
+  const mint = Keypair.generate().publicKey;
+
+  // Encode/decode autoWithdraw flag in StreamAccount
+  const s = makeSampleStream({
+    sender,
+    recipient,
+    streamId: 10n,
+    flags: FLAG_AUTO_WITHDRAW | STREAM_FLAGS.PAUSABLE,
+    depositedAmount: 100_000_000_000n,
+    cliffAmount: 50_000_000_000n,
+    amountPerPeriod: 5_000_000_000n,
+  });
+  const decoded = decodeStreamAccount(encodeStreamAccount(s));
+  assert.equal(decoded.autoWithdraw, true);
+  assert.equal(decoded.pausable, true);
+  assert.equal(decoded.canTopup, false);
+
+  // Bounty math matches Rust: min(withdrawable / 1000, 10_000_000), 0 on self-crank / SPL
+  assert.equal(computeCrankBounty(400n, { isNative: true, cranker, recipient }), 0n);
+  assert.equal(computeCrankBounty(5_000_000_000n, { isNative: true, cranker, recipient }), 5_000_000n);
+  assert.equal(
+    computeCrankBounty(50_000_000_000n, { isNative: true, cranker, recipient }),
+    MAX_CRANK_BOUNTY_LAMPORTS,
+  );
+  assert.equal(computeCrankBounty(50_000_000_000n, { isNative: true, cranker: recipient, recipient }), 0n);
+  assert.equal(computeCrankBounty(50_000_000_000n, { isNative: false, cranker, recipient }), 0n);
+
+  // Tag 9 native & SPL builders/decoders
+  const streamPda = deriveStreamPda(programId, sender, 10n);
+  const crankNative = buildCrankWithdrawStreamInstruction({
+    programId,
+    cranker,
+    recipient,
+    sender,
+    streamPda,
+  });
+  assert.equal(crankNative.keys.filter((k) => k.isSigner).length, 1);
+  assert.equal(decodeStreamInstruction(crankNative.data).tag, STREAM_TAGS.CRANK_WITHDRAW_STREAM);
+  assert.equal(decodeStreamInstruction(crankNative.data).action, "crank");
+
+  const crankSpl = buildCrankWithdrawStreamInstruction({
+    programId,
+    cranker,
+    recipient,
+    streamPda,
+    mint,
+  });
+  assert.equal(crankSpl.keys.length, 7);
+  assert.equal(crankSpl.keys[0].isSigner, true);
+
+  // findCrankableStreams filters to ACTIVE + FLAG_AUTO_WITHDRAW + withdrawable > 0
+  const crankableRaw = encodeStreamAccount(s);
+  const noAutoRaw = encodeStreamAccount(makeSampleStream({ sender, recipient, streamId: 11n, flags: STREAM_FLAGS.PAUSABLE }));
+  const pausedRaw = encodeStreamAccount(makeSampleStream({ sender, recipient, streamId: 12n, flags: FLAG_AUTO_WITHDRAW, status: STREAM_STATUS.PAUSED, pausedAt: 1120n }));
+  const notVestedRaw = encodeStreamAccount(makeSampleStream({ sender, recipient, streamId: 13n, flags: FLAG_AUTO_WITHDRAW }));
+
+  const mockRpc = {
+    async getProgramAccounts() {
+      return [
+        { pubkey: deriveStreamPda(programId, sender, 10n), account: { data: crankableRaw } },
+        { pubkey: deriveStreamPda(programId, sender, 11n), account: { data: noAutoRaw } },
+        { pubkey: deriveStreamPda(programId, sender, 12n), account: { data: pausedRaw } },
+        { pubkey: deriveStreamPda(programId, sender, 13n), account: { data: notVestedRaw } },
+      ];
+    },
+  };
+  // At 1125, stream 10 has cliff 50B + 2*5B = 60B withdrawable; stream 13 also vested at 1125!
+  const found = await findCrankableStreams(mockRpc, programId, 1125n);
+  assert.equal(found.length, 2);
+  assert.equal(found[0].streamId, "10");
+  assert.equal(found[0].estimatedCrankBounty, MAX_CRANK_BOUNTY_LAMPORTS.toString());
+  assert.equal(found[1].streamId, "13");
+  assert.equal(found[1].estimatedCrankBounty, "0");
+
+  // At 1050 (before cliff), zero crankable
+  assert.equal((await findCrankableStreams(mockRpc, programId, 1050n)).length, 0);
+});
+
+test("Batch payroll buildBatchCreateStreamInstructions shares defaults and totals", () => {
+  const programId = Keypair.generate().publicKey;
+  const sender = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x50)).address;
+  const r1 = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x51)).address;
+  const r2 = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x52)).address;
+
+  const batch = buildBatchCreateStreamInstructions({
+    programId,
+    sender,
+    defaults: {
+      periodSeconds: 86400n,
+      flags: FLAG_AUTO_WITHDRAW | STREAM_FLAGS.CANCEL_SENDER,
+      name: "Monthly Payroll",
+    },
+    streams: [
+      { streamId: 1n, recipient: r1, amountPerPeriod: 1000n, depositedAmount: 30000n },
+      { streamId: 2n, recipient: r2, amountPerPeriod: 2000n, depositedAmount: 60000n },
+    ],
+  });
+  assert.equal(batch.count, 2);
+  assert.equal(batch.totalDeposited, 90000n);
+  assert.equal(batch.items[0].instruction.keys.filter((k) => k.isSigner).length, 1);
+  assert.equal(decodeStreamInstruction(batch.items[0].instruction.data).autoWithdraw, true);
+  assert.equal(decodeStreamInstruction(batch.items[1].instruction.data).depositedAmount, 60000n);
+});
+
+test("DistributorAccount (184 B), ClaimStatus (64 B), PDAs, and JS<->Rust Merkle root parity", () => {
+  assert.equal(DISTRIBUTOR_ACCOUNT_SIZE, 184);
+  assert.equal(CLAIM_STATUS_ACCOUNT_SIZE, 64);
+  assert.equal(AIRDROP_LEAF_PREFIX.toString("utf8"), "PQSOL_AIRDROP_LEAF_V1");
+  assert.equal(AIRDROP_NODE_PREFIX.toString("utf8"), "PQSOL_AIRDROP_NODE_V1");
+
+  const programId = new PublicKey(Buffer.alloc(32, 9));
+  const creator = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x60)).address;
+  const distPda = deriveAirdropPda(programId, creator, 42n);
+  assert.ok(
+    distPda.equals(
+      PublicKey.findProgramAddressSync(
+        [Buffer.from("pq-airdrop"), creator.toBuffer(), u64le(42n)],
+        programId,
+      )[0],
+    ),
+  );
+  const vaultPda = deriveAirdropVaultPda(programId, distPda);
+  assert.ok(
+    vaultPda.equals(
+      PublicKey.findProgramAddressSync(
+        [Buffer.from("pq-airdrop-vault"), distPda.toBuffer()],
+        programId,
+      )[0],
+    ),
+  );
+  const claimPda = deriveClaimStatusPda(programId, distPda, 7n);
+  assert.ok(
+    claimPda.equals(
+      PublicKey.findProgramAddressSync(
+        [Buffer.from("pq-airdrop-claim"), distPda.toBuffer(), u64le(7n)],
+        programId,
+      )[0],
+    ),
+  );
+
+  // Exact JS <-> Rust cross-language test vector (asserted verbatim in airdrop.rs!)
+  const c1 = new PublicKey(Buffer.alloc(32, 1));
+  const c2 = new PublicKey(Buffer.alloc(32, 2));
+  const c3 = new PublicKey(Buffer.alloc(32, 3));
+  const tree = buildAirdropMerkleTree([
+    { index: 0, claimant: c1, amount: 250 },
+    { index: 1, claimant: c2, amount: 350 },
+    { index: 2, claimant: c3, amount: 400 },
+  ]);
+  assert.equal(
+    computeAirdropLeafHash(0, c1, 250).toString("hex"),
+    "7d3a70fa624ab50f622a8fac735ba4a33fe3dbe40a7a7474811c6ff35182c576",
+  );
+  assert.equal(
+    tree.rootHex,
+    "093ed0145149f8175f3e515f9e5439ca796467bae775c4a42779b93320cf3cbe",
+  );
+  assert.equal(tree.totalAmount, 1000n);
+  assert.equal(tree.numNodes, 3);
+
+  for (const p of tree.proofs) {
+    assert.equal(
+      verifyAirdropMerkleProof({
+        root: tree.root,
+        index: p.index,
+        claimant: p.claimant,
+        amount: p.amount,
+        proof: p.proof,
+      }),
+      true,
+    );
+  }
+  // Tampered amount / wrong claimant / wrong index rejected
+  assert.equal(
+    verifyAirdropMerkleProof({ root: tree.root, index: 0, claimant: c1, amount: 251, proof: tree.proofs[0].proof }),
+    false,
+  );
+  assert.equal(
+    verifyAirdropMerkleProof({ root: tree.root, index: 0, claimant: c2, amount: 250, proof: tree.proofs[0].proof }),
+    false,
+  );
+  assert.equal(
+    verifyAirdropMerkleProof({ root: tree.root, index: 1, claimant: c1, amount: 250, proof: tree.proofs[0].proof }),
+    false,
+  );
+
+  // DistributorAccount & ClaimStatus roundtrip
+  const distBuf = encodeDistributorAccount({
+    creator,
+    mint: NATIVE_MINT,
+    distributorId: 42n,
+    merkleRoot: tree.root,
+    maxTotalClaim: 1000n,
+    totalClaimed: 250n,
+    maxNumNodes: 3n,
+    numNodesClaimed: 1n,
+    startTs: 1000n,
+    endTs: 2000n,
+    clawbackTs: 2500n,
+    clawedBack: false,
+    bump: 254,
+    vaultBump: 253,
+  });
+  assert.equal(distBuf.length, 184);
+  const distDecoded = decodeDistributorAccount(distBuf);
+  assert.equal(distDecoded.merkleRootHex, tree.rootHex);
+  assert.equal(distDecoded.totalClaimed, 250n);
+  assert.equal(distDecoded.isNative, true);
+
+  const csBuf = encodeClaimStatus({ distributor: distPda, index: 0n, amount: 250n, claimedAt: 1500n });
+  assert.equal(csBuf.length, 64);
+  const csDecoded = decodeClaimStatus(csBuf);
+  assert.equal(csDecoded.distributor, distPda.toBase58());
+  assert.equal(csDecoded.amount, 250n);
+});
+
+test("Real signed V2 1-signer ML-DSA-44 16-depth & 20-depth ClaimAirdrop fit <= 4,928 B", async () => {
+  const { buildSignedV2Transaction } = await import("../src/pq.js");
+  const programId = Keypair.generate().publicKey;
+  const creatorKp = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x70));
+  const claimantKp = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x71));
+  const mint = Keypair.generate().publicKey;
+
+  const dist = buildCreateAirdropInstruction({
+    programId,
+    creator: creatorKp.address,
+    mint: NATIVE_MINT,
+    distributorId: 1n,
+    merkleRoot: Buffer.alloc(32, 0xaa),
+    maxTotalClaim: 1_000_000n,
+    maxNumNodes: 65536n,
+    startTs: 1000n,
+    endTs: 2000n,
+    clawbackTs: 3000n,
+  });
+  const distTx = buildSignedV2Transaction({
+    feePayer: creatorKp.address,
+    recentBlockhash: Buffer.alloc(32, 0x42),
+    instructions: [dist.instruction],
+    signers: [creatorKp],
+  });
+  assert.ok(distTx.wireBytes.length <= V2_MAX_WIRE_BYTES);
+
+  // 16-depth Merkle proof (65,536 recipients, 512 B proof)
+  const proof16 = Array.from({ length: 16 }, (_, i) => Buffer.alloc(32, i + 1));
+  const claim16Native = buildClaimAirdropInstruction({
+    programId,
+    claimant: claimantKp.address,
+    distributorPda: dist.distributorPda,
+    mint: NATIVE_MINT,
+    index: 42n,
+    amount: 500n,
+    proof: proof16,
+  });
+  const claim16NativeTx = buildSignedV2Transaction({
+    feePayer: claimantKp.address,
+    recentBlockhash: Buffer.alloc(32, 0x42),
+    instructions: [claim16Native.instruction],
+    signers: [claimantKp],
+  });
+  assert.equal(claim16Native.instruction.keys.filter((k) => k.isSigner).length, 1);
+  assert.ok(claim16NativeTx.wireBytes.length <= V2_MAX_WIRE_BYTES);
+  const msgBytes = claim16NativeTx.messageBytes;
+  const typedSig = claim16NativeTx.wireBytes.subarray(msgBytes.length);
+  assert.equal(verifyMlDsa44TypedSignature(msgBytes, claimantKp.address, typedSig), true);
+
+  // 16-depth SPL ClaimAirdrop
+  const claim16Spl = buildClaimAirdropInstruction({
+    programId,
+    claimant: claimantKp.address,
+    distributorPda: dist.distributorPda,
+    mint,
+    index: 42n,
+    amount: 500n,
+    proof: proof16,
+  });
+  const claim16SplTx = buildSignedV2Transaction({
+    feePayer: claimantKp.address,
+    recentBlockhash: Buffer.alloc(32, 0x42),
+    instructions: [claim16Spl.instruction],
+    signers: [claimantKp],
+  });
+  assert.ok(claim16SplTx.wireBytes.length <= V2_MAX_WIRE_BYTES);
+
+  // 20-depth max Merkle proof (1,048,576 recipients, 640 B proof)
+  const proof20 = Array.from({ length: MAX_PROOF_DEPTH }, (_, i) => Buffer.alloc(32, i + 1));
+  const claim20Spl = buildClaimAirdropInstruction({
+    programId,
+    claimant: claimantKp.address,
+    distributorPda: dist.distributorPda,
+    mint,
+    index: 999999n,
+    amount: 500n,
+    proof: proof20,
+  });
+  const claim20SplTx = buildSignedV2Transaction({
+    feePayer: claimantKp.address,
+    recentBlockhash: Buffer.alloc(32, 0x42),
+    instructions: [claim20Spl.instruction],
+    signers: [claimantKp],
+  });
+  assert.ok(claim20SplTx.wireBytes.length <= V2_MAX_WIRE_BYTES);
+
+  // 21-depth proof rejected
+  assert.throws(
+    () =>
+      buildClaimAirdropInstruction({
+        programId,
+        claimant: claimantKp.address,
+        distributorPda: dist.distributorPda,
+        index: 0n,
+        amount: 1n,
+        proof: Array.from({ length: MAX_PROOF_DEPTH + 1 }, () => Buffer.alloc(32, 1)),
+      }),
+    /20/,
+  );
+
+  // ClawbackAirdrop wire size
+  const clawback = buildClawbackAirdropInstruction({
+    programId,
+    creator: creatorKp.address,
+    distributorPda: dist.distributorPda,
+  });
+  const clawbackTx = buildSignedV2Transaction({
+    feePayer: creatorKp.address,
+    recentBlockhash: Buffer.alloc(32, 0x42),
+    instructions: [clawback.instruction],
+    signers: [creatorKp],
+  });
+  assert.ok(clawbackTx.wireBytes.length <= V2_MAX_WIRE_BYTES);
+
+  // CrankWithdrawStream wire size
+  const crank = buildCrankWithdrawStreamInstruction({
+    programId,
+    cranker: creatorKp.address,
+    recipient: claimantKp.address,
+    sender: creatorKp.address,
+    streamPda: deriveStreamPda(programId, creatorKp.address, 1n),
+  });
+  const crankTx = buildSignedV2Transaction({
+    feePayer: creatorKp.address,
+    recentBlockhash: Buffer.alloc(32, 0x42),
+    instructions: [crank],
+    signers: [creatorKp],
+  });
+  assert.ok(crankTx.wireBytes.length <= V2_MAX_WIRE_BYTES);
+
+  console.log(
+    "PQ_AIRDROP_CRANK_WIRE_BYTES",
+    JSON.stringify({
+      v2MaxWireBytes: V2_MAX_WIRE_BYTES,
+      createAirdropNative: distTx.wireBytes.length,
+      claim16Native: claim16NativeTx.wireBytes.length,
+      claim16Spl: claim16SplTx.wireBytes.length,
+      claim20Spl: claim20SplTx.wireBytes.length,
+      clawbackNative: clawbackTx.wireBytes.length,
+      crankNative: crankTx.wireBytes.length,
+    }),
+  );
+});
+
+test("Express router serves /crankable, /airdrops, /airdrops/:pda, /airdrops/build-tree, /airdrops/build/:action, and /build/crank", async () => {
+  const programId = Keypair.generate().publicKey;
+  const creator = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x80)).address;
+  const claimant1 = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x81)).address;
+  const claimant2 = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x82)).address;
+  const distPda = deriveAirdropPda(programId, creator, 99n);
+  const streamPda = deriveStreamPda(programId, creator, 5n);
+
+  const tree = buildAirdropMerkleTree([
+    { claimant: claimant1, amount: 400 },
+    { claimant: claimant2, amount: 600 },
+  ]);
+  const distRaw = encodeDistributorAccount({
+    creator,
+    mint: NATIVE_MINT,
+    distributorId: 99n,
+    merkleRoot: tree.root,
+    maxTotalClaim: 1000n,
+    totalClaimed: 400n,
+    maxNumNodes: 2n,
+    numNodesClaimed: 1n,
+    startTs: 1000n,
+    endTs: 2000n,
+    clawbackTs: 2500n,
+    clawedBack: false,
+    bump: 254,
+    vaultBump: 253,
+  });
+  const crankStreamRaw = encodeStreamAccount(
+    makeSampleStream({
+      sender: creator,
+      recipient: claimant1,
+      streamId: 5n,
+      flags: FLAG_AUTO_WITHDRAW,
+      depositedAmount: 10_000_000_000n,
+      cliffAmount: 5_000_000_000n,
+    }),
+  );
+
+  const mockRpc = {
+    async getAccountInfo(pk) {
+      if (pk.equals(distPda)) return { owner: programId, data: distRaw, lamports: 1_000_000 };
+      if (pk.equals(streamPda)) return { owner: programId, data: crankStreamRaw, lamports: 5_000_000 };
+      return null;
+    },
+    async getProgramAccounts(_pid, opts) {
+      const ds = opts.filters.find((f) => f.dataSize)?.dataSize;
+      if (ds === DISTRIBUTOR_ACCOUNT_SIZE) {
+        return [{ pubkey: distPda, account: { owner: programId, data: distRaw } }];
+      }
+      if (ds === STREAM_ACCOUNT_SIZE) {
+        return [{ pubkey: streamPda, account: { owner: programId, data: crankStreamRaw } }];
+      }
+      return [];
+    },
+  };
+
+  const app = express();
+  app.use(express.json());
+  app.use(createStreamsRouter({ rpc: mockRpc, programId: programId.toBase58(), now: () => 1500 * 1000 }));
+  app.use((err, _req, res, _next) => {
+    res.status(err.status || 500).json({ error: err.message });
+  });
+
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    // GET /api/streams/crankable
+    const crankRes = await fetch(`${base}/api/streams/crankable`);
+    assert.equal(crankRes.status, 200);
+    const crankJson = await crankRes.json();
+    assert.equal(crankJson.count, 1);
+    assert.equal(crankJson.streams[0].streamPda, streamPda.toBase58());
+    assert.equal(crankJson.streams[0].autoWithdraw, true);
+
+    // GET /api/streams/airdrops
+    const listRes = await fetch(`${base}/api/streams/airdrops`);
+    assert.equal(listRes.status, 200);
+    const listJson = await listRes.json();
+    assert.equal(listJson.count, 1);
+    assert.equal(listJson.airdrops[0].distributorPda, distPda.toBase58());
+    assert.equal(listJson.airdrops[0].claimedPct, 40);
+    assert.equal(listJson.airdrops[0].canClawback, false);
+    assert.equal(listJson.airdrops[0].isActive, true);
+
+    // GET /api/streams/airdrops/:pda
+    const oneRes = await fetch(`${base}/api/streams/airdrops/${distPda.toBase58()}`);
+    assert.equal(oneRes.status, 200);
+    const oneJson = await oneRes.json();
+    assert.equal(oneJson.merkleRootHex, tree.rootHex);
+    assert.equal(oneJson.remainingAmount, "600");
+
+    // GET /api/streams/airdrops/:missing -> 404
+    const missRes = await fetch(`${base}/api/streams/airdrops/${Keypair.generate().publicKey.toBase58()}`);
+    assert.equal(missRes.status, 404);
+
+    // POST /api/streams/airdrops/build-tree
+    const treeRes = await fetch(`${base}/api/streams/airdrops/build-tree`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        entries: [
+          { claimant: claimant1.toBase58(), amount: "400" },
+          { claimant: claimant2.toBase58(), amount: "600" },
+        ],
+      }),
+    });
+    assert.equal(treeRes.status, 200);
+    const treeJson = await treeRes.json();
+    assert.equal(treeJson.rootHex, tree.rootHex);
+    assert.equal(treeJson.totalAmount, "1000");
+    assert.equal(treeJson.proofs.length, 2);
+
+    // POST /api/streams/airdrops/build/:action (create, claim, clawback)
+    const createRes = await fetch(`${base}/api/streams/airdrops/build/create`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        creator: creator.toBase58(),
+        distributorId: "99",
+        merkleRoot: treeJson.rootHex,
+        maxTotalClaim: "1000",
+        maxNumNodes: "2",
+        startTs: "1000",
+        endTs: "2000",
+        clawbackTs: "2500",
+      }),
+    });
+    assert.equal(createRes.status, 200);
+    const createJson = await createRes.json();
+    assert.equal(createJson.distributorPda, distPda.toBase58());
+    assert.equal(
+      decodeStreamInstruction(Buffer.from(createJson.instruction.dataBase64, "base64")).tag,
+      STREAM_TAGS.CREATE_AIRDROP,
+    );
+
+    const claimRes = await fetch(`${base}/api/streams/airdrops/build/claim`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        claimant: claimant1.toBase58(),
+        distributorPda: distPda.toBase58(),
+        index: treeJson.proofs[0].index,
+        amount: treeJson.proofs[0].amount,
+        proof: treeJson.proofs[0].proofHex,
+      }),
+    });
+    assert.equal(claimRes.status, 200);
+    const claimJson = await claimRes.json();
+    assert.equal(
+      decodeStreamInstruction(Buffer.from(claimJson.instruction.dataBase64, "base64")).tag,
+      STREAM_TAGS.CLAIM_AIRDROP,
+    );
+
+    const cbRes = await fetch(`${base}/api/streams/airdrops/build/clawback`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        creator: creator.toBase58(),
+        distributorPda: distPda.toBase58(),
+      }),
+    });
+    assert.equal(cbRes.status, 200);
+    const cbJson = await cbRes.json();
+    assert.equal(
+      decodeStreamInstruction(Buffer.from(cbJson.instruction.dataBase64, "base64")).tag,
+      STREAM_TAGS.CLAWBACK_AIRDROP,
+    );
+
+    // Invalid airdrop action -> 400
+    const badDropRes = await fetch(`${base}/api/streams/airdrops/build/nope`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(badDropRes.status, 400);
+
+    // POST /api/streams/build/crank
+    const bCrankRes = await fetch(`${base}/api/streams/build/crank`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        cranker: claimant2.toBase58(),
+        recipient: claimant1.toBase58(),
+        sender: creator.toBase58(),
+        streamPda: streamPda.toBase58(),
+      }),
+    });
+    assert.equal(bCrankRes.status, 200);
+    const bCrankJson = await bCrankRes.json();
+    assert.equal(bCrankJson.action, "crank");
+    assert.equal(
+      decodeStreamInstruction(Buffer.from(bCrankJson.instruction.dataBase64, "base64")).tag,
+      STREAM_TAGS.CRANK_WITHDRAW_STREAM,
+    );
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

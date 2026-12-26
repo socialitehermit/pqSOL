@@ -15,13 +15,22 @@ pub const SEED_CONFIG: &[u8] = b"config";
 pub const SEED_MINT: &[u8] = b"mint";
 pub const SEED_RESERVE: &[u8] = b"reserve";
 pub const SEED_TICKET: &[u8] = b"ticket";
+pub const SEED_VALIDATORS: &[u8] = b"validators";
+pub const SEED_VSTAKE: &[u8] = b"vstake";
 
 pub const DISC_CONFIG: &[u8; 8] = b"PQSTKP01";
 pub const DISC_TICKET: &[u8; 8] = b"PQSTKT01";
+pub const DISC_VALIDATOR_LIST: &[u8; 8] = b"PQSTKV01";
 
 /// Fixed account sizes (dust-safe PDA allocations).
 pub const CONFIG_SIZE: usize = 240;
 pub const TICKET_SIZE: usize = 105;
+pub const MAX_VALIDATORS: usize = 32;
+pub const VALIDATOR_ENTRY_SIZE: usize = 96;
+pub const VALIDATOR_LIST_HEADER_SIZE: usize = 16;
+pub const VALIDATOR_LIST_SIZE: usize =
+    VALIDATOR_LIST_HEADER_SIZE + MAX_VALIDATORS * VALIDATOR_ENTRY_SIZE; // 3088 bytes
+pub const STAKE_ACCOUNT_SPACE: usize = 200; // StakeStateV2::size_of()
 
 /// Mint decimals for `stPQSOL` (matches native `$PQSOL`).
 pub const STPQSOL_DECIMALS: u8 = 9;
@@ -67,6 +76,12 @@ pub enum StakePoolError {
     InvalidTicketOwner = 6619,
     InvalidTicketId = 6620,
     ArithmeticOverflow = 6621,
+    ValidatorListFull = 6622,
+    ValidatorAlreadyExists = 6623,
+    ValidatorNotFound = 6624,
+    InvalidValidatorStatus = 6625,
+    BadStakeProgram = 6626,
+    InvalidVoteAccount = 6627,
 }
 
 impl From<StakePoolError> for ProgramError {
@@ -94,6 +109,17 @@ pub fn reserve_pda(program_id: &Pubkey) -> (Pubkey, u8) {
 pub fn ticket_pda(program_id: &Pubkey, owner: &Pubkey, ticket_id: u64) -> (Pubkey, u8) {
     Pubkey::find_program_address(
         &[SEED_PREFIX, SEED_TICKET, owner.as_ref(), &ticket_id.to_le_bytes()],
+        program_id,
+    )
+}
+
+pub fn validator_list_pda(program_id: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[SEED_PREFIX, SEED_VALIDATORS], program_id)
+}
+
+pub fn validator_stake_pda(program_id: &Pubkey, vote_account: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[SEED_PREFIX, SEED_VSTAKE, vote_account.as_ref()],
         program_id,
     )
 }
@@ -404,6 +430,198 @@ impl DelayedUnstakeTicket {
             created_epoch: read_u64(56),
             claimable_epoch: read_u64(64),
             bump: src[72],
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State: ValidatorList (3088 bytes = 16 header + 32 * 96 entries)
+// ---------------------------------------------------------------------------
+//
+// Header:
+//   0   8  discriminator ("PQSTKV01")
+//   8   4  count (u32 LE)
+//   12  4  max_validators (u32 LE, = 32)
+//
+// ValidatorEntry (96 bytes each, starting at offset 16):
+//   0   32 vote_account
+//   32  32 stake_account (deterministic vstake PDA)
+//   64  8  active_stake_lamports (u64 LE)
+//   72  8  transient_stake_lamports (u64 LE)
+//   80  8  last_update_epoch (u64 LE)
+//   88  1  status (0=Active, 1=Deactivating, 2=Inactive)
+//   89  7  reserved (zeros)
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ValidatorStatus {
+    Active = 0,
+    Deactivating = 1,
+    Inactive = 2,
+}
+
+impl ValidatorStatus {
+    pub fn from_u8(v: u8) -> Result<Self, StakePoolError> {
+        match v {
+            0 => Ok(Self::Active),
+            1 => Ok(Self::Deactivating),
+            2 => Ok(Self::Inactive),
+            _ => Err(StakePoolError::InvalidValidatorStatus),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ValidatorEntry {
+    pub vote_account: Pubkey,
+    pub stake_account: Pubkey,
+    pub active_stake_lamports: u64,
+    pub transient_stake_lamports: u64,
+    pub last_update_epoch: u64,
+    pub status: u8,
+}
+
+impl ValidatorEntry {
+    pub fn pack(&self, dst: &mut [u8]) -> Result<(), ProgramError> {
+        if dst.len() != VALIDATOR_ENTRY_SIZE {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        ValidatorStatus::from_u8(self.status)?;
+        dst.fill(0);
+        dst[0..32].copy_from_slice(self.vote_account.as_ref());
+        dst[32..64].copy_from_slice(self.stake_account.as_ref());
+        dst[64..72].copy_from_slice(&self.active_stake_lamports.to_le_bytes());
+        dst[72..80].copy_from_slice(&self.transient_stake_lamports.to_le_bytes());
+        dst[80..88].copy_from_slice(&self.last_update_epoch.to_le_bytes());
+        dst[88] = self.status;
+        Ok(())
+    }
+
+    pub fn unpack(src: &[u8]) -> Result<Self, ProgramError> {
+        if src.len() != VALIDATOR_ENTRY_SIZE {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let read_pubkey = |off: usize| -> Pubkey {
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&src[off..off + 32]);
+            Pubkey::new_from_array(arr)
+        };
+        let read_u64 = |off: usize| -> u64 {
+            let mut arr = [0u8; 8];
+            arr.copy_from_slice(&src[off..off + 8]);
+            u64::from_le_bytes(arr)
+        };
+        let status = src[88];
+        ValidatorStatus::from_u8(status)?;
+        Ok(Self {
+            vote_account: read_pubkey(0),
+            stake_account: read_pubkey(32),
+            active_stake_lamports: read_u64(64),
+            transient_stake_lamports: read_u64(72),
+            last_update_epoch: read_u64(80),
+            status,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatorList {
+    pub count: u32,
+    pub max_validators: u32,
+    /// Heap-backed to keep SBPF stack frames well under the 4 KiB limit.
+    pub entries: Vec<ValidatorEntry>,
+}
+
+impl ValidatorList {
+    pub fn new(max_validators: u32) -> Self {
+        Self {
+            count: 0,
+            max_validators,
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn find_index(&self, vote_account: &Pubkey) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|e| e.vote_account == *vote_account)
+    }
+
+    pub fn add_validator(
+        &mut self,
+        vote_account: Pubkey,
+        stake_account: Pubkey,
+        epoch: u64,
+    ) -> Result<usize, StakePoolError> {
+        if vote_account == Pubkey::default() {
+            return Err(StakePoolError::InvalidVoteAccount);
+        }
+        if self.find_index(&vote_account).is_some() {
+            return Err(StakePoolError::ValidatorAlreadyExists);
+        }
+        let max = self.max_validators as usize;
+        if self.entries.len() >= max || self.entries.len() >= MAX_VALIDATORS {
+            return Err(StakePoolError::ValidatorListFull);
+        }
+        let idx = self.entries.len();
+        self.entries.push(ValidatorEntry {
+            vote_account,
+            stake_account,
+            active_stake_lamports: 0,
+            transient_stake_lamports: 0,
+            last_update_epoch: epoch,
+            status: ValidatorStatus::Active as u8,
+        });
+        self.count = self.entries.len() as u32;
+        Ok(idx)
+    }
+
+    pub fn pack(&self, dst: &mut [u8]) -> Result<(), ProgramError> {
+        if dst.len() != VALIDATOR_LIST_SIZE {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        if self.entries.len() > MAX_VALIDATORS || self.entries.len() > self.max_validators as usize {
+            return Err(StakePoolError::ValidatorListFull.into());
+        }
+        dst.fill(0);
+        dst[0..8].copy_from_slice(DISC_VALIDATOR_LIST);
+        let count = self.entries.len() as u32;
+        dst[8..12].copy_from_slice(&count.to_le_bytes());
+        dst[12..16].copy_from_slice(&self.max_validators.to_le_bytes());
+        for (i, entry) in self.entries.iter().enumerate() {
+            let start = VALIDATOR_LIST_HEADER_SIZE + i * VALIDATOR_ENTRY_SIZE;
+            entry.pack(&mut dst[start..start + VALIDATOR_ENTRY_SIZE])?;
+        }
+        Ok(())
+    }
+
+    pub fn unpack(src: &[u8]) -> Result<Self, ProgramError> {
+        if src.len() != VALIDATOR_LIST_SIZE || &src[0..8] != DISC_VALIDATOR_LIST {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let mut count_bytes = [0u8; 4];
+        count_bytes.copy_from_slice(&src[8..12]);
+        let count = u32::from_le_bytes(count_bytes);
+
+        let mut max_bytes = [0u8; 4];
+        max_bytes.copy_from_slice(&src[12..16]);
+        let max_validators = u32::from_le_bytes(max_bytes);
+
+        if max_validators == 0 || max_validators as usize > MAX_VALIDATORS || count > max_validators {
+            return Err(ProgramError::InvalidAccountData);
+        }
+
+        let mut entries = Vec::with_capacity(count as usize);
+        for i in 0..count as usize {
+            let start = VALIDATOR_LIST_HEADER_SIZE + i * VALIDATOR_ENTRY_SIZE;
+            entries.push(ValidatorEntry::unpack(
+                &src[start..start + VALIDATOR_ENTRY_SIZE],
+            )?);
+        }
+        Ok(Self {
+            count,
+            max_validators,
+            entries,
         })
     }
 }

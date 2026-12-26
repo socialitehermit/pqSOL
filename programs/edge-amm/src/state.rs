@@ -68,16 +68,30 @@ pub const PQ_AMM_POOL_SEED: &[u8] = b"pq-amm-pool";
 pub const PQ_LP_MINT_SEED: &[u8] = b"pq-lp-mint";
 pub const PQ_AMM_EDGE_VAULT_SEED: &[u8] = b"pq-amm-edge";
 pub const PQ_AMM_TOKEN_VAULT_SEED: &[u8] = b"pq-amm-tok";
+pub const PQ_FEE_SHARE_SEED: &[u8] = b"pq-fee-share";
+pub const POOL_CREATOR_VAULT_SEED: &[u8] = b"pool-creator-vault";
+pub const PQ_CASHBACK_SEED: &[u8] = b"pq-cashback";
+pub const PQ_BLOCK0_TAX_SEED: &[u8] = b"pq-block0-tax";
 
 pub const CONFIG_DISCRIMINATOR: [u8; 8] = *b"EDGAMM01";
 pub const POOL_DISCRIMINATOR: [u8; 8] = *b"EDGPOL01";
 pub const CREATOR_FEE_DISCRIMINATOR: [u8; 8] = *b"PQCFEE01";
 pub const AMM_POOL_DISCRIMINATOR: [u8; 8] = *b"PQPSWP01";
+pub const FEE_SHARE_DISCRIMINATOR: [u8; 8] = *b"PQFSHR01";
+pub const BLOCK0_TAX_DISCRIMINATOR: [u8; 8] = *b"PQB0TX01";
 
 pub const CONFIG_SIZE: usize = 146;
 pub const POOL_SIZE: usize = 396;
 pub const CREATOR_FEE_SIZE: usize = 64;
 pub const AMM_POOL_SIZE: usize = 288;
+pub const MAX_FEE_SHARES: usize = 5;
+pub const FEE_SHARE_ENTRY_SIZE: usize = 34; // recipient(32) + share_bps(2)
+pub const FEE_SHARE_SIZE: usize = 256;
+pub const BLOCK0_TAX_SIZE: usize = 64;
+
+pub const MAX_BLOCK0_EXTRA_BURN_BPS: u16 = 5_000;
+pub const MAX_BLOCK0_WINDOW_SLOTS: u8 = 10;
+pub const BLOCK0_CONFIG_GRACE_SLOTS: u64 = 2;
 
 pub const TOKEN_DECIMALS: u8 = 6;
 pub const AMM_LP_DECIMALS: u8 = 6;
@@ -503,6 +517,143 @@ pub fn amm_token_vault_pda(program_id: &Pubkey, amm_pool: &Pubkey) -> (Pubkey, u
     Pubkey::find_program_address(&[PQ_AMM_TOKEN_VAULT_SEED, amm_pool.as_ref()], program_id)
 }
 
+/// Single recipient entry inside `FeeSharingConfig` (34 bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct FeeShare {
+    pub recipient: Pubkey,
+    pub share_bps: u16,
+}
+
+/// `FeeSharingConfig` (256 bytes, discriminator `PQFSHR01`)
+///   [0..8]     discriminator
+///   [8..40]    pool (EDGPOL01 or PQPSWP01 PDA)
+///   [40..72]   creator
+///   [72]       num_shares (1..=5)
+///   [73..243]  shares ([FeeShare; 5], each 34 B = 32 pubkey + 2 bps LE)
+///   [243..251] total_distributed (u64 LE)
+///   [251]      bump
+///   [252]      vault_bump (bump of ["pool-creator-vault", pool])
+///   [253..256] pad ([u8; 3])
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeeSharingConfig {
+    pub pool: Pubkey,
+    pub creator: Pubkey,
+    pub num_shares: u8,
+    pub shares: [FeeShare; MAX_FEE_SHARES],
+    pub total_distributed: u64,
+    pub bump: u8,
+    pub vault_bump: u8,
+    pub pad: [u8; 3],
+}
+
+impl FeeSharingConfig {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < FEE_SHARE_SIZE || d[0..8] != FEE_SHARE_DISCRIMINATOR {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let mut shares = [FeeShare::default(); MAX_FEE_SHARES];
+        for (i, slot) in shares.iter_mut().enumerate() {
+            let off = 73 + i * FEE_SHARE_ENTRY_SIZE;
+            slot.recipient = Pubkey::new_from_array(d[off..off + 32].try_into().unwrap());
+            slot.share_bps = u16::from_le_bytes(d[off + 32..off + 34].try_into().unwrap());
+        }
+        Ok(Self {
+            pool: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            creator: Pubkey::new_from_array(d[40..72].try_into().unwrap()),
+            num_shares: d[72],
+            shares,
+            total_distributed: u64::from_le_bytes(d[243..251].try_into().unwrap()),
+            bump: d[251],
+            vault_bump: d[252],
+            pad: d[253..256].try_into().unwrap(),
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < FEE_SHARE_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        d[0..8].copy_from_slice(&FEE_SHARE_DISCRIMINATOR);
+        d[8..40].copy_from_slice(self.pool.as_ref());
+        d[40..72].copy_from_slice(self.creator.as_ref());
+        d[72] = self.num_shares;
+        for (i, s) in self.shares.iter().enumerate() {
+            let off = 73 + i * FEE_SHARE_ENTRY_SIZE;
+            d[off..off + 32].copy_from_slice(s.recipient.as_ref());
+            d[off + 32..off + 34].copy_from_slice(&s.share_bps.to_le_bytes());
+        }
+        d[243..251].copy_from_slice(&self.total_distributed.to_le_bytes());
+        d[251] = self.bump;
+        d[252] = self.vault_bump;
+        d[253..256].copy_from_slice(&self.pad);
+        Ok(())
+    }
+}
+
+/// `Block0TaxConfig` (64 bytes, discriminator `PQB0TX01`)
+///   [0..8]   discriminator
+///   [8..40]  pool
+///   [40..42] extra_burn_bps (u16 LE, 0..=5000)
+///   [42]     window_slots (u8, 0..=10)
+///   [43..51] created_slot (u64 LE)
+///   [51]     bump
+///   [52..64] reserved ([u8; 12])
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block0TaxConfig {
+    pub pool: Pubkey,
+    pub extra_burn_bps: u16,
+    pub window_slots: u8,
+    pub created_slot: u64,
+    pub bump: u8,
+    pub reserved: [u8; 12],
+}
+
+impl Block0TaxConfig {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < BLOCK0_TAX_SIZE || d[0..8] != BLOCK0_TAX_DISCRIMINATOR {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            pool: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            extra_burn_bps: u16::from_le_bytes(d[40..42].try_into().unwrap()),
+            window_slots: d[42],
+            created_slot: u64::from_le_bytes(d[43..51].try_into().unwrap()),
+            bump: d[51],
+            reserved: d[52..64].try_into().unwrap(),
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < BLOCK0_TAX_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        d[0..8].copy_from_slice(&BLOCK0_TAX_DISCRIMINATOR);
+        d[8..40].copy_from_slice(self.pool.as_ref());
+        d[40..42].copy_from_slice(&self.extra_burn_bps.to_le_bytes());
+        d[42] = self.window_slots;
+        d[43..51].copy_from_slice(&self.created_slot.to_le_bytes());
+        d[51] = self.bump;
+        d[52..64].copy_from_slice(&self.reserved);
+        Ok(())
+    }
+}
+
+pub fn fee_sharing_pda(program_id: &Pubkey, pool: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[PQ_FEE_SHARE_SEED, pool.as_ref()], program_id)
+}
+
+pub fn pool_creator_vault_pda(program_id: &Pubkey, pool: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[POOL_CREATOR_VAULT_SEED, pool.as_ref()], program_id)
+}
+
+pub fn cashback_pda(program_id: &Pubkey, trader: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[PQ_CASHBACK_SEED, trader.as_ref()], program_id)
+}
+
+pub fn block0_tax_pda(program_id: &Pubkey, pool: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[PQ_BLOCK0_TAX_SEED, pool.as_ref()], program_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -800,6 +951,94 @@ mod tests {
         assert_eq!(
             amm_token_vault_pda(&pid, &amm),
             Pubkey::find_program_address(&[b"pq-amm-tok", amm.as_ref()], &pid)
+        );
+    }
+
+    #[test]
+    fn fee_sharing_and_block0_tax_roundtrip_and_pdas() {
+        assert_eq!(FEE_SHARE_SIZE, 256);
+        assert_eq!(BLOCK0_TAX_SIZE, 64);
+
+        let pool = Pubkey::new_from_array([10u8; 32]);
+        let creator = Pubkey::new_from_array([11u8; 32]);
+        let mut shares = [FeeShare::default(); MAX_FEE_SHARES];
+        shares[0] = FeeShare {
+            recipient: Pubkey::new_from_array([1u8; 32]),
+            share_bps: 6_000,
+        };
+        shares[1] = FeeShare {
+            recipient: Pubkey::new_from_array([2u8; 32]),
+            share_bps: 4_000,
+        };
+        let fs = FeeSharingConfig {
+            pool,
+            creator,
+            num_shares: 2,
+            shares,
+            total_distributed: 987_654_321,
+            bump: 251,
+            vault_bump: 250,
+            pad: [0u8; 3],
+        };
+        let mut fs_buf = vec![0u8; FEE_SHARE_SIZE];
+        fs.pack(&mut fs_buf).unwrap();
+        assert_eq!(&fs_buf[0..8], b"PQFSHR01");
+        assert_eq!(&fs_buf[8..40], pool.as_ref());
+        assert_eq!(&fs_buf[40..72], creator.as_ref());
+        assert_eq!(fs_buf[72], 2);
+        assert_eq!(&fs_buf[243..251], &987_654_321u64.to_le_bytes());
+        assert_eq!(fs_buf[251], 251);
+        assert_eq!(fs_buf[252], 250);
+        assert_eq!(FeeSharingConfig::unpack(&fs_buf).unwrap(), fs);
+        assert_eq!(
+            FeeSharingConfig::unpack(&fs_buf[..255]),
+            Err(ProgramError::InvalidAccountData)
+        );
+        fs_buf[0] = b'Z';
+        assert_eq!(
+            FeeSharingConfig::unpack(&fs_buf),
+            Err(ProgramError::InvalidAccountData)
+        );
+
+        let b0 = Block0TaxConfig {
+            pool,
+            extra_burn_bps: 2_500,
+            window_slots: 5,
+            created_slot: 123_456,
+            bump: 247,
+            reserved: [0u8; 12],
+        };
+        let mut b0_buf = vec![0u8; BLOCK0_TAX_SIZE];
+        b0.pack(&mut b0_buf).unwrap();
+        assert_eq!(&b0_buf[0..8], b"PQB0TX01");
+        assert_eq!(&b0_buf[8..40], pool.as_ref());
+        assert_eq!(&b0_buf[40..42], &2_500u16.to_le_bytes());
+        assert_eq!(b0_buf[42], 5);
+        assert_eq!(&b0_buf[43..51], &123_456u64.to_le_bytes());
+        assert_eq!(b0_buf[51], 247);
+        assert_eq!(Block0TaxConfig::unpack(&b0_buf).unwrap(), b0);
+        assert_eq!(
+            Block0TaxConfig::unpack(&b0_buf[..63]),
+            Err(ProgramError::InvalidAccountData)
+        );
+
+        let pid = Pubkey::new_from_array([9u8; 32]);
+        let trader = Pubkey::new_from_array([12u8; 32]);
+        assert_eq!(
+            fee_sharing_pda(&pid, &pool),
+            Pubkey::find_program_address(&[b"pq-fee-share", pool.as_ref()], &pid)
+        );
+        assert_eq!(
+            pool_creator_vault_pda(&pid, &pool),
+            Pubkey::find_program_address(&[b"pool-creator-vault", pool.as_ref()], &pid)
+        );
+        assert_eq!(
+            cashback_pda(&pid, &trader),
+            Pubkey::find_program_address(&[b"pq-cashback", trader.as_ref()], &pid)
+        );
+        assert_eq!(
+            block0_tax_pda(&pid, &pool),
+            Pubkey::find_program_address(&[b"pq-block0-tax", pool.as_ref()], &pid)
         );
     }
 }

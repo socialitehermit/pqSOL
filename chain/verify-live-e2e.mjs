@@ -8,7 +8,7 @@ import fs from "node:fs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
-const require = createRequire("/opt/pqsol/backend/package.json");
+const require = createRequire("./backend/package.json");
 const {
   ComputeBudgetProgram,
   Connection,
@@ -36,7 +36,7 @@ import {
 
 const WEB = process.env.WEB_URL || "http://127.0.0.1:3500";
 const RPC = process.env.EDGENET_RPC_URL || "http://127.0.0.1:8899";
-const DEPLOY = JSON.parse(fs.readFileSync("/opt/pqsol/deploy.json", "utf8"));
+const DEPLOY = JSON.parse(fs.readFileSync("./deploy.json", "utf8"));
 const GENESIS = JSON.parse(fs.readFileSync("/var/lib/edgenet-l1/genesis-info.json", "utf8"));
 
 const loadKp = (p) =>

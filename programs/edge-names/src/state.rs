@@ -56,6 +56,27 @@
 //!   [50..210]  val ([u8; 160], UTF-8, zero padded)
 //!   [210]      bump
 //!   [211..216] reserved padding (zeroed)
+//!
+//! `NameListing` (104 bytes, discriminator `PQLST001`)
+//!   [0..8]     discriminator
+//!   [8..40]    name_pda
+//!   [40..72]   seller
+//!   [72..80]   price_lamports (u64 LE)
+//!   [80..88]   created_at (i64 LE)
+//!   [88..96]   expires_at (i64 LE, 0 = never expires)
+//!   [96]       bump
+//!   [97..104]  reserved padding (zeroed)
+//!
+//! `NameOffer` (104 bytes, discriminator `PQOFR001`)
+//!   [0..8]     discriminator
+//!   [8..40]    name_pda
+//!   [40..72]   buyer
+//!   [72..80]   price_lamports (u64 LE)
+//!   [80..88]   created_at (i64 LE)
+//!   [88..96]   expires_at (i64 LE, 0 = never expires)
+//!   [96]       bump
+//!   [97]       escrow_bump
+//!   [98..104]  reserved padding (zeroed)
 
 use solana_program::{program_error::ProgramError, pubkey::Pubkey};
 
@@ -64,24 +85,33 @@ pub const NAME_SEED: &[u8] = b"pq-name";
 pub const REVERSE_SEED: &[u8] = b"pq-reverse";
 pub const SUB_SEED: &[u8] = b"pq-sub";
 pub const PROFILE_RECORD_SEED: &[u8] = b"pq-rec";
+pub const LISTING_SEED: &[u8] = b"pq-listing";
+pub const OFFER_SEED: &[u8] = b"pq-offer";
+pub const OFFER_ESCROW_SEED: &[u8] = b"pq-offer-escrow";
 
 pub const CONFIG_DISC: [u8; 8] = *b"PQNAME01";
 pub const RECORD_DISC: [u8; 8] = *b"PQNAME02";
 pub const REVERSE_DISC: [u8; 8] = *b"PQNAME03";
 pub const SUB_DISC: [u8; 8] = *b"PQSUB001";
 pub const PROFILE_RECORD_DISC: [u8; 8] = *b"PQREC001";
+pub const LISTING_DISC: [u8; 8] = *b"PQLST001";
+pub const OFFER_DISC: [u8; 8] = *b"PQOFR001";
 
 pub const CONFIG_SIZE: usize = 140;
 pub const RECORD_SIZE: usize = 122;
 pub const REVERSE_SIZE: usize = 74;
 pub const SUB_SIZE: usize = 180;
 pub const PROFILE_RECORD_SIZE: usize = 216;
+pub const LISTING_SIZE: usize = 104;
+pub const OFFER_SIZE: usize = 104;
 
 pub const MAX_NAME_LEN: usize = 32;
 pub const SHORT_NAME_MAX_LEN: usize = 4;
 pub const MAX_RECORD_VALUE_LEN: usize = 160;
 pub const RECORD_TYPE_COUNT: usize = 12;
 pub const BPS_DENOMINATOR: u16 = 10_000;
+pub const MARKETPLACE_FEE_BPS: u16 = 250;
+pub const MIN_LISTING_PRICE_LAMPORTS: u64 = 1_000_000;
 
 pub const DOMAIN_KIND_ROOT: u8 = 0;
 pub const DOMAIN_KIND_SUB: u8 = 1;
@@ -376,6 +406,91 @@ impl ProfileRecord {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NameListing {
+    pub name_pda: Pubkey,
+    pub seller: Pubkey,
+    pub price_lamports: u64,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub bump: u8,
+}
+
+impl NameListing {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < LISTING_SIZE || d[0..8] != LISTING_DISC {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            name_pda: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            seller: Pubkey::new_from_array(d[40..72].try_into().unwrap()),
+            price_lamports: u64::from_le_bytes(d[72..80].try_into().unwrap()),
+            created_at: i64::from_le_bytes(d[80..88].try_into().unwrap()),
+            expires_at: i64::from_le_bytes(d[88..96].try_into().unwrap()),
+            bump: d[96],
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < LISTING_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        d[0..8].copy_from_slice(&LISTING_DISC);
+        d[8..40].copy_from_slice(self.name_pda.as_ref());
+        d[40..72].copy_from_slice(self.seller.as_ref());
+        d[72..80].copy_from_slice(&self.price_lamports.to_le_bytes());
+        d[80..88].copy_from_slice(&self.created_at.to_le_bytes());
+        d[88..96].copy_from_slice(&self.expires_at.to_le_bytes());
+        d[96] = self.bump;
+        d[97..LISTING_SIZE].fill(0);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NameOffer {
+    pub name_pda: Pubkey,
+    pub buyer: Pubkey,
+    pub price_lamports: u64,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub bump: u8,
+    pub escrow_bump: u8,
+}
+
+impl NameOffer {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < OFFER_SIZE || d[0..8] != OFFER_DISC {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            name_pda: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            buyer: Pubkey::new_from_array(d[40..72].try_into().unwrap()),
+            price_lamports: u64::from_le_bytes(d[72..80].try_into().unwrap()),
+            created_at: i64::from_le_bytes(d[80..88].try_into().unwrap()),
+            expires_at: i64::from_le_bytes(d[88..96].try_into().unwrap()),
+            bump: d[96],
+            escrow_bump: d[97],
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < OFFER_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        d[0..8].copy_from_slice(&OFFER_DISC);
+        d[8..40].copy_from_slice(self.name_pda.as_ref());
+        d[40..72].copy_from_slice(self.buyer.as_ref());
+        d[72..80].copy_from_slice(&self.price_lamports.to_le_bytes());
+        d[80..88].copy_from_slice(&self.created_at.to_le_bytes());
+        d[88..96].copy_from_slice(&self.expires_at.to_le_bytes());
+        d[96] = self.bump;
+        d[97] = self.escrow_bump;
+        d[98..OFFER_SIZE].fill(0);
+        Ok(())
+    }
+}
+
 /// Canonical config PDA: `[b"names-config"]`.
 pub fn config_pda(program_id: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[CONFIG_SEED], program_id)
@@ -404,6 +519,24 @@ pub fn profile_record_pda(
 ) -> (Pubkey, u8) {
     Pubkey::find_program_address(
         &[PROFILE_RECORD_SEED, domain_pda.as_ref(), &[record_type]],
+        program_id,
+    )
+}
+
+/// Canonical marketplace listing PDA: `[b"pq-listing", name_pda]`.
+pub fn name_listing_pda(program_id: &Pubkey, name_pda: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[LISTING_SEED, name_pda.as_ref()], program_id)
+}
+
+/// Canonical marketplace offer PDA: `[b"pq-offer", name_pda, buyer]`.
+pub fn name_offer_pda(program_id: &Pubkey, name_pda: &Pubkey, buyer: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[OFFER_SEED, name_pda.as_ref(), buyer.as_ref()], program_id)
+}
+
+/// Canonical marketplace offer escrow PDA: `[b"pq-offer-escrow", name_pda, buyer]`.
+pub fn offer_escrow_pda(program_id: &Pubkey, name_pda: &Pubkey, buyer: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[OFFER_ESCROW_SEED, name_pda.as_ref(), buyer.as_ref()],
         program_id,
     )
 }

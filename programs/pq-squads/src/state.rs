@@ -15,12 +15,18 @@ pub const SEED_VAULT: &[u8] = b"vault";
 pub const SEED_PROPOSAL: &[u8] = b"proposal";
 pub const SEED_TRANSACTION: &[u8] = b"transaction";
 pub const SEED_SPENDING_LIMIT: &[u8] = b"spending_limit";
+pub const SEED_TX_BUFFER: &[u8] = b"tx_buffer";
+pub const SEED_BATCH: &[u8] = b"batch";
+pub const SEED_BATCH_TX: &[u8] = b"batch_tx";
 
 pub const DISC_MULTISIG: &[u8; 8] = b"PQSQMS01";
 pub const DISC_PROPOSAL: &[u8; 8] = b"PQSQPR01";
 pub const DISC_VAULT_TX: &[u8; 8] = b"PQSQVT01";
 pub const DISC_CONFIG_TX: &[u8; 8] = b"PQSQCT01";
 pub const DISC_SPENDING_LIMIT: &[u8; 8] = b"PQSQSL01";
+pub const DISC_TX_BUFFER: &[u8; 8] = b"PQSQBF01";
+pub const DISC_BATCH: &[u8; 8] = b"PQSQBT01";
+pub const DISC_BATCH_TX: &[u8; 8] = b"PQSQBX01";
 
 // ---------------------------------------------------------------------------
 // Protocol Limits & Bitmasks
@@ -33,6 +39,7 @@ pub const MAX_SPENDING_LIMIT_DESTINATIONS: usize = 4;
 pub const MAX_VAULT_TX_IXS: usize = 8;
 pub const MAX_VAULT_TX_ACCOUNTS_PER_IX: usize = 16;
 pub const MAX_VAULT_TX_DATA_LEN: usize = 1024;
+pub const MAX_TX_BUFFER_SIZE: usize = 4096;
 pub const MAX_CONFIG_ACTIONS: usize = 8;
 
 /// Squads v4 exact permission bitmask.
@@ -89,6 +96,10 @@ pub const SPENDING_LIMIT_DESTINATIONS_OFFSET: usize =
 pub const SPENDING_LIMIT_SIZE: usize =
     SPENDING_LIMIT_DESTINATIONS_OFFSET + MAX_SPENDING_LIMIT_DESTINATIONS * 32; // 517
 
+pub const TX_BUFFER_HEADER_SIZE: usize = 111; // 8+32+32+1+1+32+2+2+1
+pub const BATCH_SIZE: usize = 104; // 8+32+32+8+1+1+4+4+1+13
+pub const BATCH_TX_HEADER_SIZE: usize = 53; // 8+32+8+4+1
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -137,6 +148,13 @@ pub enum SquadsError {
     TooManyDestinations = 6438,
     InvalidAccountData = 6439,
     PrivilegeEscalation = 6440,
+    InvalidBufferSize = 6441,
+    BufferOverflow = 6442,
+    BufferNotComplete = 6443,
+    BufferHashMismatch = 6444,
+    BatchEmpty = 6445,
+    BatchExecutionComplete = 6446,
+    ProposalNotClosable = 6447,
 }
 
 impl From<SquadsError> for ProgramError {
@@ -180,6 +198,49 @@ pub fn transaction_pda(program_id: &Pubkey, multisig: &Pubkey, tx_index: u64) ->
 pub fn spending_limit_pda(program_id: &Pubkey, multisig: &Pubkey, seed: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(
         &[SEED_PREFIX, SEED_SPENDING_LIMIT, multisig.as_ref(), seed.as_ref()],
+        program_id,
+    )
+}
+
+pub fn tx_buffer_pda(
+    program_id: &Pubkey,
+    multisig: &Pubkey,
+    creator: &Pubkey,
+    buffer_index: u8,
+) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[
+            SEED_PREFIX,
+            SEED_TX_BUFFER,
+            multisig.as_ref(),
+            creator.as_ref(),
+            &[buffer_index],
+        ],
+        program_id,
+    )
+}
+
+pub fn batch_pda(program_id: &Pubkey, multisig: &Pubkey, tx_index: u64) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[SEED_PREFIX, SEED_BATCH, multisig.as_ref(), &tx_index.to_le_bytes()],
+        program_id,
+    )
+}
+
+pub fn batch_tx_pda(
+    program_id: &Pubkey,
+    multisig: &Pubkey,
+    batch_index: u64,
+    tx_idx: u32,
+) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[
+            SEED_PREFIX,
+            SEED_BATCH_TX,
+            multisig.as_ref(),
+            &batch_index.to_le_bytes(),
+            &tx_idx.to_le_bytes(),
+        ],
         program_id,
     )
 }
@@ -1153,6 +1214,192 @@ impl SpendingLimit {
             bump: src[130],
             members,
             destinations,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared stored-instruction writer
+// ---------------------------------------------------------------------------
+
+pub fn write_stored_instructions(ixs: &[StoredInstruction], dst: &mut [u8]) -> usize {
+    let mut off = 0usize;
+    dst[off] = ixs.len() as u8;
+    off += 1;
+    for ix in ixs {
+        dst[off..off + 32].copy_from_slice(ix.program_id.as_ref());
+        off += 32;
+        dst[off] = ix.accounts.len() as u8;
+        off += 1;
+        for acc in &ix.accounts {
+            dst[off..off + 32].copy_from_slice(acc.pubkey.as_ref());
+            dst[off + 32] = if acc.is_signer { 1 } else { 0 };
+            dst[off + 33] = if acc.is_writable { 1 } else { 0 };
+            off += 34;
+        }
+        dst[off..off + 2].copy_from_slice(&(ix.data.len() as u16).to_le_bytes());
+        off += 2;
+        dst[off..off + ix.data.len()].copy_from_slice(&ix.data);
+        off += ix.data.len();
+    }
+    off
+}
+
+// ---------------------------------------------------------------------------
+// TransactionBuffer (Squads v4 multi-tx staging for PQ payloads <= 4,096 B)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransactionBufferHeader {
+    pub multisig: Pubkey,
+    pub creator: Pubkey,
+    pub buffer_index: u8,
+    pub vault_index: u8,
+    pub final_buffer_hash: [u8; 32],
+    pub final_buffer_size: u16,
+    pub written_len: u16,
+    pub bump: u8,
+}
+
+impl TransactionBufferHeader {
+    pub fn pack(&self, dst: &mut [u8]) -> Result<(), ProgramError> {
+        if dst.len() < TX_BUFFER_HEADER_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        dst[0..8].copy_from_slice(DISC_TX_BUFFER);
+        dst[8..40].copy_from_slice(self.multisig.as_ref());
+        dst[40..72].copy_from_slice(self.creator.as_ref());
+        dst[72] = self.buffer_index;
+        dst[73] = self.vault_index;
+        dst[74..106].copy_from_slice(&self.final_buffer_hash);
+        dst[106..108].copy_from_slice(&self.final_buffer_size.to_le_bytes());
+        dst[108..110].copy_from_slice(&self.written_len.to_le_bytes());
+        dst[110] = self.bump;
+        Ok(())
+    }
+
+    pub fn unpack(src: &[u8]) -> Result<Self, ProgramError> {
+        if src.len() < TX_BUFFER_HEADER_SIZE || &src[0..8] != DISC_TX_BUFFER {
+            return Err(SquadsError::InvalidAccountData.into());
+        }
+        let final_buffer_size = u16::from_le_bytes(src[106..108].try_into().unwrap());
+        let written_len = u16::from_le_bytes(src[108..110].try_into().unwrap());
+        if final_buffer_size == 0 || usize::from(final_buffer_size) > MAX_TX_BUFFER_SIZE {
+            return Err(SquadsError::InvalidBufferSize.into());
+        }
+        if written_len > final_buffer_size
+            || src.len() < TX_BUFFER_HEADER_SIZE + usize::from(final_buffer_size)
+        {
+            return Err(SquadsError::InvalidAccountData.into());
+        }
+        Ok(Self {
+            multisig: Pubkey::new_from_array(src[8..40].try_into().unwrap()),
+            creator: Pubkey::new_from_array(src[40..72].try_into().unwrap()),
+            buffer_index: src[72],
+            vault_index: src[73],
+            final_buffer_hash: src[74..106].try_into().unwrap(),
+            final_buffer_size,
+            written_len,
+            bump: src[110],
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Batch & BatchTransaction (exact Squads v4 ordered multi-tx execution)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Batch {
+    pub multisig: Pubkey,
+    pub creator: Pubkey,
+    pub index: u64,
+    pub vault_index: u8,
+    pub vault_bump: u8,
+    pub size: u32,
+    pub executed_transaction_index: u32,
+    pub bump: u8,
+}
+
+impl Batch {
+    pub fn pack(&self, dst: &mut [u8]) -> Result<(), ProgramError> {
+        if dst.len() < BATCH_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        dst[..BATCH_SIZE].fill(0);
+        dst[0..8].copy_from_slice(DISC_BATCH);
+        dst[8..40].copy_from_slice(self.multisig.as_ref());
+        dst[40..72].copy_from_slice(self.creator.as_ref());
+        dst[72..80].copy_from_slice(&self.index.to_le_bytes());
+        dst[80] = self.vault_index;
+        dst[81] = self.vault_bump;
+        dst[82..86].copy_from_slice(&self.size.to_le_bytes());
+        dst[86..90].copy_from_slice(&self.executed_transaction_index.to_le_bytes());
+        dst[90] = self.bump;
+        Ok(())
+    }
+
+    pub fn unpack(src: &[u8]) -> Result<Self, ProgramError> {
+        if src.len() < BATCH_SIZE || &src[0..8] != DISC_BATCH {
+            return Err(SquadsError::InvalidAccountData.into());
+        }
+        let size = u32::from_le_bytes(src[82..86].try_into().unwrap());
+        let executed_transaction_index = u32::from_le_bytes(src[86..90].try_into().unwrap());
+        if executed_transaction_index > size {
+            return Err(SquadsError::InvalidAccountData.into());
+        }
+        Ok(Self {
+            multisig: Pubkey::new_from_array(src[8..40].try_into().unwrap()),
+            creator: Pubkey::new_from_array(src[40..72].try_into().unwrap()),
+            index: u64::from_le_bytes(src[72..80].try_into().unwrap()),
+            vault_index: src[80],
+            vault_bump: src[81],
+            size,
+            executed_transaction_index,
+            bump: src[90],
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchTransaction {
+    pub multisig: Pubkey,
+    pub batch_index: u64,
+    pub transaction_index: u32,
+    pub bump: u8,
+    pub instructions: Vec<StoredInstruction>,
+}
+
+impl BatchTransaction {
+    pub fn packed_len(&self) -> usize {
+        BATCH_TX_HEADER_SIZE + serialized_instructions_len(&self.instructions)
+    }
+
+    pub fn pack(&self, dst: &mut [u8]) -> Result<(), ProgramError> {
+        let needed = self.packed_len();
+        if dst.len() < needed {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        dst[0..8].copy_from_slice(DISC_BATCH_TX);
+        dst[8..40].copy_from_slice(self.multisig.as_ref());
+        dst[40..48].copy_from_slice(&self.batch_index.to_le_bytes());
+        dst[48..52].copy_from_slice(&self.transaction_index.to_le_bytes());
+        dst[52] = self.bump;
+        write_stored_instructions(&self.instructions, &mut dst[BATCH_TX_HEADER_SIZE..]);
+        Ok(())
+    }
+
+    pub fn unpack(src: &[u8]) -> Result<Self, ProgramError> {
+        if src.len() < BATCH_TX_HEADER_SIZE || &src[0..8] != DISC_BATCH_TX {
+            return Err(SquadsError::InvalidAccountData.into());
+        }
+        let (instructions, _consumed) = parse_stored_instructions(&src[BATCH_TX_HEADER_SIZE..])?;
+        Ok(Self {
+            multisig: Pubkey::new_from_array(src[8..40].try_into().unwrap()),
+            batch_index: u64::from_le_bytes(src[40..48].try_into().unwrap()),
+            transaction_index: u32::from_le_bytes(src[48..52].try_into().unwrap()),
+            bump: src[52],
+            instructions,
         })
     }
 }

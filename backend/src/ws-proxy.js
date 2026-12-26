@@ -131,12 +131,14 @@ export function attachRpcWsProxy(
     maxConnectionsPerIp = 10,
     maxMsgsPerMin = 120,
     maxFrameBytes = 16384,
+    ignorePaths = [],
     now = () => Date.now(),
   } = {},
 ) {
   if (!httpServer || typeof httpServer.on !== "function") {
     throw new TypeError("attachRpcWsProxy requires an HTTP server");
   }
+  const ignorePathSet = new Set(Array.isArray(ignorePaths) ? ignorePaths : []);
   const connCap = Math.max(1, Math.floor(Number(maxConnectionsPerIp) || 10));
   const frameCap = Math.max(128, Math.floor(Number(maxFrameBytes) || 16384));
   const msgLimiter = new RateLimiter({
@@ -167,6 +169,7 @@ export function attachRpcWsProxy(
       pathname = "";
     }
     if (pathname !== "/rpc") {
+      if (ignorePathSet.has(pathname)) return;
       writeHttpRejection(socket, "404 Not Found", "Not Found");
       return;
     }

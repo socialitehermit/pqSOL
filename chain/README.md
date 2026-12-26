@@ -1,6 +1,6 @@
 # Edgenet L1 Chain Operator Runbook
 
-Run as root from `/opt/pqsol/chain`.
+Run as root from `./chain`.
 
 1. **Build** (needs >= 35 GiB free disk, >= 12 GiB available RAM; installs Agave 5 binaries into `/var/lib/edgenet-l1/bin/`):
    ```bash

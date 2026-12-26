@@ -22,9 +22,11 @@ import {
 import { deriveNamesConfigPda } from "../backend/src/names.js";
 import {
   buildInitPoolIx,
+  buildInitValidatorListIx,
   deriveStakePoolConfigPda,
   deriveStPqsolMintPda,
   deriveReserveVaultPda,
+  deriveValidatorListPda,
 } from "../backend/src/stake-pool.js";
 
 const require = createRequire("./backend/package.json");
@@ -114,8 +116,8 @@ async function sendV2(label, instructions, signers) {
 }
 
 async function main() {
-  const authPq = loadMlDsa44KeypairFile("${EDGENET_KEYS_DIR:-/var/lib/edgenet-l1/keys}/authority-pq.json");
-  const cosignPq = loadMlDsa44KeypairFile("${EDGENET_KEYS_DIR:-/var/lib/edgenet-l1/keys}/cosigner-pq.json");
+  const authPq = loadMlDsa44KeypairFile("/var/lib/edgenet-l1/keys/authority-pq.json");
+  const cosignPq = loadMlDsa44KeypairFile("/var/lib/edgenet-l1/keys/cosigner-pq.json");
 
   const authPubkey = new PublicKey(authPq.address);
   const cosignPubkey = new PublicKey(cosignPq.address);
@@ -186,6 +188,7 @@ async function main() {
   const [stakePoolCfgPda] = deriveStakePoolConfigPda(stakePoolProg);
   const [stPqsolMintPda] = deriveStPqsolMintPda(stakePoolProg);
   const [reserveVaultPda] = deriveReserveVaultPda(stakePoolProg);
+  const [validatorListPda] = deriveValidatorListPda(stakePoolProg);
   const spCfgInfo = await rpc("getAccountInfo", [stakePoolCfgPda.toBase58(), { encoding: "base64" }]);
   if (!spCfgInfo?.value) {
     const ix = buildInitPoolIx({
@@ -198,6 +201,18 @@ async function main() {
     await sendV2("pq-stake-pool::InitPool (ML-DSA-44)", [ix], [authPq]);
   } else {
     console.log("[SKIP] pq-stake-pool StakePoolConfig already initialized");
+  }
+
+  // 4b. pq-stake-pool::InitValidatorList (Tag 8, 1-of-1 ML-DSA-44 V2 — 32-validator Stake CPI list)
+  const vlistInfo = await rpc("getAccountInfo", [validatorListPda.toBase58(), { encoding: "base64" }]);
+  if (!vlistInfo?.value) {
+    const ix = buildInitValidatorListIx({
+      programId: stakePoolProg,
+      manager: authPubkey,
+    });
+    await sendV2("pq-stake-pool::InitValidatorList (ML-DSA-44)", [ix], [authPq]);
+  } else {
+    console.log("[SKIP] pq-stake-pool ValidatorList already initialized");
   }
 
   // 5. Burn excess authority-pq balance above 0.5 PQSOL into BurnSink
@@ -243,6 +258,7 @@ async function main() {
         stakePoolConfigPda: stakePoolCfgPda.toBase58(),
         stPqsolMintPda: stPqsolMintPda.toBase58(),
         stakePoolReservePda: reserveVaultPda.toBase58(),
+        stakePoolValidatorListPda: validatorListPda.toBase58(),
       },
       null,
       2,

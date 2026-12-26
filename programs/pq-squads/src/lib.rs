@@ -3,7 +3,7 @@
 //! `pq-squads`: Post-quantum Squads v4 multisig & treasury protocol for Agave 5
 //! SBPFv3 and 1-signer SIMD-0759 ML-DSA-44 transactions.
 //!
-//! Instruction tags (`0..=12`):
+//! Instruction tags (`0..=20`):
 //!   0  MultisigCreate         [0, salt:u64, config_auth:32, threshold:u16,
 //!                              time_lock:u32, rent_collector:32, n:u8,
 //!                              (key:32, perms:u8)*n]
@@ -20,6 +20,16 @@
 //!                              period:u8, m_len:u8, m*32, d_len:u8, d*32]
 //!   11 SpendingLimitRemove    [11]
 //!   12 SpendingLimitUse       [12, amount:u64, decimals:u8]
+//!   13 TransactionBufferCreate[13, buffer_index:u8, vault_index:u8,
+//!                              final_buffer_hash:32, final_buffer_size:u16 LE,
+//!                              initial_chunk...]
+//!   14 TransactionBufferExtend[14, buffer_index:u8, chunk...]
+//!   15 TransactionBufferClose [15, buffer_index:u8]
+//!   16 VaultTxCreateFromBuffer[16, buffer_index:u8]
+//!   17 BatchCreate            [17, vault_index:u8]
+//!   18 BatchAddTransaction    [18, batch_index:u64 LE, serialized_ixs...]
+//!   19 BatchExecuteTransaction[19, batch_index:u64 LE]
+//!   20 ProposalClose          [20, tx_index:u64 LE]
 //!
 //! Curve independence: SIMD-0759 ML-DSA-44 signers are off-curve System-owned
 //! PDAs. This program never checks `is_on_curve` anywhere; it relies strictly
@@ -30,6 +40,7 @@ use solana_program::{
     clock::Clock,
     entrypoint,
     entrypoint::ProgramResult,
+    hash::hash as sha256_hash,
     instruction::{AccountMeta, Instruction},
     program::{invoke, invoke_signed},
     program_error::ProgramError,
@@ -42,12 +53,15 @@ use solana_program::{
 
 pub mod state;
 use state::{
-    multisig_pda, parse_config_actions, parse_spending_limit_params, parse_stored_instructions,
-    proposal_pda, spending_limit_pda, transaction_pda, vault_pda, ConfigAction, ConfigTransaction,
-    Member, Multisig, Proposal, SpendingLimit, SquadsError, VaultTransaction, MAX_MEMBERS,
-    MAX_TIME_LOCK, MULTISIG_SIZE, PERM_EXECUTE, PERM_INITIATE, PERM_VOTE, PROPOSAL_SIZE,
-    SEED_PREFIX, SEED_VAULT, SPENDING_LIMIT_SIZE, STATUS_ACTIVE, STATUS_APPROVED, STATUS_DRAFT,
-    STATUS_EXECUTED, STATUS_EXECUTING,
+    batch_pda, batch_tx_pda, multisig_pda, parse_config_actions, parse_spending_limit_params,
+    parse_stored_instructions, proposal_pda, spending_limit_pda, transaction_pda, tx_buffer_pda,
+    vault_pda, Batch, BatchTransaction, ConfigAction, ConfigTransaction, Member, Multisig,
+    Proposal, SpendingLimit, SquadsError, StoredInstruction, TransactionBufferHeader,
+    VaultTransaction, BATCH_SIZE, MAX_MEMBERS, MAX_TIME_LOCK, MAX_TX_BUFFER_SIZE, MULTISIG_SIZE,
+    PERM_EXECUTE, PERM_INITIATE, PERM_VOTE, PROPOSAL_SIZE, SEED_BATCH, SEED_BATCH_TX, SEED_PREFIX,
+    SEED_TX_BUFFER, SEED_VAULT, SPENDING_LIMIT_SIZE, STATUS_ACTIVE, STATUS_APPROVED,
+    STATUS_CANCELLED, STATUS_DRAFT, STATUS_EXECUTED, STATUS_EXECUTING, STATUS_REJECTED,
+    TX_BUFFER_HEADER_SIZE,
 };
 
 pub const TAG_MULTISIG_CREATE: u8 = 0;
@@ -63,6 +77,14 @@ pub const TAG_CONFIG_TX_EXECUTE: u8 = 9;
 pub const TAG_SPENDING_LIMIT_ADD: u8 = 10;
 pub const TAG_SPENDING_LIMIT_REMOVE: u8 = 11;
 pub const TAG_SPENDING_LIMIT_USE: u8 = 12;
+pub const TAG_TX_BUFFER_CREATE: u8 = 13;
+pub const TAG_TX_BUFFER_EXTEND: u8 = 14;
+pub const TAG_TX_BUFFER_CLOSE: u8 = 15;
+pub const TAG_VAULT_TX_CREATE_FROM_BUFFER: u8 = 16;
+pub const TAG_BATCH_CREATE: u8 = 17;
+pub const TAG_BATCH_ADD_TX: u8 = 18;
+pub const TAG_BATCH_EXECUTE_TX: u8 = 19;
+pub const TAG_PROPOSAL_CLOSE: u8 = 20;
 
 entrypoint!(process_instruction);
 
@@ -88,6 +110,14 @@ pub fn process_instruction(
         TAG_SPENDING_LIMIT_ADD => ix_spending_limit_add(program_id, accounts, rest),
         TAG_SPENDING_LIMIT_REMOVE => ix_spending_limit_remove(program_id, accounts, rest),
         TAG_SPENDING_LIMIT_USE => ix_spending_limit_use(program_id, accounts, rest),
+        TAG_TX_BUFFER_CREATE => ix_tx_buffer_create(program_id, accounts, rest),
+        TAG_TX_BUFFER_EXTEND => ix_tx_buffer_extend(program_id, accounts, rest),
+        TAG_TX_BUFFER_CLOSE => ix_tx_buffer_close(program_id, accounts, rest),
+        TAG_VAULT_TX_CREATE_FROM_BUFFER => ix_vault_tx_create_from_buffer(program_id, accounts, rest),
+        TAG_BATCH_CREATE => ix_batch_create(program_id, accounts, rest),
+        TAG_BATCH_ADD_TX => ix_batch_add_tx(program_id, accounts, rest),
+        TAG_BATCH_EXECUTE_TX => ix_batch_execute_tx(program_id, accounts, rest),
+        TAG_PROPOSAL_CLOSE => ix_proposal_close(program_id, accounts, rest),
         _ => Err(SquadsError::InvalidInstruction.into()),
     }
 }
@@ -205,6 +235,159 @@ fn require_member_perm(ms: &Multisig, signer: &AccountInfo, perm: u8) -> Program
     }
     if !ms.member_has_permission(signer.key, perm) {
         return Err(SquadsError::Unauthorized.into());
+    }
+    Ok(())
+}
+
+/// Cleanly closes a program-owned PDA account, returning 100% rent to
+/// `recipient`, zeroing data, reallocating to 0 bytes, and reassigning to the
+/// System Program.
+fn close_pda_account<'a>(
+    target: &AccountInfo<'a>,
+    recipient: &AccountInfo<'a>,
+) -> ProgramResult {
+    if target.key == recipient.key {
+        return Err(SquadsError::ProtectedAccount.into());
+    }
+    let reclaimed = target.lamports();
+    **target.try_borrow_mut_lamports()? = 0;
+    **recipient.try_borrow_mut_lamports()? = recipient
+        .lamports()
+        .checked_add(reclaimed)
+        .ok_or(SquadsError::ArithmeticOverflow)?;
+    {
+        let mut data = target.try_borrow_mut_data()?;
+        data.fill(0);
+    }
+    target.realloc(0, false)?;
+    target.assign(&system_program::ID);
+    Ok(())
+}
+
+fn load_tx_buffer(
+    program_id: &Pubkey,
+    multisig_key: &Pubkey,
+    creator_key: &Pubkey,
+    buffer_index: u8,
+    ai: &AccountInfo,
+) -> Result<TransactionBufferHeader, ProgramError> {
+    if ai.owner != program_id {
+        return Err(SquadsError::InvalidAccountOwner.into());
+    }
+    let hdr = TransactionBufferHeader::unpack(&ai.data.borrow())?;
+    if hdr.multisig != *multisig_key
+        || hdr.creator != *creator_key
+        || hdr.buffer_index != buffer_index
+    {
+        return Err(SquadsError::InvalidPda.into());
+    }
+    let (expected, bump) = tx_buffer_pda(program_id, multisig_key, creator_key, buffer_index);
+    if ai.key != &expected || hdr.bump != bump {
+        return Err(SquadsError::InvalidPda.into());
+    }
+    Ok(hdr)
+}
+
+fn load_batch(
+    program_id: &Pubkey,
+    multisig_key: &Pubkey,
+    batch_index: u64,
+    ai: &AccountInfo,
+) -> Result<Batch, ProgramError> {
+    if ai.owner != program_id {
+        return Err(SquadsError::InvalidAccountOwner.into());
+    }
+    let batch = Batch::unpack(&ai.data.borrow())?;
+    if batch.multisig != *multisig_key || batch.index != batch_index {
+        return Err(SquadsError::InvalidPda.into());
+    }
+    let (expected, bump) = batch_pda(program_id, multisig_key, batch_index);
+    if ai.key != &expected || batch.bump != bump {
+        return Err(SquadsError::InvalidPda.into());
+    }
+    Ok(batch)
+}
+
+fn load_batch_tx(
+    program_id: &Pubkey,
+    multisig_key: &Pubkey,
+    batch_index: u64,
+    tx_idx: u32,
+    ai: &AccountInfo,
+) -> Result<BatchTransaction, ProgramError> {
+    if ai.owner != program_id {
+        return Err(SquadsError::InvalidAccountOwner.into());
+    }
+    let btx = BatchTransaction::unpack(&ai.data.borrow())?;
+    if btx.multisig != *multisig_key
+        || btx.batch_index != batch_index
+        || btx.transaction_index != tx_idx
+    {
+        return Err(SquadsError::InvalidPda.into());
+    }
+    let (expected, bump) = batch_tx_pda(program_id, multisig_key, batch_index, tx_idx);
+    if ai.key != &expected || btx.bump != bump {
+        return Err(SquadsError::InvalidPda.into());
+    }
+    Ok(btx)
+}
+
+/// Shared CPI runner used by both VaultTransactionExecute (Tag 7) and
+/// BatchExecuteTransaction (Tag 19).
+fn execute_stored_instructions<'a>(
+    multisig_key: &Pubkey,
+    vault_key: &Pubkey,
+    vault_index: u8,
+    vault_bump: u8,
+    instructions: &[StoredInstruction],
+    protected_keys: &[&Pubkey],
+    remaining: &[AccountInfo<'a>],
+) -> ProgramResult {
+    let vault_idx = [vault_index];
+    let vault_bump_arr = [vault_bump];
+    let seeds: &[&[u8]] = &[
+        SEED_PREFIX,
+        SEED_VAULT,
+        multisig_key.as_ref(),
+        &vault_idx,
+        &vault_bump_arr,
+    ];
+    for stored_ix in instructions {
+        let mut metas = Vec::with_capacity(stored_ix.accounts.len());
+        let mut cpi_infos = Vec::with_capacity(stored_ix.accounts.len() + 1);
+        for am in &stored_ix.accounts {
+            if am.is_writable && protected_keys.iter().any(|pk| **pk == am.pubkey) {
+                return Err(SquadsError::ProtectedAccount.into());
+            }
+            let info = remaining
+                .iter()
+                .find(|ai| ai.key == &am.pubkey)
+                .ok_or(SquadsError::MissingAccount)?;
+            if am.is_writable && !info.is_writable {
+                return Err(SquadsError::PrivilegeEscalation.into());
+            }
+            if am.is_signer && am.pubkey != *vault_key && !info.is_signer {
+                return Err(SquadsError::PrivilegeEscalation.into());
+            }
+            metas.push(AccountMeta {
+                pubkey: am.pubkey,
+                is_signer: am.is_signer,
+                is_writable: am.is_writable,
+            });
+            cpi_infos.push(info.clone());
+        }
+        let prog_info = remaining
+            .iter()
+            .find(|ai| ai.key == &stored_ix.program_id)
+            .ok_or(SquadsError::MissingAccount)?;
+        cpi_infos.push(prog_info.clone());
+
+        let ix = Instruction {
+            program_id: stored_ix.program_id,
+            accounts: metas,
+            data: stored_ix.data.clone(),
+        };
+        invoke_signed(&ix, &cpi_infos, &[seeds])?;
     }
     Ok(())
 }
@@ -377,6 +560,107 @@ pub fn build_spending_limit(
     };
     sl.invariant()?;
     Ok(sl)
+}
+
+pub fn validate_buffer_create(
+    final_buffer_size: u16,
+    initial_chunk_len: usize,
+) -> Result<(), SquadsError> {
+    if final_buffer_size == 0 || usize::from(final_buffer_size) > MAX_TX_BUFFER_SIZE {
+        return Err(SquadsError::InvalidBufferSize);
+    }
+    if initial_chunk_len > usize::from(final_buffer_size) {
+        return Err(SquadsError::BufferOverflow);
+    }
+    Ok(())
+}
+
+pub fn validate_buffer_extend(
+    hdr: &TransactionBufferHeader,
+    chunk_len: usize,
+) -> Result<u16, SquadsError> {
+    if chunk_len == 0 {
+        return Err(SquadsError::InvalidInstruction);
+    }
+    let next_len = usize::from(hdr.written_len)
+        .checked_add(chunk_len)
+        .ok_or(SquadsError::BufferOverflow)?;
+    if next_len > usize::from(hdr.final_buffer_size) {
+        return Err(SquadsError::BufferOverflow);
+    }
+    Ok(next_len as u16)
+}
+
+pub fn verify_buffer_complete_and_hash(
+    hdr: &TransactionBufferHeader,
+    payload: &[u8],
+) -> Result<(), SquadsError> {
+    if hdr.written_len != hdr.final_buffer_size
+        || payload.len() != usize::from(hdr.final_buffer_size)
+    {
+        return Err(SquadsError::BufferNotComplete);
+    }
+    let digest = sha256_hash(payload).to_bytes();
+    if digest != hdr.final_buffer_hash {
+        return Err(SquadsError::BufferHashMismatch);
+    }
+    Ok(())
+}
+
+pub fn check_batch_add_allowed(proposal_status: Option<u8>) -> Result<(), SquadsError> {
+    match proposal_status {
+        None | Some(STATUS_DRAFT) => Ok(()),
+        Some(_) => Err(SquadsError::InvalidProposalStatus),
+    }
+}
+
+pub fn check_batch_executable(
+    ms: &Multisig,
+    proposal: &Proposal,
+    batch: &Batch,
+    now: i64,
+) -> Result<u32, SquadsError> {
+    if batch.size == 0 {
+        return Err(SquadsError::BatchEmpty);
+    }
+    if batch.executed_transaction_index >= batch.size {
+        return Err(SquadsError::BatchExecutionComplete);
+    }
+    if proposal.transaction_index != batch.index {
+        return Err(SquadsError::InvalidTransactionIndex);
+    }
+    if batch.index <= ms.stale_transaction_index {
+        return Err(SquadsError::StaleProposal);
+    }
+    if batch.executed_transaction_index == 0 {
+        check_executable(ms, proposal, batch.index, now)?;
+    } else if proposal.status != STATUS_EXECUTING {
+        return Err(SquadsError::InvalidProposalStatus);
+    }
+    batch
+        .executed_transaction_index
+        .checked_add(1)
+        .ok_or(SquadsError::ArithmeticOverflow)
+}
+
+pub fn proposal_rent_recipient(ms: &Multisig) -> Pubkey {
+    if ms.rent_collector != Pubkey::default() {
+        ms.rent_collector
+    } else {
+        ms.creator
+    }
+}
+
+pub fn check_proposal_closable(ms: &Multisig, proposal: &Proposal) -> Result<(), SquadsError> {
+    let terminal = proposal.status == STATUS_EXECUTED
+        || proposal.status == STATUS_REJECTED
+        || proposal.status == STATUS_CANCELLED;
+    let stale = proposal.transaction_index <= ms.stale_transaction_index;
+    if terminal || stale {
+        Ok(())
+    } else {
+        Err(SquadsError::ProposalNotClosable)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -698,59 +982,15 @@ fn ix_vault_tx_execute(
     proposal.status_timestamp = now;
     proposal.pack(&mut proposal_ai.data.borrow_mut())?;
 
-    // Validate all inner CPI instructions against remaining accounts & guards.
-    for stored_ix in &vtx.instructions {
-        let mut metas = Vec::with_capacity(stored_ix.accounts.len());
-        let mut cpi_infos = Vec::with_capacity(stored_ix.accounts.len() + 1);
-        for am in &stored_ix.accounts {
-            // Protect consensus accounts from arbitrary writable mutation during CPI.
-            if am.is_writable
-                && (am.pubkey == *proposal_ai.key
-                    || am.pubkey == *tx_ai.key
-                    || am.pubkey == *multisig_ai.key)
-            {
-                return Err(SquadsError::ProtectedAccount.into());
-            }
-            let info = remaining
-                .iter()
-                .find(|ai| ai.key == &am.pubkey)
-                .ok_or(SquadsError::MissingAccount)?;
-            if am.is_writable && !info.is_writable {
-                return Err(SquadsError::PrivilegeEscalation.into());
-            }
-            // Only the Vault PDA or an already-present outer signer may be marked signer.
-            if am.is_signer && am.pubkey != vault_key && !info.is_signer {
-                return Err(SquadsError::PrivilegeEscalation.into());
-            }
-            metas.push(AccountMeta {
-                pubkey: am.pubkey,
-                is_signer: am.is_signer,
-                is_writable: am.is_writable,
-            });
-            cpi_infos.push(info.clone());
-        }
-        let prog_info = remaining
-            .iter()
-            .find(|ai| ai.key == &stored_ix.program_id)
-            .ok_or(SquadsError::MissingAccount)?;
-        cpi_infos.push(prog_info.clone());
-
-        let ix = Instruction {
-            program_id: stored_ix.program_id,
-            accounts: metas,
-            data: stored_ix.data.clone(),
-        };
-        let vault_idx = [vtx.vault_index];
-        let vault_bump = [vtx.vault_bump];
-        let seeds: &[&[u8]] = &[
-            SEED_PREFIX,
-            SEED_VAULT,
-            multisig_ai.key.as_ref(),
-            &vault_idx,
-            &vault_bump,
-        ];
-        invoke_signed(&ix, &cpi_infos, &[seeds])?;
-    }
+    execute_stored_instructions(
+        multisig_ai.key,
+        &vault_key,
+        vtx.vault_index,
+        vtx.vault_bump,
+        &vtx.instructions,
+        &[proposal_ai.key, tx_ai.key, multisig_ai.key],
+        remaining,
+    )?;
 
     // Finalize proposal as Executed.
     proposal.status = STATUS_EXECUTED;
@@ -1199,6 +1439,526 @@ fn ix_spending_limit_use(
             &[vault_seeds],
         )
     }
+}
+
+// ---------------------------------------------------------------------------
+// Tag 13: TransactionBufferCreate
+// ---------------------------------------------------------------------------
+
+fn ix_tx_buffer_create(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    let mut it = accounts.iter();
+    let creator_ai = next_account_info(&mut it)?;
+    let multisig_ai = next_account_info(&mut it)?;
+    let buffer_ai = next_account_info(&mut it)?;
+    let system_ai = next_account_info(&mut it)?;
+
+    // [buffer_index:1, vault_index:1, final_buffer_hash:32, final_buffer_size:2, initial_chunk...]
+    if data.len() < 36 {
+        return Err(SquadsError::InvalidInstruction.into());
+    }
+    let buffer_index = data[0];
+    let vault_index = data[1];
+    let final_buffer_hash: [u8; 32] = data[2..34].try_into().unwrap();
+    let final_buffer_size = u16::from_le_bytes(data[34..36].try_into().unwrap());
+    let initial_chunk = &data[36..];
+
+    validate_buffer_create(final_buffer_size, initial_chunk.len())?;
+
+    let ms = load_multisig(program_id, multisig_ai)?;
+    require_member_perm(&ms, creator_ai, PERM_INITIATE)?;
+
+    let (expected_pda, bump) =
+        tx_buffer_pda(program_id, multisig_ai.key, creator_ai.key, buffer_index);
+    if buffer_ai.key != &expected_pda {
+        return Err(SquadsError::InvalidPda.into());
+    }
+
+    let space = TX_BUFFER_HEADER_SIZE + usize::from(final_buffer_size);
+    let idx_arr = [buffer_index];
+    create_pda_account(
+        creator_ai,
+        buffer_ai,
+        system_ai,
+        program_id,
+        space,
+        &[
+            SEED_PREFIX,
+            SEED_TX_BUFFER,
+            multisig_ai.key.as_ref(),
+            creator_ai.key.as_ref(),
+            &idx_arr,
+            &[bump],
+        ],
+    )?;
+
+    let hdr = TransactionBufferHeader {
+        multisig: *multisig_ai.key,
+        creator: *creator_ai.key,
+        buffer_index,
+        vault_index,
+        final_buffer_hash,
+        final_buffer_size,
+        written_len: initial_chunk.len() as u16,
+        bump,
+    };
+    let mut dst = buffer_ai.data.borrow_mut();
+    hdr.pack(&mut dst)?;
+    if !initial_chunk.is_empty() {
+        dst[TX_BUFFER_HEADER_SIZE..TX_BUFFER_HEADER_SIZE + initial_chunk.len()]
+            .copy_from_slice(initial_chunk);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 14: TransactionBufferExtend
+// ---------------------------------------------------------------------------
+
+fn ix_tx_buffer_extend(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    let mut it = accounts.iter();
+    let creator_ai = next_account_info(&mut it)?;
+    let multisig_ai = next_account_info(&mut it)?;
+    let buffer_ai = next_account_info(&mut it)?;
+
+    if !creator_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    if data.is_empty() {
+        return Err(SquadsError::InvalidInstruction.into());
+    }
+    let buffer_index = data[0];
+    let chunk = &data[1..];
+
+    let _ms = load_multisig(program_id, multisig_ai)?;
+    let mut hdr = load_tx_buffer(
+        program_id,
+        multisig_ai.key,
+        creator_ai.key,
+        buffer_index,
+        buffer_ai,
+    )?;
+    let prev_len = usize::from(hdr.written_len);
+    let next_len = validate_buffer_extend(&hdr, chunk.len())?;
+    hdr.written_len = next_len;
+
+    let mut dst = buffer_ai.data.borrow_mut();
+    let start = TX_BUFFER_HEADER_SIZE + prev_len;
+    let end = start + chunk.len();
+    dst[start..end].copy_from_slice(chunk);
+    hdr.pack(&mut dst)
+}
+
+// ---------------------------------------------------------------------------
+// Tag 15: TransactionBufferClose
+// ---------------------------------------------------------------------------
+
+fn ix_tx_buffer_close(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() != 1 {
+        return Err(SquadsError::InvalidInstruction.into());
+    }
+    let buffer_index = data[0];
+
+    let mut it = accounts.iter();
+    let closer_ai = next_account_info(&mut it)?;
+    let multisig_ai = next_account_info(&mut it)?;
+    let buffer_ai = next_account_info(&mut it)?;
+    let recipient_ai = next_account_info(&mut it)?;
+
+    if !closer_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    let ms = load_multisig(program_id, multisig_ai)?;
+    if buffer_ai.owner != program_id {
+        return Err(SquadsError::InvalidAccountOwner.into());
+    }
+    let hdr = {
+        let data_ref = buffer_ai.data.borrow();
+        TransactionBufferHeader::unpack(&data_ref)?
+    };
+    if hdr.multisig != *multisig_ai.key || hdr.buffer_index != buffer_index {
+        return Err(SquadsError::InvalidPda.into());
+    }
+    let (expected_pda, bump) =
+        tx_buffer_pda(program_id, multisig_ai.key, &hdr.creator, buffer_index);
+    if buffer_ai.key != &expected_pda || hdr.bump != bump {
+        return Err(SquadsError::InvalidPda.into());
+    }
+
+    let is_creator = closer_ai.key == &hdr.creator;
+    let is_rent_collector =
+        ms.rent_collector != Pubkey::default() && closer_ai.key == &ms.rent_collector;
+    if !is_creator && !is_rent_collector {
+        return Err(SquadsError::Unauthorized.into());
+    }
+    let recipient_ok = recipient_ai.key == &hdr.creator
+        || (ms.rent_collector != Pubkey::default() && recipient_ai.key == &ms.rent_collector);
+    if !recipient_ok {
+        return Err(SquadsError::Unauthorized.into());
+    }
+
+    close_pda_account(buffer_ai, recipient_ai)
+}
+
+// ---------------------------------------------------------------------------
+// Tag 16: VaultTransactionCreateFromBuffer
+// ---------------------------------------------------------------------------
+
+fn ix_vault_tx_create_from_buffer(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() != 1 {
+        return Err(SquadsError::InvalidInstruction.into());
+    }
+    let buffer_index = data[0];
+
+    let mut it = accounts.iter();
+    let creator_ai = next_account_info(&mut it)?;
+    let multisig_ai = next_account_info(&mut it)?;
+    let buffer_ai = next_account_info(&mut it)?;
+    let tx_ai = next_account_info(&mut it)?;
+    let system_ai = next_account_info(&mut it)?;
+
+    let mut ms = load_multisig(program_id, multisig_ai)?;
+    require_member_perm(&ms, creator_ai, PERM_INITIATE)?;
+
+    let (hdr, instructions) = {
+        let hdr = load_tx_buffer(
+            program_id,
+            multisig_ai.key,
+            creator_ai.key,
+            buffer_index,
+            buffer_ai,
+        )?;
+        let buf_data = buffer_ai.data.borrow();
+        let end = TX_BUFFER_HEADER_SIZE + usize::from(hdr.final_buffer_size);
+        let payload = &buf_data[TX_BUFFER_HEADER_SIZE..end];
+        verify_buffer_complete_and_hash(&hdr, payload)?;
+        let (ixs, consumed) = parse_stored_instructions(payload)?;
+        if consumed != payload.len() {
+            return Err(SquadsError::InvalidTransactionMessage.into());
+        }
+        (hdr, ixs)
+    };
+
+    let tx_index = ms
+        .transaction_index
+        .checked_add(1)
+        .ok_or(SquadsError::ArithmeticOverflow)?;
+    let (expected_tx, tx_bump) = transaction_pda(program_id, multisig_ai.key, tx_index);
+    if tx_ai.key != &expected_tx {
+        return Err(SquadsError::InvalidPda.into());
+    }
+    let (_, vault_bump) = vault_pda(program_id, multisig_ai.key, hdr.vault_index);
+
+    let vtx = VaultTransaction {
+        multisig: *multisig_ai.key,
+        creator: *creator_ai.key,
+        index: tx_index,
+        vault_index: hdr.vault_index,
+        vault_bump,
+        bump: tx_bump,
+        instructions,
+    };
+    let space = vtx.packed_len();
+    let tx_index_bytes = tx_index.to_le_bytes();
+    create_pda_account(
+        creator_ai,
+        tx_ai,
+        system_ai,
+        program_id,
+        space,
+        &[
+            SEED_PREFIX,
+            b"transaction",
+            multisig_ai.key.as_ref(),
+            &tx_index_bytes,
+            &[tx_bump],
+        ],
+    )?;
+
+    vtx.pack(&mut tx_ai.data.borrow_mut())?;
+    ms.transaction_index = tx_index;
+    ms.invariant()?;
+    ms.pack(&mut multisig_ai.data.borrow_mut())?;
+
+    close_pda_account(buffer_ai, creator_ai)
+}
+
+// ---------------------------------------------------------------------------
+// Tag 17: BatchCreate
+// ---------------------------------------------------------------------------
+
+fn ix_batch_create(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() != 1 {
+        return Err(SquadsError::InvalidInstruction.into());
+    }
+    let vault_index = data[0];
+
+    let mut it = accounts.iter();
+    let creator_ai = next_account_info(&mut it)?;
+    let multisig_ai = next_account_info(&mut it)?;
+    let batch_ai = next_account_info(&mut it)?;
+    let system_ai = next_account_info(&mut it)?;
+
+    let mut ms = load_multisig(program_id, multisig_ai)?;
+    require_member_perm(&ms, creator_ai, PERM_INITIATE)?;
+
+    let tx_index = ms
+        .transaction_index
+        .checked_add(1)
+        .ok_or(SquadsError::ArithmeticOverflow)?;
+    let (expected_batch, batch_bump) = batch_pda(program_id, multisig_ai.key, tx_index);
+    if batch_ai.key != &expected_batch {
+        return Err(SquadsError::InvalidPda.into());
+    }
+    let (_, vault_bump) = vault_pda(program_id, multisig_ai.key, vault_index);
+
+    let tx_index_bytes = tx_index.to_le_bytes();
+    create_pda_account(
+        creator_ai,
+        batch_ai,
+        system_ai,
+        program_id,
+        BATCH_SIZE,
+        &[
+            SEED_PREFIX,
+            SEED_BATCH,
+            multisig_ai.key.as_ref(),
+            &tx_index_bytes,
+            &[batch_bump],
+        ],
+    )?;
+
+    let batch = Batch {
+        multisig: *multisig_ai.key,
+        creator: *creator_ai.key,
+        index: tx_index,
+        vault_index,
+        vault_bump,
+        size: 0,
+        executed_transaction_index: 0,
+        bump: batch_bump,
+    };
+    batch.pack(&mut batch_ai.data.borrow_mut())?;
+    ms.transaction_index = tx_index;
+    ms.invariant()?;
+    ms.pack(&mut multisig_ai.data.borrow_mut())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 18: BatchAddTransaction
+// ---------------------------------------------------------------------------
+
+fn ix_batch_add_tx(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() < 9 {
+        return Err(SquadsError::InvalidInstruction.into());
+    }
+    let batch_index = u64::from_le_bytes(data[0..8].try_into().unwrap());
+    let (instructions, consumed) = parse_stored_instructions(&data[8..])?;
+    if 8 + consumed != data.len() {
+        return Err(SquadsError::InvalidTransactionMessage.into());
+    }
+
+    let mut it = accounts.iter();
+    let creator_ai = next_account_info(&mut it)?;
+    let multisig_ai = next_account_info(&mut it)?;
+    let batch_ai = next_account_info(&mut it)?;
+    let batch_tx_ai = next_account_info(&mut it)?;
+    let proposal_ai = next_account_info(&mut it)?;
+    let system_ai = next_account_info(&mut it)?;
+
+    let ms = load_multisig(program_id, multisig_ai)?;
+    require_member_perm(&ms, creator_ai, PERM_INITIATE)?;
+    let mut batch = load_batch(program_id, multisig_ai.key, batch_index, batch_ai)?;
+
+    // Verify Proposal does not exist yet or is still Draft.
+    let (expected_proposal, _) = proposal_pda(program_id, multisig_ai.key, batch_index);
+    if proposal_ai.key != &expected_proposal {
+        return Err(SquadsError::InvalidPda.into());
+    }
+    let proposal_status = if proposal_ai.owner == program_id || !proposal_ai.data_is_empty() {
+        let proposal = load_proposal(program_id, multisig_ai.key, proposal_ai)?;
+        if proposal.transaction_index != batch_index {
+            return Err(SquadsError::InvalidTransactionIndex.into());
+        }
+        Some(proposal.status)
+    } else if proposal_ai.owner != &system_program::ID {
+        return Err(SquadsError::InvalidAccountOwner.into());
+    } else {
+        None
+    };
+    check_batch_add_allowed(proposal_status)?;
+
+    let next_tx_idx = batch
+        .size
+        .checked_add(1)
+        .ok_or(SquadsError::ArithmeticOverflow)?;
+    let (expected_btx, btx_bump) =
+        batch_tx_pda(program_id, multisig_ai.key, batch_index, next_tx_idx);
+    if batch_tx_ai.key != &expected_btx {
+        return Err(SquadsError::InvalidPda.into());
+    }
+
+    let btx = BatchTransaction {
+        multisig: *multisig_ai.key,
+        batch_index,
+        transaction_index: next_tx_idx,
+        bump: btx_bump,
+        instructions,
+    };
+    let space = btx.packed_len();
+    let batch_index_bytes = batch_index.to_le_bytes();
+    let tx_idx_bytes = next_tx_idx.to_le_bytes();
+    create_pda_account(
+        creator_ai,
+        batch_tx_ai,
+        system_ai,
+        program_id,
+        space,
+        &[
+            SEED_PREFIX,
+            SEED_BATCH_TX,
+            multisig_ai.key.as_ref(),
+            &batch_index_bytes,
+            &tx_idx_bytes,
+            &[btx_bump],
+        ],
+    )?;
+
+    btx.pack(&mut batch_tx_ai.data.borrow_mut())?;
+    batch.size = next_tx_idx;
+    batch.pack(&mut batch_ai.data.borrow_mut())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 19: BatchExecuteTransaction
+// ---------------------------------------------------------------------------
+
+fn ix_batch_execute_tx(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() != 8 {
+        return Err(SquadsError::InvalidInstruction.into());
+    }
+    let batch_index = u64::from_le_bytes(data[0..8].try_into().unwrap());
+    if accounts.len() < 5 {
+        return Err(SquadsError::MissingAccount.into());
+    }
+    let member_ai = &accounts[0];
+    let multisig_ai = &accounts[1];
+    let proposal_ai = &accounts[2];
+    let batch_ai = &accounts[3];
+    let batch_tx_ai = &accounts[4];
+    let remaining = &accounts[5..];
+
+    let ms = load_multisig(program_id, multisig_ai)?;
+    require_member_perm(&ms, member_ai, PERM_EXECUTE)?;
+
+    let mut batch = load_batch(program_id, multisig_ai.key, batch_index, batch_ai)?;
+    let mut proposal = load_proposal(program_id, multisig_ai.key, proposal_ai)?;
+    let now = Clock::get()?.unix_timestamp;
+    let next_idx = check_batch_executable(&ms, &proposal, &batch, now)?;
+
+    let btx = load_batch_tx(program_id, multisig_ai.key, batch_index, next_idx, batch_tx_ai)?;
+    let (vault_key, expected_vault_bump) = vault_pda(program_id, multisig_ai.key, batch.vault_index);
+    if batch.vault_bump != expected_vault_bump {
+        return Err(SquadsError::InvalidPda.into());
+    }
+
+    // Re-entrancy guard: persist Executing + next index before invoking CPI.
+    if proposal.status != STATUS_EXECUTING {
+        proposal.status = STATUS_EXECUTING;
+        proposal.status_timestamp = now;
+        proposal.pack(&mut proposal_ai.data.borrow_mut())?;
+    }
+    batch.executed_transaction_index = next_idx;
+    batch.pack(&mut batch_ai.data.borrow_mut())?;
+
+    execute_stored_instructions(
+        multisig_ai.key,
+        &vault_key,
+        batch.vault_index,
+        batch.vault_bump,
+        &btx.instructions,
+        &[proposal_ai.key, batch_ai.key, batch_tx_ai.key, multisig_ai.key],
+        remaining,
+    )?;
+
+    if next_idx == batch.size {
+        proposal.status = STATUS_EXECUTED;
+        proposal.status_timestamp = Clock::get()?.unix_timestamp;
+        proposal.pack(&mut proposal_ai.data.borrow_mut())?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 20: ProposalClose
+// ---------------------------------------------------------------------------
+
+fn ix_proposal_close(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() != 8 {
+        return Err(SquadsError::InvalidInstruction.into());
+    }
+    let tx_index = u64::from_le_bytes(data[0..8].try_into().unwrap());
+
+    let mut it = accounts.iter();
+    let closer_ai = next_account_info(&mut it)?;
+    let multisig_ai = next_account_info(&mut it)?;
+    let proposal_ai = next_account_info(&mut it)?;
+    let recipient_ai = next_account_info(&mut it)?;
+
+    if !closer_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    let ms = load_multisig(program_id, multisig_ai)?;
+    let is_member = ms.is_member(closer_ai.key).is_some();
+    let is_rent_collector =
+        ms.rent_collector != Pubkey::default() && closer_ai.key == &ms.rent_collector;
+    if !is_member && !is_rent_collector {
+        return Err(SquadsError::Unauthorized.into());
+    }
+
+    let proposal = load_proposal(program_id, multisig_ai.key, proposal_ai)?;
+    if proposal.transaction_index != tx_index {
+        return Err(SquadsError::InvalidTransactionIndex.into());
+    }
+    check_proposal_closable(&ms, &proposal)?;
+
+    let expected_recipient = proposal_rent_recipient(&ms);
+    if recipient_ai.key != &expected_recipient {
+        return Err(SquadsError::Unauthorized.into());
+    }
+
+    close_pda_account(proposal_ai, recipient_ai)
 }
 
 // ---------------------------------------------------------------------------
@@ -1678,5 +2438,487 @@ mod tests {
 
         let (sl1, _) = spending_limit_pda(&pid, &ms1, &creator);
         assert_ne!(sl1, ms1);
+
+        let (bf0, bfb0) = tx_buffer_pda(&pid, &ms1, &creator, 0);
+        let (bf1, _) = tx_buffer_pda(&pid, &ms1, &creator, 1);
+        assert_ne!(bf0, bf1);
+        assert_eq!(tx_buffer_pda(&pid, &ms1, &creator, 0), (bf0, bfb0));
+
+        let (bt1, btb1) = batch_pda(&pid, &ms1, 1);
+        let (bt2, _) = batch_pda(&pid, &ms1, 2);
+        assert_ne!(bt1, bt2);
+        assert_eq!(batch_pda(&pid, &ms1, 1), (bt1, btb1));
+
+        let (btx1, _) = batch_tx_pda(&pid, &ms1, 1, 1);
+        let (btx2, _) = batch_tx_pda(&pid, &ms1, 1, 2);
+        assert_ne!(btx1, btx2);
+    }
+
+    #[test]
+    fn tx_buffer_chunking_sha256_verification_and_guards() {
+        use state::{DISC_TX_BUFFER, write_stored_instructions, serialized_instructions_len};
+
+        let ms_key = Pubkey::new_unique();
+        let creator = pq_pubkey(7);
+        let dest = pq_pubkey(8);
+
+        // Build a large multi-ix payload (> 1,500 B, <= 4,096 B) that cannot fit in 1 ML-DSA-44 tx.
+        let big_ixs = vec![
+            StoredInstruction {
+                program_id: system_program::ID,
+                accounts: vec![
+                    StoredAccountMeta {
+                        pubkey: creator,
+                        is_signer: true,
+                        is_writable: true,
+                    },
+                    StoredAccountMeta {
+                        pubkey: dest,
+                        is_signer: false,
+                        is_writable: true,
+                    },
+                ],
+                data: vec![0xAB; 900],
+            },
+            StoredInstruction {
+                program_id: system_program::ID,
+                accounts: vec![StoredAccountMeta {
+                    pubkey: dest,
+                    is_signer: false,
+                    is_writable: true,
+                }],
+                data: vec![0xCD; 900],
+            },
+        ];
+        let payload_len = serialized_instructions_len(&big_ixs);
+        assert!(payload_len > 1_800 && payload_len <= MAX_TX_BUFFER_SIZE);
+        let mut payload = vec![0u8; payload_len];
+        let written = write_stored_instructions(&big_ixs, &mut payload);
+        assert_eq!(written, payload_len);
+        let expected_hash = sha256_hash(&payload).to_bytes();
+
+        // Size validation.
+        assert_eq!(
+            validate_buffer_create(0, 0).unwrap_err(),
+            SquadsError::InvalidBufferSize
+        );
+        assert_eq!(
+            validate_buffer_create((MAX_TX_BUFFER_SIZE + 1) as u16, 0).unwrap_err(),
+            SquadsError::InvalidBufferSize
+        );
+        assert_eq!(
+            validate_buffer_create(100, 101).unwrap_err(),
+            SquadsError::BufferOverflow
+        );
+        validate_buffer_create(payload_len as u16, 600).unwrap();
+
+        // Pack/unpack header roundtrip.
+        let mut buf_acct = vec![0u8; TX_BUFFER_HEADER_SIZE + payload_len];
+        let mut hdr = TransactionBufferHeader {
+            multisig: ms_key,
+            creator,
+            buffer_index: 3,
+            vault_index: 0,
+            final_buffer_hash: expected_hash,
+            final_buffer_size: payload_len as u16,
+            written_len: 0,
+            bump: 251,
+        };
+        hdr.pack(&mut buf_acct).unwrap();
+        assert_eq!(&buf_acct[..8], DISC_TX_BUFFER);
+        assert_eq!(TransactionBufferHeader::unpack(&buf_acct).unwrap(), hdr);
+
+        // Append in 600 B chunks.
+        let mut off = 0usize;
+        for chunk in payload.chunks(600) {
+            let next_len = validate_buffer_extend(&hdr, chunk.len()).unwrap();
+            buf_acct[TX_BUFFER_HEADER_SIZE + off..TX_BUFFER_HEADER_SIZE + off + chunk.len()]
+                .copy_from_slice(chunk);
+            off += chunk.len();
+            hdr.written_len = next_len;
+            hdr.pack(&mut buf_acct).unwrap();
+
+            if off < payload_len {
+                // Incomplete buffer must fail verification.
+                assert_eq!(
+                    verify_buffer_complete_and_hash(
+                        &hdr,
+                        &buf_acct[TX_BUFFER_HEADER_SIZE..TX_BUFFER_HEADER_SIZE + payload_len]
+                    )
+                    .unwrap_err(),
+                    SquadsError::BufferNotComplete
+                );
+            }
+        }
+
+        // Empty chunk and overflow rejected.
+        assert_eq!(
+            validate_buffer_extend(&hdr, 0).unwrap_err(),
+            SquadsError::InvalidInstruction
+        );
+        assert_eq!(
+            validate_buffer_extend(&hdr, 1).unwrap_err(),
+            SquadsError::BufferOverflow
+        );
+
+        // Complete + matching SHA-256 passes & parses back identically!
+        let stored = &buf_acct[TX_BUFFER_HEADER_SIZE..TX_BUFFER_HEADER_SIZE + payload_len];
+        verify_buffer_complete_and_hash(&hdr, stored).unwrap();
+        let (parsed, consumed) = parse_stored_instructions(stored).unwrap();
+        assert_eq!(consumed, payload_len);
+        assert_eq!(parsed, big_ixs);
+
+        // Flipping a single bit causes SHA-256 mismatch.
+        let mut tampered = stored.to_vec();
+        tampered[42] ^= 0x01;
+        assert_eq!(
+            verify_buffer_complete_and_hash(&hdr, &tampered).unwrap_err(),
+            SquadsError::BufferHashMismatch
+        );
+    }
+
+    #[test]
+    fn batch_draft_lock_and_sequential_execution_lifecycle() {
+        use state::{DISC_BATCH, DISC_BATCH_TX};
+
+        let (mut ms, m1, m2, _m3) = make_2of3_multisig();
+        let ms_key = Pubkey::new_unique();
+        ms.transaction_index = 1;
+
+        let mut batch = Batch {
+            multisig: ms_key,
+            creator: m1,
+            index: 1,
+            vault_index: 0,
+            vault_bump: 254,
+            size: 0,
+            executed_transaction_index: 0,
+            bump: 253,
+        };
+
+        // Pack/unpack Batch (fixed 104 bytes).
+        let mut bbuf = vec![0u8; BATCH_SIZE];
+        batch.pack(&mut bbuf).unwrap();
+        assert_eq!(&bbuf[..8], DISC_BATCH);
+        assert_eq!(Batch::unpack(&bbuf).unwrap(), batch);
+
+        // Adding allowed before proposal exists or while Draft.
+        check_batch_add_allowed(None).unwrap();
+        check_batch_add_allowed(Some(STATUS_DRAFT)).unwrap();
+        for locked in [
+            STATUS_ACTIVE,
+            STATUS_REJECTED,
+            STATUS_APPROVED,
+            STATUS_EXECUTING,
+            STATUS_EXECUTED,
+            STATUS_CANCELLED,
+        ] {
+            assert_eq!(
+                check_batch_add_allowed(Some(locked)).unwrap_err(),
+                SquadsError::InvalidProposalStatus
+            );
+        }
+
+        // Empty batch cannot execute.
+        let mut proposal = Proposal {
+            multisig: ms_key,
+            transaction_index: 1,
+            status: STATUS_APPROVED,
+            status_timestamp: 1_000,
+            bump: 252,
+            approved: vec![m1, m2],
+            rejected: vec![],
+            cancelled: vec![],
+        };
+        assert_eq!(
+            check_batch_executable(&ms, &proposal, &batch, 1_100).unwrap_err(),
+            SquadsError::BatchEmpty
+        );
+
+        // Add 3 batch transactions (1-indexed).
+        batch.size = 3;
+        let btx = BatchTransaction {
+            multisig: ms_key,
+            batch_index: 1,
+            transaction_index: 1,
+            bump: 251,
+            instructions: vec![StoredInstruction {
+                program_id: system_program::ID,
+                accounts: vec![StoredAccountMeta {
+                    pubkey: m2,
+                    is_signer: false,
+                    is_writable: true,
+                }],
+                data: vec![1, 2, 3, 4],
+            }],
+        };
+        let mut btbuf = vec![0u8; btx.packed_len()];
+        btx.pack(&mut btbuf).unwrap();
+        assert_eq!(&btbuf[..8], DISC_BATCH_TX);
+        assert_eq!(BatchTransaction::unpack(&btbuf).unwrap(), btx);
+
+        // Time lock (60s) blocks tx 1.
+        assert_eq!(
+            check_batch_executable(&ms, &proposal, &batch, 1_059).unwrap_err(),
+            SquadsError::TimeLockNotReleased
+        );
+
+        // Execute tx 1 -> transitions to Executing.
+        let idx1 = check_batch_executable(&ms, &proposal, &batch, 1_060).unwrap();
+        assert_eq!(idx1, 1);
+        proposal.status = STATUS_EXECUTING;
+        batch.executed_transaction_index = 1;
+
+        // Execute tx 2 while Executing (no second timelock check).
+        let idx2 = check_batch_executable(&ms, &proposal, &batch, 1_061).unwrap();
+        assert_eq!(idx2, 2);
+        batch.executed_transaction_index = 2;
+
+        // Stale invalidation mid-batch stops tx 3.
+        let mut ms_stale = ms.clone();
+        ms_stale.stale_transaction_index = 1;
+        assert_eq!(
+            check_batch_executable(&ms_stale, &proposal, &batch, 1_062).unwrap_err(),
+            SquadsError::StaleProposal
+        );
+
+        // Execute tx 3 -> completes batch -> Executed.
+        let idx3 = check_batch_executable(&ms, &proposal, &batch, 1_062).unwrap();
+        assert_eq!(idx3, 3);
+        batch.executed_transaction_index = 3;
+        proposal.status = STATUS_EXECUTED;
+
+        // Further execution rejected as complete.
+        assert_eq!(
+            check_batch_executable(&ms, &proposal, &batch, 1_063).unwrap_err(),
+            SquadsError::BatchExecutionComplete
+        );
+    }
+
+    #[test]
+    fn proposal_close_statuses_recipient_and_rent_reclaim() {
+        let program_id = Pubkey::new_unique();
+        let (mut ms, m1, _m2, _m3) = make_2of3_multisig();
+        let collector = pq_pubkey(88);
+        let (ms_key, ms_bump) = multisig_pda(&program_id, &ms.creator, ms.salt);
+        ms.bump = ms_bump;
+        ms.transaction_index = 3;
+        ms.stale_transaction_index = 1;
+
+        // Default rent_collector falls back to multisig creator.
+        assert_eq!(proposal_rent_recipient(&ms), m1);
+        ms.rent_collector = collector;
+        assert_eq!(proposal_rent_recipient(&ms), collector);
+
+        // Check closable statuses.
+        for (status, tx_idx, allowed) in [
+            (STATUS_DRAFT, 2, false),
+            (STATUS_ACTIVE, 2, false),
+            (STATUS_APPROVED, 2, false),
+            (STATUS_EXECUTING, 2, false),
+            (STATUS_EXECUTED, 2, true),
+            (STATUS_REJECTED, 2, true),
+            (STATUS_CANCELLED, 2, true),
+            (STATUS_ACTIVE, 1, true), // stale (tx_index <= stale_transaction_index)
+            (STATUS_DRAFT, 1, true),
+        ] {
+            let p = Proposal {
+                multisig: ms_key,
+                transaction_index: tx_idx,
+                status,
+                status_timestamp: 100,
+                bump: 250,
+                approved: vec![],
+                rejected: vec![],
+                cancelled: vec![],
+            };
+            assert_eq!(check_proposal_closable(&ms, &p).is_ok(), allowed);
+        }
+
+        // Full runtime ix_proposal_close test verifying 100% lamport reclaim,
+        // realloc(0, false), and assign(system_program)!
+        let (p_key, p_bump) = proposal_pda(&program_id, &ms_key, 2);
+        let p = Proposal {
+            multisig: ms_key,
+            transaction_index: 2,
+            status: STATUS_EXECUTED,
+            status_timestamp: 500,
+            bump: p_bump,
+            approved: vec![m1],
+            rejected: vec![],
+            cancelled: vec![],
+        };
+
+        let mut ms_lamports = 5_000_000u64;
+        let mut ms_data = vec![0u8; MULTISIG_SIZE];
+        ms.pack(&mut ms_data).unwrap();
+        let ms_owner = program_id;
+
+        let mut closer_lamports = 1_000_000u64;
+        let mut closer_data = vec![];
+        let closer_owner = system_program::ID;
+
+        let mut p_lamports = 12_000_000u64;
+        // Include Solana runtime's 8-byte serialized length prefix before account data for `realloc`.
+        let mut p_backing = vec![0u8; 8 + PROPOSAL_SIZE];
+        p_backing[0..8].copy_from_slice(&(PROPOSAL_SIZE as u64).to_le_bytes());
+        p.pack(&mut p_backing[8..]).unwrap();
+        let p_owner = program_id;
+
+        let mut rec_lamports = 2_000_000u64;
+        let mut rec_data = vec![];
+        let rec_owner = system_program::ID;
+
+        let closer_ai = AccountInfo::new(
+            &m1,
+            true,
+            false,
+            &mut closer_lamports,
+            &mut closer_data,
+            &closer_owner,
+            false,
+            0,
+        );
+        let ms_ai = AccountInfo::new(
+            &ms_key,
+            false,
+            false,
+            &mut ms_lamports,
+            &mut ms_data,
+            &ms_owner,
+            false,
+            0,
+        );
+        let p_ai = AccountInfo::new(
+            &p_key,
+            false,
+            true,
+            &mut p_lamports,
+            &mut p_backing[8..],
+            &p_owner,
+            false,
+            0,
+        );
+        let rec_ai = AccountInfo::new(
+            &collector,
+            false,
+            true,
+            &mut rec_lamports,
+            &mut rec_data,
+            &rec_owner,
+            false,
+            0,
+        );
+
+        let mut ix_data = Vec::with_capacity(9);
+        ix_data.push(TAG_PROPOSAL_CLOSE);
+        ix_data.extend_from_slice(&2u64.to_le_bytes());
+
+        let accounts = vec![closer_ai, ms_ai, p_ai, rec_ai];
+        process_instruction(&program_id, &accounts, &ix_data).unwrap();
+
+        assert_eq!(accounts[2].lamports(), 0);
+        assert_eq!(accounts[2].data_len(), 0);
+        assert_eq!(*accounts[2].owner, system_program::ID);
+        assert_eq!(accounts[3].lamports(), 14_000_000);
+        drop(accounts);
+        assert_eq!(u64::from_le_bytes(p_backing[0..8].try_into().unwrap()), 0);
+    }
+
+    #[test]
+    fn tx_buffer_close_runtime_reclaims_full_rent() {
+        let program_id = Pubkey::new_unique();
+        let (mut ms, m1, _m2, _m3) = make_2of3_multisig();
+        let collector = pq_pubkey(89);
+        let (ms_key, ms_bump) = multisig_pda(&program_id, &ms.creator, ms.salt);
+        ms.bump = ms_bump;
+        ms.rent_collector = collector;
+
+        let buf_idx = 5u8;
+        let payload_len = 200u16;
+        let (bf_key, bf_bump) = tx_buffer_pda(&program_id, &ms_key, &m1, buf_idx);
+        let hdr = TransactionBufferHeader {
+            multisig: ms_key,
+            creator: m1,
+            buffer_index: buf_idx,
+            vault_index: 0,
+            final_buffer_hash: [0x11; 32],
+            final_buffer_size: payload_len,
+            written_len: 50,
+            bump: bf_bump,
+        };
+
+        let mut ms_lamports = 5_000_000u64;
+        let mut ms_data = vec![0u8; MULTISIG_SIZE];
+        ms.pack(&mut ms_data).unwrap();
+        let ms_owner = program_id;
+
+        let mut closer_lamports = 500_000u64;
+        let mut closer_data = vec![];
+        let closer_owner = system_program::ID;
+
+        let mut bf_lamports = 3_500_000u64;
+        let bf_len = TX_BUFFER_HEADER_SIZE + usize::from(payload_len);
+        let mut bf_backing = vec![0u8; 8 + bf_len];
+        bf_backing[0..8].copy_from_slice(&(bf_len as u64).to_le_bytes());
+        hdr.pack(&mut bf_backing[8..]).unwrap();
+        let bf_owner = program_id;
+
+        let mut rec_lamports = 1_000_000u64;
+        let mut rec_data = vec![];
+        let rec_owner = system_program::ID;
+
+        // rent_collector closes creator's abandoned buffer and sends rent to rent_collector.
+        let accounts = vec![
+            AccountInfo::new(
+                &collector,
+                true,
+                false,
+                &mut closer_lamports,
+                &mut closer_data,
+                &closer_owner,
+                false,
+                0,
+            ),
+            AccountInfo::new(
+                &ms_key,
+                false,
+                false,
+                &mut ms_lamports,
+                &mut ms_data,
+                &ms_owner,
+                false,
+                0,
+            ),
+            AccountInfo::new(
+                &bf_key,
+                false,
+                true,
+                &mut bf_lamports,
+                &mut bf_backing[8..],
+                &bf_owner,
+                false,
+                0,
+            ),
+            AccountInfo::new(
+                &collector,
+                false,
+                true,
+                &mut rec_lamports,
+                &mut rec_data,
+                &rec_owner,
+                false,
+                0,
+            ),
+        ];
+
+        process_instruction(&program_id, &accounts, &[TAG_TX_BUFFER_CLOSE, buf_idx]).unwrap();
+
+        assert_eq!(accounts[2].lamports(), 0);
+        assert_eq!(accounts[2].data_len(), 0);
+        assert_eq!(*accounts[2].owner, system_program::ID);
+        assert_eq!(accounts[3].lamports(), 4_500_000);
+        drop(accounts);
+        assert_eq!(u64::from_le_bytes(bf_backing[0..8].try_into().unwrap()), 0);
     }
 }

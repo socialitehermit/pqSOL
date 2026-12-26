@@ -5,47 +5,81 @@ import express from "express";
 import { PublicKey, SystemProgram } from "@solana/web3.js";
 import {
   MAX_NAME_LEN,
+  NAMES_CONFIG_DISCRIMINATOR,
+  NAMES_CONFIG_SIZE,
   NAME_RECORD_DISCRIMINATOR,
   NAME_RECORD_SIZE,
   REVERSE_RECORD_DISCRIMINATOR,
   REVERSE_RECORD_SIZE,
   deriveNameRecordPda,
+  deriveNamesConfigPda,
   deriveReverseRecordPda,
 } from "../src/names.js";
 import {
   DOMAIN_KIND_ROOT,
   DOMAIN_KIND_SUB,
+  LISTING_DISCRIMINATOR,
+  LISTING_SIZE,
+  MARKETPLACE_FEE_BPS,
   MAX_RECORD_VALUE_LEN,
+  MIN_LISTING_PRICE_LAMPORTS,
+  OFFER_DISCRIMINATOR,
+  OFFER_SIZE,
   PROFILE_RECORD_DISCRIMINATOR,
   PROFILE_RECORD_SIZE,
   SNS_RECORD_TYPES,
   SUBDOMAIN_DISCRIMINATOR,
   SUBDOMAIN_SIZE,
+  TAG_ACCEPT_OFFER,
+  TAG_BUY_LISTED_NAME,
+  TAG_CANCEL_LISTING,
+  TAG_CANCEL_OFFER,
   TAG_CLEAR_REVERSE,
   TAG_CREATE_SUBDOMAIN,
   TAG_DELETE_RECORD,
+  TAG_LIST_NAME,
+  TAG_MAKE_OFFER,
   TAG_SET_RECORD,
   TAG_UPDATE_SUBDOMAIN,
+  buildAcceptOfferIx,
+  buildBuyListedNameIx,
+  buildCancelListingIx,
+  buildCancelOfferIx,
   buildClearReverseIx,
   buildCreateSubdomainIx,
   buildDeleteRecordIx,
+  buildListNameIx,
+  buildMakeOfferIx,
   buildSetRecordIx,
   buildUpdateSubdomainIx,
   createSnsPqRouter,
+  decodeAcceptOfferIx,
+  decodeBuyListedNameIx,
+  decodeCancelListingIx,
+  decodeCancelOfferIx,
   decodeClearReverseIx,
   decodeCreateSubdomainIx,
   decodeDeleteRecordIx,
+  decodeListNameIx,
+  decodeMakeOfferIx,
+  decodeNameListing,
+  decodeNameOffer,
   decodeProfileRecord,
   decodeSetRecordIx,
   decodeSubdomainRecord,
   decodeUpdateSubdomainIx,
+  deriveNameListingPda,
+  deriveNameOfferPda,
+  deriveOfferEscrowPda,
   deriveProfileRecordPda,
   deriveSubdomainPda,
   normalizeRecordType,
   parsePqDomain,
   resolvePqProfile,
   reverseResolveBatch,
+  splitMarketplaceFee,
 } from "../src/sns-pq.js";
+import { base58Decode } from "../src/util.js";
 import { buildSignedV2Transaction, deriveMlDsa44Keypair } from "../src/pq.js";
 
 const PROGRAM_ID = new PublicKey(Buffer.alloc(32, 0x07));
@@ -527,6 +561,397 @@ test("createSnsPqRouter serves spec, profile, reverse-batch, and build endpoints
     assert.equal(parsePqDomain("alice").kind, "root");
     assert.throws(() => parsePqDomain("a.b.c.pq"));
     assert.equal(deriveReverseRecordPda(PROGRAM_ID, alice).toBase58(), rev.pda.toBase58());
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* On-Chain `.pq` Domain Marketplace tests (Tags 11..=16)              */
+/* ------------------------------------------------------------------ */
+
+function makeConfigAccount(authority, burnSink, treasury, { burnShareBps = 8000, paused = 0 } = {}) {
+  const [pda, bump] = PublicKey.findProgramAddressSync([Buffer.from("names-config")], PROGRAM_ID);
+  const buf = Buffer.alloc(NAMES_CONFIG_SIZE);
+  NAMES_CONFIG_DISCRIMINATOR.copy(buf, 0);
+  authority.toBuffer().copy(buf, 8);
+  burnSink.toBuffer().copy(buf, 40);
+  treasury.toBuffer().copy(buf, 72);
+  buf.writeBigUInt64LE(10_000_000n, 104);
+  buf.writeBigUInt64LE(50_000_000n, 112);
+  buf.writeUInt16LE(burnShareBps, 120);
+  buf.writeBigUInt64LE(1n, 122);
+  buf.writeBigUInt64LE(0n, 130);
+  buf[138] = paused;
+  buf[139] = bump;
+  return { pda, info: { owner: PROGRAM_ID, lamports: 1_865_280, data: buf } };
+}
+
+function makeListingAccount(namePda, seller, priceLamports, { createdAt = 1_750_000_000, expiresAt = 0 } = {}) {
+  const [pda, bump] = PublicKey.findProgramAddressSync(
+    [Buffer.from("pq-listing"), namePda.toBuffer()],
+    PROGRAM_ID,
+  );
+  const buf = Buffer.alloc(LISTING_SIZE);
+  LISTING_DISCRIMINATOR.copy(buf, 0);
+  namePda.toBuffer().copy(buf, 8);
+  seller.toBuffer().copy(buf, 40);
+  buf.writeBigUInt64LE(BigInt(priceLamports), 72);
+  buf.writeBigInt64LE(BigInt(createdAt), 80);
+  buf.writeBigInt64LE(BigInt(expiresAt), 88);
+  buf[96] = bump;
+  return { pda, info: { owner: PROGRAM_ID, lamports: 1_614_720, data: buf } };
+}
+
+function makeOfferAccount(namePda, buyer, priceLamports, { createdAt = 1_750_000_000, expiresAt = 0 } = {}) {
+  const [pda, bump] = PublicKey.findProgramAddressSync(
+    [Buffer.from("pq-offer"), namePda.toBuffer(), buyer.toBuffer()],
+    PROGRAM_ID,
+  );
+  const [escrowPda, escrowBump] = PublicKey.findProgramAddressSync(
+    [Buffer.from("pq-offer-escrow"), namePda.toBuffer(), buyer.toBuffer()],
+    PROGRAM_ID,
+  );
+  const buf = Buffer.alloc(OFFER_SIZE);
+  OFFER_DISCRIMINATOR.copy(buf, 0);
+  namePda.toBuffer().copy(buf, 8);
+  buyer.toBuffer().copy(buf, 40);
+  buf.writeBigUInt64LE(BigInt(priceLamports), 72);
+  buf.writeBigInt64LE(BigInt(createdAt), 80);
+  buf.writeBigInt64LE(BigInt(expiresAt), 88);
+  buf[96] = bump;
+  buf[97] = escrowBump;
+  return { pda, escrowPda, escrowBump, info: { owner: PROGRAM_ID, lamports: 1_614_720, data: buf } };
+}
+
+function makeMarketplaceMockRpc(accountMap) {
+  return {
+    async getMultipleAccountsInfo(keys) {
+      return keys.map((k) => accountMap.get(k.toBase58()) ?? null);
+    },
+    async getProgramAccounts(programId, { filters = [] } = {}) {
+      const results = [];
+      for (const [pubkeyStr, info] of accountMap.entries()) {
+        if (!info.owner.equals(programId)) continue;
+        const data = Buffer.from(info.data);
+        let ok = true;
+        for (const f of filters) {
+          if (f.dataSize !== undefined && data.length !== f.dataSize) {
+            ok = false;
+            break;
+          }
+          if (f.memcmp) {
+            const needle = Buffer.from(base58Decode(f.memcmp.bytes));
+            const slice = data.subarray(f.memcmp.offset, f.memcmp.offset + needle.length);
+            if (!slice.equals(needle)) {
+              ok = false;
+              break;
+            }
+          }
+        }
+        if (ok) results.push({ pubkey: new PublicKey(pubkeyStr), account: info });
+      }
+      return results;
+    },
+  };
+}
+
+test("marketplace PDAs, decoders, and 2.5% fee split match Rust layouts byte-for-byte", () => {
+  assert.equal(MARKETPLACE_FEE_BPS, 250);
+  assert.equal(MIN_LISTING_PRICE_LAMPORTS, 1_000_000);
+  assert.equal(LISTING_SIZE, 104);
+  assert.equal(OFFER_SIZE, 104);
+
+  const seller = kpFromSeedByte(50).address;
+  const buyer = kpFromSeedByte(51).address;
+  const namePda = deriveNameRecordPda(PROGRAM_ID, "alice.pq");
+
+  const lst = makeListingAccount(namePda, seller, 2_500_000_000n, { createdAt: 100, expiresAt: 200 });
+  assert.equal(deriveNameListingPda(PROGRAM_ID, namePda).toBase58(), lst.pda.toBase58());
+  const decLst = decodeNameListing(lst.info.data);
+  assert.equal(decLst.namePda, namePda.toBase58());
+  assert.equal(decLst.seller, seller.toBase58());
+  assert.equal(decLst.priceLamports, 2_500_000_000n);
+  assert.equal(decLst.createdAt, 100);
+  assert.equal(decLst.expiresAt, 200);
+
+  const ofr = makeOfferAccount(namePda, buyer, 1_500_000_000n, { createdAt: 111, expiresAt: 222 });
+  assert.equal(deriveNameOfferPda(PROGRAM_ID, namePda, buyer).toBase58(), ofr.pda.toBase58());
+  assert.equal(deriveOfferEscrowPda(PROGRAM_ID, namePda, buyer).toBase58(), ofr.escrowPda.toBase58());
+  const decOfr = decodeNameOffer(ofr.info.data);
+  assert.equal(decOfr.namePda, namePda.toBase58());
+  assert.equal(decOfr.buyer, buyer.toBase58());
+  assert.equal(decOfr.priceLamports, 1_500_000_000n);
+  assert.equal(decOfr.escrowBump, ofr.escrowBump);
+
+  assert.throws(() => decodeNameListing(Buffer.alloc(10)));
+  assert.throws(() => decodeNameOffer(Buffer.alloc(10)));
+
+  const split = splitMarketplaceFee(1_000_000_000n, 8000);
+  assert.deepEqual(split, {
+    totalFee: 25_000_000n,
+    burnFee: 20_000_000n,
+    treasuryFee: 5_000_000n,
+    sellerProceeds: 975_000_000n,
+  });
+});
+
+test("marketplace instruction builders roundtrip Tags 11..16 and V2 1-signer ML-DSA-44 wire sizes <= 4,928 B", () => {
+  const sellerKp = kpFromSeedByte(60);
+  const buyerKp = kpFromSeedByte(61);
+  const burnSink = kpFromSeedByte(62).address;
+  const treasury = kpFromSeedByte(63).address;
+  const recentBlockhash = Buffer.alloc(32, 0xbb);
+  const MAX_V2_SINGLE_SIGNER_BYTES = 4928;
+  const maxName = "m".repeat(MAX_NAME_LEN);
+  const price = 2_000_000_000n;
+  const futureExpiry = Math.floor(Date.now() / 1000) + 86_400;
+
+  const listIx = buildListNameIx({
+    programId: PROGRAM_ID,
+    seller: sellerKp.address,
+    name: maxName,
+    priceLamports: price,
+    expiresAt: futureExpiry,
+  });
+  assert.deepEqual(decodeListNameIx(listIx.data), {
+    tag: TAG_LIST_NAME,
+    name: maxName,
+    priceLamports: price,
+    expiresAt: futureExpiry,
+  });
+
+  const cancelLstIx = buildCancelListingIx({
+    programId: PROGRAM_ID,
+    signer: sellerKp.address,
+    name: maxName,
+  });
+  assert.deepEqual(decodeCancelListingIx(cancelLstIx.data), {
+    tag: TAG_CANCEL_LISTING,
+    name: maxName,
+  });
+
+  const buyIx = buildBuyListedNameIx({
+    programId: PROGRAM_ID,
+    buyer: buyerKp.address,
+    seller: sellerKp.address,
+    burnSink,
+    treasury,
+    name: maxName,
+    maxPriceLamports: price,
+  });
+  assert.deepEqual(decodeBuyListedNameIx(buyIx.data), {
+    tag: TAG_BUY_LISTED_NAME,
+    name: maxName,
+    maxPriceLamports: price,
+  });
+
+  const makeOfferIx = buildMakeOfferIx({
+    programId: PROGRAM_ID,
+    buyer: buyerKp.address,
+    name: maxName,
+    priceLamports: price,
+    expiresAt: futureExpiry,
+  });
+  assert.deepEqual(decodeMakeOfferIx(makeOfferIx.data), {
+    tag: TAG_MAKE_OFFER,
+    name: maxName,
+    priceLamports: price,
+    expiresAt: futureExpiry,
+  });
+
+  const cancelOfferIx = buildCancelOfferIx({
+    programId: PROGRAM_ID,
+    buyer: buyerKp.address,
+    name: maxName,
+  });
+  assert.deepEqual(decodeCancelOfferIx(cancelOfferIx.data), {
+    tag: TAG_CANCEL_OFFER,
+    name: maxName,
+  });
+
+  const acceptOfferIx = buildAcceptOfferIx({
+    programId: PROGRAM_ID,
+    seller: sellerKp.address,
+    buyer: buyerKp.address,
+    burnSink,
+    treasury,
+    name: maxName,
+    minPriceLamports: price,
+  });
+  assert.deepEqual(decodeAcceptOfferIx(acceptOfferIx.data), {
+    tag: TAG_ACCEPT_OFFER,
+    name: maxName,
+    minPriceLamports: price,
+  });
+
+  // Validation guards
+  assert.throws(() => buildListNameIx({ programId: PROGRAM_ID, seller: sellerKp.address, name: "alice", priceLamports: 999_999 }));
+  assert.throws(() => buildListNameIx({ programId: PROGRAM_ID, seller: sellerKp.address, name: "pay.alice.pq", priceLamports: price }));
+  assert.throws(() => buildBuyListedNameIx({ programId: PROGRAM_ID, buyer: sellerKp.address, seller: sellerKp.address, burnSink, treasury, name: "alice", maxPriceLamports: price }));
+  assert.throws(() => buildAcceptOfferIx({ programId: PROGRAM_ID, seller: sellerKp.address, buyer: sellerKp.address, burnSink, treasury, name: "alice", minPriceLamports: price }));
+
+  const cases = [
+    ["ListName (32B)", listIx, sellerKp],
+    ["CancelListing (32B)", cancelLstIx, sellerKp],
+    ["BuyListedName (32B)", buyIx, buyerKp],
+    ["MakeOffer (32B)", makeOfferIx, buyerKp],
+    ["CancelOffer (32B)", cancelOfferIx, buyerKp],
+    ["AcceptOffer (32B)", acceptOfferIx, sellerKp],
+  ];
+  const measured = {};
+  for (const [label, ix, signer] of cases) {
+    const tx = buildSignedV2Transaction({
+      feePayer: signer.address,
+      recentBlockhash,
+      instructions: [ix],
+      signers: [signer],
+    });
+    const wireLen = tx.wireBytes.length;
+    measured[label] = wireLen;
+    assert.ok(
+      wireLen <= MAX_V2_SINGLE_SIGNER_BYTES,
+      `${label} wire size ${wireLen} exceeds ${MAX_V2_SINGLE_SIGNER_BYTES}`,
+    );
+  }
+  console.log("Marketplace V2 1-signer ML-DSA-44 wire sizes:", JSON.stringify(measured));
+});
+
+test("marketplace Express routes list active listings/offers and build Tags 11..16", async () => {
+  const authority = kpFromSeedByte(70).address;
+  const burnSink = kpFromSeedByte(71).address;
+  const treasury = kpFromSeedByte(72).address;
+  const alice = kpFromSeedByte(73).address;
+  const bob = kpFromSeedByte(74).address;
+  const carol = kpFromSeedByte(75).address;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const map = new Map();
+  const cfg = makeConfigAccount(authority, burnSink, treasury);
+  map.set(cfg.pda.toBase58(), cfg.info);
+
+  // Active listing: alice.pq by alice (with reverse handle)
+  const aliceName = makeRootAccount("alice", alice, alice);
+  const aliceRev = makeReverseAccount(alice, "alice");
+  const aliceLst = makeListingAccount(aliceName.pda, alice, 3_000_000_000n, { createdAt: nowSec - 10, expiresAt: nowSec + 3600 });
+  map.set(aliceName.pda.toBase58(), aliceName.info);
+  map.set(aliceRev.pda.toBase58(), aliceRev.info);
+  map.set(aliceLst.pda.toBase58(), aliceLst.info);
+
+  // Active listing: bob.pq by bob (cheaper, no reverse handle)
+  const bobName = makeRootAccount("bob", bob, bob);
+  const bobLst = makeListingAccount(bobName.pda, bob, 1_500_000_000n, { createdAt: nowSec - 5, expiresAt: 0 });
+  map.set(bobName.pda.toBase58(), bobName.info);
+  map.set(bobLst.pda.toBase58(), bobLst.info);
+
+  // Expired listing: old.pq (must be filtered out by default)
+  const oldName = makeRootAccount("old", alice, alice);
+  const oldLst = makeListingAccount(oldName.pda, alice, 1_000_000_000n, { createdAt: nowSec - 100, expiresAt: nowSec - 1 });
+  map.set(oldName.pda.toBase58(), oldName.info);
+  map.set(oldLst.pda.toBase58(), oldLst.info);
+
+  // Stale listing: moved.pq owned by carol, listing seller is still alice (must be filtered out)
+  const movedName = makeRootAccount("moved", carol, carol);
+  const movedLst = makeListingAccount(movedName.pda, alice, 2_000_000_000n, { createdAt: nowSec - 1, expiresAt: 0 });
+  map.set(movedName.pda.toBase58(), movedName.info);
+  map.set(movedLst.pda.toBase58(), movedLst.info);
+
+  // Offers on alice.pq: funded offer from carol + expired offer from bob
+  const carolOffer = makeOfferAccount(aliceName.pda, carol, 2_200_000_000n, { createdAt: nowSec - 20, expiresAt: nowSec + 7200 });
+  const carolRev = makeReverseAccount(carol, "carol");
+  const carolName = makeRootAccount("carol", carol, carol);
+  map.set(carolName.pda.toBase58(), carolName.info);
+  map.set(carolRev.pda.toBase58(), carolRev.info);
+  map.set(carolOffer.pda.toBase58(), carolOffer.info);
+  map.set(carolOffer.escrowPda.toBase58(), { owner: SystemProgram.programId, lamports: 2_200_000_000, data: Buffer.alloc(0) });
+
+  const bobExpOffer = makeOfferAccount(aliceName.pda, bob, 9_000_000_000n, { createdAt: nowSec - 30, expiresAt: nowSec - 5 });
+  map.set(bobExpOffer.pda.toBase58(), bobExpOffer.info);
+  map.set(bobExpOffer.escrowPda.toBase58(), { owner: SystemProgram.programId, lamports: 9_000_000_000, data: Buffer.alloc(0) });
+
+  const app = express();
+  app.use(createSnsPqRouter({ rpc: makeMarketplaceMockRpc(map), programId: PROGRAM_ID }));
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    // Spec exposes marketplace metadata
+    const spec = await (await fetch(`${base}/api/sns/spec`)).json();
+    assert.equal(spec.marketplaceFeeBps, 250);
+    assert.equal(spec.tags[11], "ListName");
+    assert.equal(spec.tags[16], "AcceptOffer");
+    assert.equal(spec.discriminators.nameListing.disc, "PQLST001");
+    assert.equal(spec.discriminators.nameOffer.disc, "PQOFR001");
+
+    // GET /api/sns/marketplace/listings (active only, annotated, default recent sort)
+    const lstRes = await fetch(`${base}/api/sns/marketplace/listings`);
+    assert.equal(lstRes.status, 200);
+    const lstBody = await lstRes.json();
+    assert.equal(lstBody.feeBps, 250);
+    assert.equal(lstBody.count, 2);
+    assert.deepEqual(lstBody.listings.map((l) => l.fqdn), ["bob.pq", "alice.pq"]);
+    assert.equal(lstBody.listings[0].sellerHandle, null);
+    assert.equal(lstBody.listings[1].sellerHandle, "alice.pq");
+    assert.equal(lstBody.listings[1].priceLamports, "3000000000");
+
+    // sort=price_asc
+    const ascBody = await (await fetch(`${base}/api/sns/marketplace/listings?sort=price_asc`)).json();
+    assert.deepEqual(ascBody.listings.map((l) => l.fqdn), ["bob.pq", "alice.pq"]);
+    const descBody = await (await fetch(`${base}/api/sns/marketplace/listings?sort=price_desc`)).json();
+    assert.deepEqual(descBody.listings.map((l) => l.fqdn), ["alice.pq", "bob.pq"]);
+
+    // GET /api/sns/marketplace/offers/:domain
+    const ofrRes = await fetch(`${base}/api/sns/marketplace/offers/alice.pq`);
+    assert.equal(ofrRes.status, 200);
+    const ofrBody = await ofrRes.json();
+    assert.equal(ofrBody.owner, alice.toBase58());
+    assert.equal(ofrBody.count, 1);
+    assert.equal(ofrBody.offers[0].buyer, carol.toBase58());
+    assert.equal(ofrBody.offers[0].buyerHandle, "carol.pq");
+    assert.equal(ofrBody.offers[0].funded, true);
+    assert.equal(ofrBody.offers[0].escrowLamports, "2200000000");
+
+    // POST /api/sns/marketplace/build/:action for all 6 actions
+    const actions = [
+      ["list", TAG_LIST_NAME, { seller: alice.toBase58(), name: "alice", priceLamports: "3000000000", expiresAt: 0 }, 4],
+      ["cancel-listing", TAG_CANCEL_LISTING, { signer: alice.toBase58(), name: "alice" }, 3],
+      // buy resolves burnSink + treasury automatically from on-chain NamesConfig!
+      ["buy", TAG_BUY_LISTED_NAME, { buyer: carol.toBase58(), seller: alice.toBase58(), name: "alice", maxPriceLamports: "3000000000" }, 8],
+      ["make-offer", TAG_MAKE_OFFER, { buyer: carol.toBase58(), name: "alice", priceLamports: "2200000000", expiresAt: 0 }, 5],
+      ["cancel-offer", TAG_CANCEL_OFFER, { buyer: carol.toBase58(), name: "alice" }, 5],
+      // accept-offer resolves burnSink + treasury automatically from on-chain NamesConfig!
+      ["accept-offer", TAG_ACCEPT_OFFER, { seller: alice.toBase58(), buyer: carol.toBase58(), name: "alice", minPriceLamports: "2200000000" }, 9],
+    ];
+    for (const [action, expectedTag, payload, keyCount] of actions) {
+      const r = await fetch(`${base}/api/sns/marketplace/build/${action}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(r.status, 200, `${action} failed`);
+      const body = await r.json();
+      assert.equal(body.tag, expectedTag);
+      assert.equal(body.keys.length, keyCount);
+      if (action === "buy") {
+        assert.equal(body.keys[2].pubkey, deriveNamesConfigPda(PROGRAM_ID).toBase58());
+        assert.equal(body.keys[5].pubkey, burnSink.toBase58());
+        assert.equal(body.keys[6].pubkey, treasury.toBase58());
+      }
+      if (action === "accept-offer") {
+        assert.equal(body.keys[2].pubkey, deriveNamesConfigPda(PROGRAM_ID).toBase58());
+        assert.equal(body.keys[6].pubkey, burnSink.toBase58());
+        assert.equal(body.keys[7].pubkey, treasury.toBase58());
+      }
+    }
+
+    const badAction = await fetch(`${base}/api/sns/marketplace/build/invalid`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(badAction.status, 400);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

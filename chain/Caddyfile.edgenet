@@ -48,7 +48,7 @@ www.{$EDGENET_DOMAIN} {
 	# Clean frontend routes and static assets served by the backend.
 	@frontend {
 		method GET HEAD
-		path / /wallet /bridge /schedules /launchpad /markets /coin /coin/* /explorer /explorer/* /network /docs /assets/* /*.css /*.js /*.html /favicon.ico /favicon.svg /robots.txt
+		path / /wallet /bridge /schedules /names /launchpad /markets /ecosystem /coin /coin/* /explorer /explorer/* /network /docs /docs/* /join.sh /assets/* /*.css /*.js /*.html /favicon.ico /favicon.svg /robots.txt
 	}
 	handle @frontend {
 		reverse_proxy 127.0.0.1:3500
@@ -58,4 +58,18 @@ www.{$EDGENET_DOMAIN} {
 		respond 404
 	}
 }
+
+# Ecosystem app subdomains (activate once DNS A records -> pqsol.xyz exist for these hosts).
+# lattice.{$EDGENET_DOMAIN}, torus.{$EDGENET_DOMAIN}, locus.{$EDGENET_DOMAIN}, basis.{$EDGENET_DOMAIN}, latch.{$EDGENET_DOMAIN}, stake.{$EDGENET_DOMAIN}, pqns.{$EDGENET_DOMAIN}, pqscan.{$EDGENET_DOMAIN}, pqnode.{$EDGENET_DOMAIN}, docs.{$EDGENET_DOMAIN} {
+# 	encode zstd gzip
+# 	header {
+# 		Strict-Transport-Security "max-age=31536000"
+# 		Content-Security-Policy "frame-ancestors 'none'"
+# 		X-Frame-Options DENY
+# 		X-Content-Type-Options nosniff
+# 		Referrer-Policy strict-origin-when-cross-origin
+# 		-Server
+# 	}
+# 	reverse_proxy 127.0.0.1:3500
+# }
 

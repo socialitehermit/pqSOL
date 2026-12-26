@@ -289,6 +289,19 @@ test("clean HTML routes map to web/*.html and assets are served", async () => {
   const badBlockRoute = await fetch(`${base}/explorer/block/not-a-slot`);
   assert.equal(badBlockRoute.status, 404);
 
+  // Subdomain root routing (e.g. torus.pqsol.xyz/ -> bridge.html, basis.pqsol.xyz/ -> markets.html)
+  const torusRoot = await fetch(`${base}/`, { headers: { "x-forwarded-host": "torus.pqsol.xyz" } });
+  assert.equal(torusRoot.status, 200);
+  assert.match(await torusRoot.text(), /BRIDGE_MARKER/);
+
+  const basisRoot = await fetch(`${base}/`, { headers: { "x-forwarded-host": "basis.pqsol.xyz" } });
+  assert.equal(basisRoot.status, 200);
+  assert.match(await basisRoot.text(), /MARKETS_MARKER/);
+
+  const pqscanRoot = await fetch(`${base}/`, { headers: { "x-forwarded-host": "pqscan.pqsol.xyz" } });
+  assert.equal(pqscanRoot.status, 200);
+  assert.match(await pqscanRoot.text(), /EXPLORER_MARKER/);
+
   const blockApi = await fetch(`${base}/api/explorer/block/165`);
   assert.equal(blockApi.status, 200);
   const blockJson = await blockApi.json();

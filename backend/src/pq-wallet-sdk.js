@@ -1,5 +1,5 @@
 import express from "express";
-import { Keypair, PublicKey } from "@solana/web3.js";
+import { Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { sha256 } from "@noble/hashes/sha2.js";
 import {
@@ -27,6 +27,7 @@ import {
   decodeStreamAccount,
 } from "./streams.js";
 import { deriveCreatorVaultPda } from "./pump-pq.js";
+import { analyzeTransactionPqMetrics } from "./pq-metrics.js";
 import { readDeployFile } from "./config.js";
 import { httpError, toPublicKey, wrap } from "./util.js";
 
@@ -526,11 +527,372 @@ export async function getUnifiedPqPortfolio(rpc, address, programIds = {}) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 3. Express Router Factory                                           */
+/* 3. Phantom-Style Pre-Sign Simulation Preview & Provider SDK         */
+/* ------------------------------------------------------------------ */
+
+async function rpcJsonCallWallet(endpoint, method, params, timeoutMs = 15_000) {
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+  });
+  if (!res.ok) throw httpError(502, `RPC HTTP ${res.status}`);
+  const payload = await res.json();
+  if (payload?.error) {
+    throw httpError(502, payload.error.message || `RPC ${method} failed`);
+  }
+  return payload?.result ?? null;
+}
+
+function decodeTxMetricsFromWire(wireBuf, programIds = {}) {
+  if (!wireBuf || wireBuf.length === 0) {
+    throw httpError(400, "wireBase64 decoded to empty bytes");
+  }
+  // Agave 5 Transaction V2 raw wire bytes begin with 0x82.
+  if (wireBuf[0] === 0x82) {
+    return analyzeTransactionPqMetrics(wireBuf, { programIds });
+  }
+  // Otherwise try V0 / legacy VersionedTransaction deserialization.
+  try {
+    const vtx = VersionedTransaction.deserialize(wireBuf);
+    const msg = vtx.message;
+    const isV0 = msg.version === 0;
+    const staticKeys = (msg.staticAccountKeys || []).map((k) => k.toBase58());
+    const compiledInstructions = (msg.compiledInstructions || []).map((ix) => ({
+      programIdIndex: ix.programIdIndex,
+      accountKeyIndexes: Array.from(ix.accountKeyIndexes || []),
+      data: Buffer.from(ix.data || []),
+    }));
+    const metrics = analyzeTransactionPqMetrics(
+      {
+        version: isV0 ? 0 : "legacy",
+        transaction: {
+          signatures: vtx.signatures.map((s) => base58Encode(s)),
+          message: {
+            header: msg.header,
+            staticAccountKeys: staticKeys,
+            addressTableLookups: msg.addressTableLookups || [],
+            compiledInstructions,
+          },
+        },
+      },
+      { programIds },
+    );
+    // Use exact supplied wire length for V0/legacy preview reporting.
+    return {
+      ...metrics,
+      wireBytes: wireBuf.length,
+      exactWire: true,
+      shredsUsed: Math.ceil(wireBuf.length / 1228),
+      fitsV2Cap: wireBuf.length <= 4928,
+    };
+  } catch (err) {
+    throw httpError(400, `failed to decode transaction wire bytes: ${err?.message || err}`);
+  }
+}
+
+async function simulateWireTransaction(rpc, wireBase64, addresses) {
+  const opts = {
+    encoding: "base64",
+    replaceRecentBlockhash: true,
+    commitment: "confirmed",
+    accounts: {
+      encoding: "base64",
+      addresses,
+    },
+  };
+  if (typeof rpc === "string" && /^https?:\/\//.test(rpc)) {
+    const res = await rpcJsonCallWallet(rpc, "simulateTransaction", [wireBase64, opts]);
+    return res?.value ?? res ?? null;
+  }
+  if (typeof rpc?.rpcEndpoint === "string" && /^https?:\/\//.test(rpc.rpcEndpoint)) {
+    const res = await rpcJsonCallWallet(rpc.rpcEndpoint, "simulateTransaction", [wireBase64, opts]);
+    return res?.value ?? res ?? null;
+  }
+  if (typeof rpc?.simulateTransaction === "function") {
+    const res = await rpc.simulateTransaction(wireBase64, opts);
+    return res?.value ?? res ?? null;
+  }
+  throw httpError(503, "RPC client does not support simulateTransaction");
+}
+
+export async function simulatePreSignPreview(
+  rpc,
+  { wireBase64, feePayer = null, trackedAccounts = [] } = {},
+  programIds = {},
+) {
+  if (typeof wireBase64 !== "string" || !wireBase64.trim()) {
+    throw httpError(400, "wireBase64 is required");
+  }
+  const cleanB64 = wireBase64.trim();
+  const wireBuf = Buffer.from(cleanB64, "base64");
+  if (wireBuf.length === 0) {
+    throw httpError(400, "wireBase64 must be valid non-empty base64");
+  }
+
+  const metrics = decodeTxMetricsFromWire(wireBuf, programIds);
+
+  const feePayerKey = feePayer ? toPublicKey(feePayer, "feePayer").toBase58() : metrics.accountKeys[0] || null;
+  const candidateAccounts = [];
+  if (feePayerKey) candidateAccounts.push(feePayerKey);
+  if (Array.isArray(trackedAccounts)) {
+    for (const a of trackedAccounts) {
+      if (a) candidateAccounts.push(toPublicKey(a, "trackedAccounts[]").toBase58());
+    }
+  }
+  for (const k of metrics.accountKeys.slice(0, 8)) {
+    if (k) candidateAccounts.push(k);
+  }
+  const accountsToTrack = [...new Set(candidateAccounts)].slice(0, 32);
+
+  // Read pre-simulation lamport balances when available.
+  const beforeMap = new Map();
+  if (accountsToTrack.length > 0 && typeof rpc?.getMultipleAccountsInfo === "function") {
+    try {
+      const pubkeys = accountsToTrack.map((a) => new PublicKey(a));
+      const infos = await rpc.getMultipleAccountsInfo(pubkeys, "confirmed");
+      for (let i = 0; i < accountsToTrack.length; i += 1) {
+        beforeMap.set(accountsToTrack[i], BigInt(infos?.[i]?.lamports ?? 0));
+      }
+    } catch {
+      // Fallback to simulation preBalances or 0 below.
+    }
+  }
+
+  const sim = await simulateWireTransaction(rpc, cleanB64, accountsToTrack);
+  const err = sim?.err ?? null;
+  const ok = err === null;
+  const logs = Array.isArray(sim?.logs) ? sim.logs : [];
+  const computeUnits = Number(sim?.unitsConsumed ?? metrics.computeUnits ?? 0);
+  const simAccounts = Array.isArray(sim?.accounts) ? sim.accounts : [];
+  const preBalances = Array.isArray(sim?.preBalances) ? sim.preBalances : null;
+
+  const balanceChanges = [];
+  for (let i = 0; i < accountsToTrack.length; i += 1) {
+    const address = accountsToTrack[i];
+    const afterAcct = simAccounts[i];
+    const hasBefore = beforeMap.has(address) || (preBalances && preBalances[i] !== undefined);
+    const before = beforeMap.has(address)
+      ? beforeMap.get(address)
+      : preBalances && preBalances[i] !== undefined
+        ? BigInt(preBalances[i])
+        : 0n;
+    const after = afterAcct && afterAcct.lamports !== undefined && afterAcct.lamports !== null
+      ? BigInt(afterAcct.lamports)
+      : before;
+    const delta = after - before;
+    if (hasBefore || (afterAcct && afterAcct.lamports !== undefined)) {
+      balanceChanges.push({
+        address,
+        beforeLamports: before.toString(),
+        afterLamports: after.toString(),
+        deltaLamports: delta.toString(),
+      });
+    }
+  }
+
+  // Group touched programs cleanly.
+  const progMap = new Map();
+  for (const ix of metrics.decodedInstructions) {
+    const key = ix.programId || ix.program;
+    let entry = progMap.get(key);
+    if (!entry) {
+      entry = {
+        programId: ix.programId,
+        program: ix.program,
+        label: ix.label,
+        instructions: [],
+      };
+      progMap.set(key, entry);
+    }
+    entry.instructions.push(ix.instruction);
+  }
+  const programsTouched = Array.from(progMap.values());
+
+  // Human-readable Phantom-style warnings.
+  const warnings = [];
+  if (!ok) {
+    warnings.push(`Simulation failed: ${typeof err === "string" ? err : JSON.stringify(err)}`);
+  }
+  if (!metrics.fitsV2Cap) {
+    warnings.push(`Transaction exceeds Agave 5 single-signer V2 cap (${metrics.wireBytes} > 4928 B)`);
+  }
+  if (metrics.mlDsaSigners > 1) {
+    warnings.push(`Multiple ML-DSA-44 signers (${metrics.mlDsaSigners}) significantly increase wire size`);
+  }
+  for (const p of programsTouched) {
+    if (p.program === "Unknown") {
+      warnings.push(`Interacts with unrecognized program ${p.programId || "unknown"}`);
+    }
+  }
+  if (feePayerKey) {
+    const fpChange = balanceChanges.find((b) => b.address === feePayerKey);
+    if (fpChange) {
+      const delta = BigInt(fpChange.deltaLamports);
+      if (delta <= -10_000_000_000n) {
+        const pqsolOut = Number(-delta) / LAMPORTS_PER_PQSOL;
+        warnings.push(`Large outbound balance change on fee payer (-${pqsolOut} PQSOL)`);
+      }
+    }
+  }
+
+  return {
+    ok,
+    err,
+    wireBytes: metrics.wireBytes,
+    shredsUsed: metrics.shredsUsed,
+    fitsV2Cap: metrics.fitsV2Cap,
+    mlDsaSigners: metrics.mlDsaSigners,
+    computeUnits,
+    logs,
+    balanceChanges,
+    programsTouched,
+    warnings,
+  };
+}
+
+export const PQ_PROVIDER_SDK_JS = `/* PQ Phantom Browser Provider SDK (window.pqsol) — zero dependencies */
+(function (root) {
+  "use strict";
+  if (root.pqsol && root.pqsol.isPQSol) return;
+
+  var listeners = Object.create(null);
+  var state = {
+    connected: false,
+    publicKey: null,
+    accounts: [],
+    apiBase: ""
+  };
+
+  function emit(event, payload) {
+    var list = listeners[event];
+    if (!list || !list.length) return;
+    for (var i = 0; i < list.length; i += 1) {
+      try { list[i](payload); } catch (_err) { /* isolate listener errors */ }
+    }
+  }
+
+  function on(event, handler) {
+    if (typeof event !== "string" || typeof handler !== "function") return function () {};
+    if (!listeners[event]) listeners[event] = [];
+    listeners[event].push(handler);
+    return function off() {
+      var arr = listeners[event];
+      if (!arr) return;
+      var idx = arr.indexOf(handler);
+      if (idx !== -1) arr.splice(idx, 1);
+    };
+  }
+
+  function off(event, handler) {
+    var arr = listeners[event];
+    if (!arr) return;
+    if (!handler) {
+      delete listeners[event];
+      return;
+    }
+    var idx = arr.indexOf(handler);
+    if (idx !== -1) arr.splice(idx, 1);
+  }
+
+  function requireBridge(methodName) {
+    var bridge = root.__pqsolBridge;
+    if (!bridge || typeof bridge[methodName] !== "function") {
+      throw new Error("PQ Phantom wallet bridge unavailable for " + methodName + "()");
+    }
+    return bridge[methodName].bind(bridge);
+  }
+
+  var provider = {
+    isPQSol: true,
+    name: "PQ Phantom",
+    version: "1.0.0",
+    get isConnected() { return state.connected; },
+    get publicKey() { return state.publicKey; },
+    configure: function (opts) {
+      if (opts && typeof opts.apiBase === "string") {
+        state.apiBase = opts.apiBase.replace(/\\/+$/, "");
+      }
+      return provider;
+    },
+    connect: async function (opts) {
+      var fn = root.__pqsolBridge && root.__pqsolBridge.connect;
+      if (typeof fn !== "function") {
+        throw new Error("PQ Phantom extension/bridge not detected");
+      }
+      var res = await fn(opts || {});
+      var pk = (res && (res.publicKey || (res.accounts && res.accounts[0]))) || null;
+      state.connected = Boolean(pk);
+      state.publicKey = pk;
+      state.accounts = res && Array.isArray(res.accounts) ? res.accounts.slice() : pk ? [pk] : [];
+      emit("connect", { publicKey: state.publicKey, accounts: state.accounts.slice() });
+      emit("accountChanged", state.publicKey);
+      return { publicKey: state.publicKey, accounts: state.accounts.slice() };
+    },
+    disconnect: async function () {
+      if (root.__pqsolBridge && typeof root.__pqsolBridge.disconnect === "function") {
+        await root.__pqsolBridge.disconnect();
+      }
+      state.connected = false;
+      state.publicKey = null;
+      state.accounts = [];
+      emit("disconnect", {});
+      emit("accountChanged", null);
+    },
+    getAccounts: async function () {
+      if (root.__pqsolBridge && typeof root.__pqsolBridge.getAccounts === "function") {
+        var accts = await root.__pqsolBridge.getAccounts();
+        state.accounts = Array.isArray(accts) ? accts.slice() : [];
+        state.publicKey = state.accounts[0] || null;
+        state.connected = state.accounts.length > 0;
+      }
+      return state.accounts.slice();
+    },
+    signTransaction: async function (tx) {
+      var fn = requireBridge("signTransaction");
+      return fn(tx);
+    },
+    signAndSendTransaction: async function (tx, opts) {
+      var fn = requireBridge("signAndSendTransaction");
+      return fn(tx, opts || {});
+    },
+    signMessage: async function (message) {
+      var fn = requireBridge("signMessage");
+      return fn(message);
+    },
+    simulatePreview: async function (params) {
+      var url = state.apiBase + "/api/wallet/simulate-preview";
+      var res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(params || {})
+      });
+      var data = await res.json();
+      if (!res.ok) {
+        throw new Error((data && data.error) || ("simulatePreview HTTP " + res.status));
+      }
+      return data;
+    },
+    on: on,
+    off: off,
+    emit: emit
+  };
+
+  root.pqsol = provider;
+  if (typeof root.dispatchEvent === "function" && typeof root.CustomEvent === "function") {
+    root.dispatchEvent(new root.CustomEvent("pqsol#initialized", { detail: provider }));
+  }
+})(typeof window !== "undefined" ? window : globalThis);
+`;
+
+/* ------------------------------------------------------------------ */
+/* 4. Express Router Factory                                           */
 /* ------------------------------------------------------------------ */
 
 export function createPqWalletRouter({ rpc, programIds = {} } = {}) {
   const router = express.Router();
+  router.use(express.json({ limit: "1mb" }));
 
   router.get(
     "/api/wallet/portfolio/:address",
@@ -546,6 +908,20 @@ export function createPqWalletRouter({ rpc, programIds = {} } = {}) {
 
   router.get("/api/wallet/hd-spec", (_req, res) => {
     res.json(getHdDerivationSpec());
+  });
+
+  router.post(
+    "/api/wallet/simulate-preview",
+    wrap(async (req, res) => {
+      const preview = await simulatePreSignPreview(rpc, req.body || {}, programIds);
+      res.json(preview);
+    }),
+  );
+
+  router.get("/api/wallet/provider-sdk.js", (_req, res) => {
+    res.set("Content-Type", "application/javascript; charset=utf-8");
+    res.set("Cache-Control", "public, max-age=300");
+    res.send(PQ_PROVIDER_SDK_JS);
   });
 
   router.use((err, _req, res, _next) => {

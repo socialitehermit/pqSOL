@@ -7,4 +7,4 @@ Requires=edgenet-validator.service
 Type=oneshot
 User=root
 Environment=KEEP_SLOTS=4000
-ExecStart=/opt/pqsol/chain/prune-ledger.sh
+ExecStart=./chain/prune-ledger.sh

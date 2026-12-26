@@ -11,6 +11,7 @@
 //!   6 TransferStream     [6, new_recipient:32]
 //!   7 TopupStream        [7, topup_amount:u64]
 //!   8 TogglePauseStream  [8, pause:u8]  (1 = pause, 0 = resume)
+//!   9 CrankWithdrawStream [9]  (permissionless auto-withdraw cranker)
 
 use solana_program::{
     account_info::AccountInfo,
@@ -35,10 +36,10 @@ use crate::{
     account, create_program_account, escrow_is_fresh, require_empty_rest, require_system_program,
     system_transfer,
     state::{
-        stream_pda, stream_vault_pda, StreamAccount, ALL_STREAM_FLAGS, FLAG_CANCEL_RECIPIENT,
-        FLAG_CANCEL_SENDER, FLAG_CAN_TOPUP, FLAG_PAUSABLE, FLAG_TRANSFER_RECIPIENT,
-        FLAG_TRANSFER_SENDER, MAX_STREAM_NAME_LEN, STREAM_SEED, STREAM_SIZE,
-        STREAM_STATUS_ACTIVE, STREAM_STATUS_CANCELLED, STREAM_STATUS_COMPLETED,
+        stream_pda, stream_vault_pda, StreamAccount, ALL_STREAM_FLAGS, FLAG_AUTO_WITHDRAW,
+        FLAG_CANCEL_RECIPIENT, FLAG_CANCEL_SENDER, FLAG_CAN_TOPUP, FLAG_PAUSABLE,
+        FLAG_TRANSFER_RECIPIENT, FLAG_TRANSFER_SENDER, MAX_STREAM_NAME_LEN, STREAM_SEED,
+        STREAM_SIZE, STREAM_STATUS_ACTIVE, STREAM_STATUS_CANCELLED, STREAM_STATUS_COMPLETED,
         STREAM_STATUS_PAUSED, STREAM_VAULT_SEED,
     },
     EdgeEscrowError,
@@ -50,6 +51,10 @@ pub const TAG_CANCEL_STREAM: u8 = 5;
 pub const TAG_TRANSFER_STREAM: u8 = 6;
 pub const TAG_TOPUP_STREAM: u8 = 7;
 pub const TAG_TOGGLE_PAUSE_STREAM: u8 = 8;
+pub const TAG_CRANK_WITHDRAW_STREAM: u8 = 9;
+
+/// Maximum native crank incentive per cranked withdrawal: 0.01 PQSOL.
+pub const MAX_CRANK_BOUNTY_LAMPORTS: u64 = 10_000_000;
 
 /// Fixed header length after the tag byte for `CreateStream`:
 /// stream_id(8) + start_time(8) + cliff_time(8) + cliff_amount(8) +
@@ -89,6 +94,13 @@ pub struct CancelSplit {
     pub unlocked: u64,
     pub withdrawable: u64,
     pub refund: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CrankSplit {
+    pub total_withdrawable: u64,
+    pub recipient_amount: u64,
+    pub crank_bounty: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -228,6 +240,40 @@ pub fn compute_withdraw_amount(
         return Err(EdgeEscrowError::AmountExceedsWithdrawable);
     }
     Ok(amount)
+}
+
+/// Validates permissionless auto-withdraw crank and computes `(total, recipient, bounty)`.
+/// For native `$PQSOL` streams, pays `min(withdrawable / 1000, 10_000_000)` lamports to
+/// `cranker` (or `0` if `cranker == recipient`) and the remainder to `recipient`.
+pub fn compute_crank_split(
+    stream: &StreamAccount,
+    cranker: &Pubkey,
+    now_unix: i64,
+) -> Result<CrankSplit, EdgeEscrowError> {
+    if !stream.is_open() {
+        return Err(EdgeEscrowError::AlreadySettled);
+    }
+    if stream.status != STREAM_STATUS_ACTIVE {
+        return Err(EdgeEscrowError::AlreadyPaused);
+    }
+    if !stream.has_flag(FLAG_AUTO_WITHDRAW) {
+        return Err(EdgeEscrowError::AutoWithdrawNotEnabled);
+    }
+    let total_withdrawable = stream.withdrawable_amount(now_unix);
+    if total_withdrawable == 0 {
+        return Err(EdgeEscrowError::NothingWithdrawable);
+    }
+    let crank_bounty = if stream.is_native() && cranker != &stream.recipient {
+        (total_withdrawable / 1_000).min(MAX_CRANK_BOUNTY_LAMPORTS)
+    } else {
+        0
+    };
+    let recipient_amount = total_withdrawable.saturating_sub(crank_bounty);
+    Ok(CrankSplit {
+        total_withdrawable,
+        recipient_amount,
+        crank_bounty,
+    })
 }
 
 /// Validates cancellation authorization and computes exact `(unlocked, withdrawable, refund)`.
@@ -399,14 +445,14 @@ fn check_native_stream_vault(
     Ok(bump)
 }
 
-fn check_token_program(ai: &AccountInfo) -> ProgramResult {
+pub(crate) fn check_token_program(ai: &AccountInfo) -> ProgramResult {
     if ai.key != &spl_token::ID {
         return Err(EdgeEscrowError::InvalidTokenProgram.into());
     }
     Ok(())
 }
 
-fn check_token_account(
+pub(crate) fn check_token_account(
     ai: &AccountInfo,
     mint: &Pubkey,
     owner: &Pubkey,
@@ -422,7 +468,7 @@ fn check_token_account(
     Ok(acct)
 }
 
-fn spl_transfer<'a>(
+pub(crate) fn spl_transfer<'a>(
     token_program_ai: &AccountInfo<'a>,
     source: &AccountInfo<'a>,
     destination: &AccountInfo<'a>,
@@ -454,7 +500,7 @@ fn spl_transfer<'a>(
     }
 }
 
-fn create_ata_idempotent<'a>(
+pub(crate) fn create_ata_idempotent<'a>(
     payer: &AccountInfo<'a>,
     ata: &AccountInfo<'a>,
     owner: &AccountInfo<'a>,
@@ -983,6 +1029,123 @@ pub fn toggle_pause_stream(
 }
 
 // ---------------------------------------------------------------------------
+// 9 - CrankWithdrawStream (permissionless auto-withdraw cranker)
+// ---------------------------------------------------------------------------
+
+pub fn crank_withdraw_stream(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    require_empty_rest(rest)?;
+
+    let cranker = account(accounts, 0)?;
+    let recipient = account(accounts, 1)?;
+    let stream_ai = account(accounts, 2)?;
+    let vault_ai = account(accounts, 3)?;
+    let system_program_ai = account(accounts, 4)?;
+
+    if !cranker.is_signer {
+        return Err(EdgeEscrowError::Unauthorized.into());
+    }
+    require_system_program(system_program_ai)?;
+
+    let mut stream = load_stream(program_id, stream_ai)?;
+    if recipient.key != &stream.recipient {
+        return Err(EdgeEscrowError::InvalidArgument.into());
+    }
+
+    let clock = Clock::get()?;
+    let split = compute_crank_split(&stream, cranker.key, clock.unix_timestamp)?;
+    let new_withdrawn = stream
+        .withdrawn_amount
+        .checked_add(split.total_withdrawable)
+        .ok_or(EdgeEscrowError::MathOverflow)?;
+    let completed = new_withdrawn == stream.deposited_amount;
+
+    let stream_id_le = stream.stream_id.to_le_bytes();
+    let stream_sender = stream.sender;
+    let stream_bump = stream.stream_bump;
+
+    stream.withdrawn_amount = new_withdrawn;
+    if completed {
+        stream.status = STREAM_STATUS_COMPLETED;
+        stream.paused_at = 0;
+    }
+    write_stream(stream_ai, &stream)?;
+
+    if stream.is_native() {
+        let vault_bump =
+            check_native_stream_vault(program_id, stream_ai.key, vault_ai, stream.vault_bump)?;
+        if vault_ai.lamports() < split.total_withdrawable {
+            return Err(EdgeEscrowError::InsufficientVault.into());
+        }
+        let seeds: &[&[u8]] = &[STREAM_VAULT_SEED, stream_ai.key.as_ref(), &[vault_bump]];
+        if split.recipient_amount > 0 {
+            system_transfer(
+                vault_ai,
+                recipient,
+                system_program_ai,
+                split.recipient_amount,
+                Some(seeds),
+            )?;
+        }
+        if split.crank_bounty > 0 {
+            system_transfer(
+                vault_ai,
+                cranker,
+                system_program_ai,
+                split.crank_bounty,
+                Some(seeds),
+            )?;
+        }
+        // Sweep leftover rent reserve back to sender when stream completes.
+        if completed {
+            if let Some(sender_refund_ai) = accounts.get(5) {
+                if sender_refund_ai.key == &stream_sender && sender_refund_ai.is_writable {
+                    let leftover = vault_ai.lamports();
+                    if leftover > 0 {
+                        system_transfer(
+                            vault_ai,
+                            sender_refund_ai,
+                            system_program_ai,
+                            leftover,
+                            Some(seeds),
+                        )?;
+                    }
+                }
+            }
+        }
+    } else {
+        let recipient_ata_ai = account(accounts, 5)?;
+        let token_program_ai = account(accounts, 6)?;
+        check_token_program(token_program_ai)?;
+        let vault_acct = check_token_account(vault_ai, &stream.mint, stream_ai.key)?;
+        if vault_acct.amount < split.total_withdrawable {
+            return Err(EdgeEscrowError::InsufficientVault.into());
+        }
+        check_token_account(recipient_ata_ai, &stream.mint, &stream.recipient)?;
+        spl_transfer(
+            token_program_ai,
+            vault_ai,
+            recipient_ata_ai,
+            stream_ai,
+            split.total_withdrawable,
+            Some(&[STREAM_SEED, stream_sender.as_ref(), &stream_id_le, &[stream_bump]]),
+        )?;
+    }
+
+    solana_program::msg!(
+        "PQ_STREAM_CRANKED:{}:{}:{}:{}",
+        stream_ai.key,
+        cranker.key,
+        recipient.key,
+        split.total_withdrawable
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // unit tests
 // ---------------------------------------------------------------------------
 
@@ -1120,7 +1283,7 @@ mod tests {
         assert_eq!(StreamAccount::unpack(&bad), Err(ProgramError::InvalidAccountData));
 
         let mut bad_flags = buf.clone();
-        bad_flags[176] = 64; // unknown bit
+        bad_flags[176] = 128; // unknown bit
         assert_eq!(
             StreamAccount::unpack(&bad_flags),
             Err(ProgramError::InvalidAccountData)
@@ -1220,7 +1383,7 @@ mod tests {
             Err(EdgeEscrowError::InvalidAmount)
         );
         bad = default_create_args();
-        bad.flags = 0x40;
+        bad.flags = 0x80;
         assert_eq!(
             validate_create_stream_args(&bad, 0),
             Err(EdgeEscrowError::InvalidArgument)
@@ -1501,8 +1664,88 @@ mod tests {
             Err(EdgeEscrowError::InvalidArgument.into())
         );
         assert_eq!(
-            process_instruction(&pid, &[], &[9u8]),
+            process_instruction(&pid, &[], &[TAG_CRANK_WITHDRAW_STREAM, 1]),
+            Err(EdgeEscrowError::InvalidInstruction.into())
+        );
+        assert_eq!(
+            process_instruction(&pid, &[], &[13u8]),
             Err(ProgramError::InvalidInstructionData)
+        );
+    }
+
+    #[test]
+    fn crank_withdraw_bounty_and_flag_guards() {
+        let mut s = sample_stream();
+        // FLAG_AUTO_WITHDRAW is set via ALL_STREAM_FLAGS.
+        assert!(s.has_flag(FLAG_AUTO_WITHDRAW));
+        // Before cliff -> NothingWithdrawable.
+        assert_eq!(
+            compute_crank_split(&s, &stranger(), 1_050),
+            Err(EdgeEscrowError::NothingWithdrawable)
+        );
+        // At 1120 -> 400 unlocked. Small withdrawable => floor(400 / 1000) == 0 bounty.
+        let small = compute_crank_split(&s, &stranger(), 1_120).unwrap();
+        assert_eq!(small.total_withdrawable, 400);
+        assert_eq!(small.crank_bounty, 0);
+        assert_eq!(small.recipient_amount, 400);
+
+        // Large native stream: 0.1% bounty (50 PQSOL -> 0.05 PQSOL uncapped -> capped at 0.01 PQSOL).
+        let mut large = sample_stream();
+        large.deposited_amount = 100_000_000_000;
+        large.cliff_amount = 50_000_000_000;
+        let big = compute_crank_split(&large, &stranger(), 1_100).unwrap();
+        assert_eq!(big.total_withdrawable, 50_000_000_000);
+        assert_eq!(big.crank_bounty, MAX_CRANK_BOUNTY_LAMPORTS);
+        assert_eq!(
+            big.recipient_amount,
+            50_000_000_000 - MAX_CRANK_BOUNTY_LAMPORTS
+        );
+
+        // Medium native stream: 5 PQSOL -> 0.005 PQSOL bounty (uncapped).
+        let mut med = sample_stream();
+        med.deposited_amount = 10_000_000_000;
+        med.cliff_amount = 5_000_000_000;
+        let mid = compute_crank_split(&med, &stranger(), 1_100).unwrap();
+        assert_eq!(mid.crank_bounty, 5_000_000);
+        assert_eq!(mid.recipient_amount, 4_995_000_000);
+
+        // Self-crank (cranker == recipient) => 0 bounty.
+        let self_crank = compute_crank_split(&large, &recipient(), 1_100).unwrap();
+        assert_eq!(self_crank.crank_bounty, 0);
+        assert_eq!(self_crank.recipient_amount, 50_000_000_000);
+
+        // SPL stream => 0 bounty even for third-party cranker.
+        large.mint = Pubkey::new_from_array([55u8; 32]);
+        let spl = compute_crank_split(&large, &stranger(), 1_100).unwrap();
+        assert_eq!(spl.crank_bounty, 0);
+        assert_eq!(spl.recipient_amount, 50_000_000_000);
+
+        // Without FLAG_AUTO_WITHDRAW => AutoWithdrawNotEnabled.
+        s.flags &= !FLAG_AUTO_WITHDRAW;
+        assert_eq!(
+            compute_crank_split(&s, &stranger(), 1_120),
+            Err(EdgeEscrowError::AutoWithdrawNotEnabled)
+        );
+
+        // Paused stream => AlreadyPaused.
+        s.flags |= FLAG_AUTO_WITHDRAW;
+        s.status = STREAM_STATUS_PAUSED;
+        s.paused_at = 1_120;
+        assert_eq!(
+            compute_crank_split(&s, &stranger(), 1_200),
+            Err(EdgeEscrowError::AlreadyPaused)
+        );
+
+        // Cancelled/Completed => AlreadySettled.
+        s.status = STREAM_STATUS_CANCELLED;
+        assert_eq!(
+            compute_crank_split(&s, &stranger(), 1_200),
+            Err(EdgeEscrowError::AlreadySettled)
+        );
+        s.status = STREAM_STATUS_COMPLETED;
+        assert_eq!(
+            compute_crank_split(&s, &stranger(), 1_200),
+            Err(EdgeEscrowError::AlreadySettled)
         );
     }
 }

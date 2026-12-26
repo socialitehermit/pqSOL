@@ -28,6 +28,10 @@
 //!                         min_quote_edge_out:u64]
 //!  12 MultiHopSwap       [12, amount_in:u64, min_amount_out:u64]
 //!  13 AmmSwap            [13, is_buy:u8, amount_in:u64, min_out:u64]
+//!  14 SetCreatorFeeSharing [14, num_shares:u8 (1..=5), (recipient:32, share_bps:u16)*N]
+//!  15 DistributeSharedCreatorFees [15]
+//!  16 AccrueOrClaimCashback [16, mode:u8 (0=fund, 1=claim), amount_lamports:u64]
+//!  17 ConfigureBlock0Tax [17, extra_burn_bps:u16 (0..=5000), window_slots:u8 (0..=10)]
 //!
 //! `BurnSink` has no withdraw path anywhere in this program: burned lamports are
 //! permanently locked. `Treasury` is withdrawable only by `config.authority`.
@@ -67,19 +71,23 @@ pub mod state;
 use math::{
     active_reserves, advance_graduation, amm_buy_quote, amm_deposit_quote, amm_sell_quote,
     amm_withdraw_quote, apply_buy, apply_config_launch, apply_config_trade, apply_sell,
-    buy_quote, ensure_min_output, initial_lp_tokens, sell_quote, split_creator_fee, split_share,
-    BuyQuote, SellQuote,
+    buy_quote, ensure_min_output, initial_lp_tokens, sell_quote, split_creator_fee,
+    split_fee_shares, split_share, BuyQuote, SellQuote,
 };
 use state::{
-    amm_edge_vault_pda, amm_pool_pda, amm_token_vault_pda, burn_sink_pda, config_pda,
-    creator_fee_pda, creator_vault_pda, edge_vault_pda, lp_mint_pda, pool_pda, pq_creator_tok_pda,
-    pq_mint_pda, token_vault_pda, treasury_pda, AmmPool, CreatorFeeConfig, MarketConfig, Pool,
-    AMM_LP_DECIMALS, AMM_POOL_DISCRIMINATOR, AMM_POOL_SIZE, CONFIG_SEED, CONFIG_SIZE,
-    CREATOR_FEE_SIZE, CREATOR_VAULT_SEED, EDGE_VAULT_SEED, INITIAL_REAL_TOKEN_RESERVES,
-    INITIAL_VIRTUAL_TOKEN_RESERVES, MAX_BURN_SHARE_BPS, MAX_CREATOR_FEE_BPS, MAX_LP_FEE_BPS,
-    MAX_NAME_LEN, MAX_SYMBOL_LEN, MAX_TRADE_FEE_BPS, MAX_URI_LEN, POOL_DISCRIMINATOR, POOL_SEED,
-    POOL_SIZE, PQ_AMM_EDGE_VAULT_SEED, PQ_AMM_POOL_SEED, PQ_AMM_TOKEN_VAULT_SEED,
-    PQ_CREATOR_FEE_SEED, PQ_CREATOR_TOK_SEED, PQ_LP_MINT_SEED, PQ_MINT_SEED,
+    amm_edge_vault_pda, amm_pool_pda, amm_token_vault_pda, block0_tax_pda, burn_sink_pda,
+    cashback_pda, config_pda, creator_fee_pda, creator_vault_pda, edge_vault_pda, fee_sharing_pda,
+    lp_mint_pda, pool_creator_vault_pda, pool_pda, pq_creator_tok_pda, pq_mint_pda,
+    token_vault_pda, treasury_pda, AmmPool, Block0TaxConfig, CreatorFeeConfig, FeeShare,
+    FeeSharingConfig, MarketConfig, Pool, AMM_LP_DECIMALS, AMM_POOL_DISCRIMINATOR, AMM_POOL_SIZE,
+    BLOCK0_CONFIG_GRACE_SLOTS, BLOCK0_TAX_SIZE, BPS_DENOMINATOR, CONFIG_SEED, CONFIG_SIZE,
+    CREATOR_FEE_SIZE, CREATOR_VAULT_SEED, EDGE_VAULT_SEED, FEE_SHARE_ENTRY_SIZE, FEE_SHARE_SIZE,
+    INITIAL_REAL_TOKEN_RESERVES, INITIAL_VIRTUAL_TOKEN_RESERVES, MAX_BLOCK0_EXTRA_BURN_BPS,
+    MAX_BLOCK0_WINDOW_SLOTS, MAX_BURN_SHARE_BPS, MAX_CREATOR_FEE_BPS, MAX_FEE_SHARES,
+    MAX_LP_FEE_BPS, MAX_NAME_LEN, MAX_SYMBOL_LEN, MAX_TRADE_FEE_BPS, MAX_URI_LEN,
+    POOL_CREATOR_VAULT_SEED, POOL_DISCRIMINATOR, POOL_SEED, POOL_SIZE, PQ_AMM_EDGE_VAULT_SEED,
+    PQ_AMM_POOL_SEED, PQ_AMM_TOKEN_VAULT_SEED, PQ_BLOCK0_TAX_SEED, PQ_CASHBACK_SEED,
+    PQ_CREATOR_FEE_SEED, PQ_CREATOR_TOK_SEED, PQ_FEE_SHARE_SEED, PQ_LP_MINT_SEED, PQ_MINT_SEED,
     PUMPSWAP_DEFAULT_PROTOCOL_FEE_BPS, TOKEN_DECIMALS, TOKEN_VAULT_SEED, TOTAL_SUPPLY,
     TREASURY_SEED,
 };
@@ -98,6 +106,10 @@ pub const TAG_DEPOSIT_LIQUIDITY: u8 = 10;
 pub const TAG_WITHDRAW_LIQUIDITY: u8 = 11;
 pub const TAG_MULTI_HOP_SWAP: u8 = 12;
 pub const TAG_AMM_SWAP: u8 = 13;
+pub const TAG_SET_CREATOR_FEE_SHARING: u8 = 14;
+pub const TAG_DISTRIBUTE_SHARED_CREATOR_FEES: u8 = 15;
+pub const TAG_ACCRUE_OR_CLAIM_CASHBACK: u8 = 16;
+pub const TAG_CONFIGURE_BLOCK0_TAX: u8 = 17;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -126,6 +138,11 @@ pub enum EdgeAmmError {
     SameMintRoute = 6121,
     CreatorFeeExceeded = 6122,
     BadCreatorFeeConfig = 6123,
+    BadFeeSharingConfig = 6124,
+    DuplicateFeeRecipient = 6125,
+    InvalidFeeShareBps = 6126,
+    Block0WindowExpired = 6127,
+    InvalidBlock0Tax = 6128,
 }
 
 impl From<EdgeAmmError> for ProgramError {
@@ -159,6 +176,12 @@ pub fn process_instruction(
         TAG_WITHDRAW_LIQUIDITY => withdraw_liquidity(program_id, accounts, rest),
         TAG_MULTI_HOP_SWAP => multi_hop_swap(program_id, accounts, rest),
         TAG_AMM_SWAP => amm_swap(program_id, accounts, rest),
+        TAG_SET_CREATOR_FEE_SHARING => set_creator_fee_sharing(program_id, accounts, rest),
+        TAG_DISTRIBUTE_SHARED_CREATOR_FEES => {
+            distribute_shared_creator_fees(program_id, accounts, rest)
+        }
+        TAG_ACCRUE_OR_CLAIM_CASHBACK => accrue_or_claim_cashback(program_id, accounts, rest),
+        TAG_CONFIGURE_BLOCK0_TAX => configure_block0_tax(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -476,6 +499,111 @@ pub fn parse_amm_swap(d: &[u8]) -> Result<AmmSwapArgs, ProgramError> {
         is_buy: dir == 1,
         amount_in,
         min_out,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetCreatorFeeSharingArgs {
+    pub num_shares: u8,
+    pub shares: [FeeShare; MAX_FEE_SHARES],
+}
+
+pub fn parse_set_creator_fee_sharing(
+    d: &[u8],
+) -> Result<SetCreatorFeeSharingArgs, ProgramError> {
+    if d.is_empty() {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    let num_shares = d[0] as usize;
+    if num_shares == 0 || num_shares > MAX_FEE_SHARES {
+        return Err(EdgeAmmError::BadFeeSharingConfig.into());
+    }
+    let expected_len = 1 + num_shares * FEE_SHARE_ENTRY_SIZE;
+    if d.len() != expected_len {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    let mut shares = [FeeShare::default(); MAX_FEE_SHARES];
+    let mut sum_bps: u32 = 0;
+    for i in 0..num_shares {
+        let off = 1 + i * FEE_SHARE_ENTRY_SIZE;
+        let recipient = Pubkey::new_from_array(d[off..off + 32].try_into().unwrap());
+        if recipient == Pubkey::default() {
+            return Err(EdgeAmmError::BadFeeSharingConfig.into());
+        }
+        for prev in &shares[..i] {
+            if prev.recipient == recipient {
+                return Err(EdgeAmmError::DuplicateFeeRecipient.into());
+            }
+        }
+        let share_bps = u16::from_le_bytes(d[off + 32..off + 34].try_into().unwrap());
+        sum_bps = sum_bps
+            .checked_add(share_bps as u32)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        shares[i] = FeeShare {
+            recipient,
+            share_bps,
+        };
+    }
+    if sum_bps != BPS_DENOMINATOR as u32 {
+        return Err(EdgeAmmError::InvalidFeeShareBps.into());
+    }
+    Ok(SetCreatorFeeSharingArgs {
+        num_shares: num_shares as u8,
+        shares,
+    })
+}
+
+pub fn parse_distribute_shared_creator_fees(d: &[u8]) -> Result<(), ProgramError> {
+    if !d.is_empty() {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccrueOrClaimCashbackArgs {
+    pub mode: u8, // 0 = fund/accrue, 1 = claim
+    pub amount_lamports: u64,
+}
+
+pub fn parse_accrue_or_claim_cashback(
+    d: &[u8],
+) -> Result<AccrueOrClaimCashbackArgs, ProgramError> {
+    if d.len() != 9 {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    let mode = d[0];
+    if mode > 1 {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    let amount_lamports = u64::from_le_bytes(d[1..9].try_into().unwrap());
+    if mode == 0 && amount_lamports == 0 {
+        return Err(EdgeAmmError::InvalidAmount.into());
+    }
+    Ok(AccrueOrClaimCashbackArgs {
+        mode,
+        amount_lamports,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfigureBlock0TaxArgs {
+    pub extra_burn_bps: u16,
+    pub window_slots: u8,
+}
+
+pub fn parse_configure_block0_tax(d: &[u8]) -> Result<ConfigureBlock0TaxArgs, ProgramError> {
+    if d.len() != 3 {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    let extra_burn_bps = u16::from_le_bytes(d[0..2].try_into().unwrap());
+    let window_slots = d[2];
+    if extra_burn_bps > MAX_BLOCK0_EXTRA_BURN_BPS || window_slots > MAX_BLOCK0_WINDOW_SLOTS {
+        return Err(EdgeAmmError::InvalidBlock0Tax.into());
+    }
+    Ok(ConfigureBlock0TaxArgs {
+        extra_burn_bps,
+        window_slots,
     })
 }
 
@@ -3267,6 +3395,355 @@ fn amm_swap(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> Progr
 }
 
 // ---------------------------------------------------------------------------
+// Shared pool creator / creation-slot lookup (EDGPOL01 or PQPSWP01)
+// ---------------------------------------------------------------------------
+
+fn load_pool_creator_and_slot(
+    program_id: &Pubkey,
+    pool_ai: &AccountInfo,
+) -> Result<(Pubkey, u64), ProgramError> {
+    if pool_ai.owner != program_id {
+        return Err(EdgeAmmError::BadPool.into());
+    }
+    let disc: [u8; 8] = {
+        let d = pool_ai.data.borrow();
+        if d.len() < 8 {
+            return Err(EdgeAmmError::BadPool.into());
+        }
+        d[0..8].try_into().unwrap()
+    };
+    if disc == POOL_DISCRIMINATOR {
+        let pool = Pool::unpack(&pool_ai.data.borrow())?;
+        let (expected, bump) = pool_pda(program_id, &pool.mint);
+        if pool_ai.key != &expected || pool.pool_bump != bump {
+            return Err(EdgeAmmError::BadPda.into());
+        }
+        Ok((pool.creator, pool.created_slot))
+    } else if disc == AMM_POOL_DISCRIMINATOR {
+        let pool = AmmPool::unpack(&pool_ai.data.borrow())?;
+        let (expected, bump) = amm_pool_pda(program_id, &pool.mint, pool.pool_index);
+        if pool_ai.key != &expected || pool.pool_bump != bump {
+            return Err(EdgeAmmError::BadPda.into());
+        }
+        Ok((pool.creator, pool.created_slot))
+    } else {
+        Err(EdgeAmmError::BadPool.into())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 14 - SetCreatorFeeSharing (1 ML-DSA-44 signer, EDGPOL01 or PQPSWP01)
+// ---------------------------------------------------------------------------
+
+#[inline(never)]
+fn set_creator_fee_sharing(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_set_creator_fee_sharing(rest)?;
+
+    let creator = account(accounts, 0)?;
+    let pool_ai = account(accounts, 1)?;
+    let fs_ai = account(accounts, 2)?;
+    let system_program_ai = account(accounts, 3)?;
+
+    if !creator.is_signer {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+    require_system_program(system_program_ai)?;
+
+    let (pool_creator, _created_slot) = load_pool_creator_and_slot(program_id, pool_ai)?;
+    if pool_creator != *creator.key {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+
+    let (expected_fs, fs_bump) = fee_sharing_pda(program_id, pool_ai.key);
+    if fs_ai.key != &expected_fs {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    let (_vault_key, vault_bump) = pool_creator_vault_pda(program_id, pool_ai.key);
+
+    let total_distributed = if fs_ai.owner == program_id && !fs_ai.data_is_empty() {
+        let existing = FeeSharingConfig::unpack(&fs_ai.data.borrow())
+            .map_err(|_| EdgeAmmError::BadFeeSharingConfig)?;
+        if existing.bump != fs_bump
+            || existing.pool != *pool_ai.key
+            || existing.creator != *creator.key
+        {
+            return Err(EdgeAmmError::BadFeeSharingConfig.into());
+        }
+        existing.total_distributed
+    } else {
+        let fs_seeds: &[&[u8]] = &[PQ_FEE_SHARE_SEED, pool_ai.key.as_ref(), &[fs_bump]];
+        create_program_account_signed(
+            creator,
+            fs_ai,
+            system_program_ai,
+            program_id,
+            FEE_SHARE_SIZE,
+            fs_seeds,
+        )?;
+        0
+    };
+
+    let cfg = FeeSharingConfig {
+        pool: *pool_ai.key,
+        creator: *creator.key,
+        num_shares: args.num_shares,
+        shares: args.shares,
+        total_distributed,
+        bump: fs_bump,
+        vault_bump,
+        pad: [0u8; 3],
+    };
+    cfg.pack(&mut fs_ai.data.borrow_mut())?;
+
+    solana_program::msg!(
+        "PQ_FEE_SHARE_SET:{}:{}:{}",
+        pool_ai.key,
+        creator.key,
+        args.num_shares
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 15 - DistributeSharedCreatorFees (permissionless crank)
+// ---------------------------------------------------------------------------
+
+#[inline(never)]
+fn distribute_shared_creator_fees(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    parse_distribute_shared_creator_fees(rest)?;
+
+    let fs_ai = account(accounts, 0)?;
+    let vault_ai = account(accounts, 1)?;
+    let system_program_ai = account(accounts, 2)?;
+    require_system_program(system_program_ai)?;
+
+    if fs_ai.owner != program_id {
+        return Err(EdgeAmmError::BadFeeSharingConfig.into());
+    }
+    let mut cfg = FeeSharingConfig::unpack(&fs_ai.data.borrow())
+        .map_err(|_| EdgeAmmError::BadFeeSharingConfig)?;
+    let (expected_fs, fs_bump) = fee_sharing_pda(program_id, &cfg.pool);
+    if fs_ai.key != &expected_fs || cfg.bump != fs_bump {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    let num_shares = cfg.num_shares as usize;
+    if num_shares == 0 || num_shares > MAX_FEE_SHARES {
+        return Err(EdgeAmmError::BadFeeSharingConfig.into());
+    }
+
+    let (expected_vault, vault_bump) = pool_creator_vault_pda(program_id, &cfg.pool);
+    if vault_ai.key != &expected_vault || cfg.vault_bump != vault_bump {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    if vault_ai.owner != &system_program::ID || !vault_ai.data_is_empty() {
+        return Err(EdgeAmmError::InvalidVault.into());
+    }
+
+    let total = vault_ai.lamports();
+    if total == 0 {
+        return Err(EdgeAmmError::InsufficientVault.into());
+    }
+
+    // Validate all trailing recipient accounts match config order and are writable.
+    if accounts.len() < 3 + num_shares {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    for i in 0..num_shares {
+        let recipient = account(accounts, 3 + i)?;
+        if recipient.key != &cfg.shares[i].recipient {
+            return Err(EdgeAmmError::BadFeeSharingConfig.into());
+        }
+        if !recipient.is_writable {
+            return Err(EdgeAmmError::InvalidConfig.into());
+        }
+    }
+
+    let amounts = split_fee_shares(total, num_shares, &cfg.shares)?;
+    let vault_seeds: &[&[u8]] = &[POOL_CREATOR_VAULT_SEED, cfg.pool.as_ref(), &[vault_bump]];
+    for i in 0..num_shares {
+        if amounts[i] > 0 {
+            let recipient = account(accounts, 3 + i)?;
+            system_transfer(
+                vault_ai,
+                recipient,
+                system_program_ai,
+                amounts[i],
+                Some(vault_seeds),
+            )?;
+        }
+    }
+
+    cfg.total_distributed = cfg
+        .total_distributed
+        .checked_add(total)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    cfg.pack(&mut fs_ai.data.borrow_mut())?;
+
+    solana_program::msg!(
+        "PQ_FEE_SHARE_DISTRIBUTED:{}:{}:{}",
+        cfg.pool,
+        total,
+        num_shares
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 16 - AccrueOrClaimCashback (off-curve ML-DSA-44 safe)
+// ---------------------------------------------------------------------------
+
+#[inline(never)]
+fn accrue_or_claim_cashback(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_accrue_or_claim_cashback(rest)?;
+
+    if args.mode == 0 {
+        let funder = account(accounts, 0)?;
+        let trader = account(accounts, 1)?;
+        let cashback_ai = account(accounts, 2)?;
+        let system_program_ai = account(accounts, 3)?;
+
+        if !funder.is_signer {
+            return Err(EdgeAmmError::Unauthorized.into());
+        }
+        require_system_program(system_program_ai)?;
+
+        let (expected_cb, _cb_bump) = cashback_pda(program_id, trader.key);
+        if cashback_ai.key != &expected_cb {
+            return Err(EdgeAmmError::BadPda.into());
+        }
+        if cashback_ai.owner != &system_program::ID || !cashback_ai.data_is_empty() {
+            return Err(EdgeAmmError::InvalidVault.into());
+        }
+
+        system_transfer(
+            funder,
+            cashback_ai,
+            system_program_ai,
+            args.amount_lamports,
+            None,
+        )?;
+        solana_program::msg!(
+            "PQ_CASHBACK_ACCRUED:{}:{}",
+            trader.key,
+            args.amount_lamports
+        );
+    } else {
+        let trader = account(accounts, 0)?;
+        let cashback_ai = account(accounts, 1)?;
+        let system_program_ai = account(accounts, 2)?;
+
+        if !trader.is_signer {
+            return Err(EdgeAmmError::Unauthorized.into());
+        }
+        require_system_program(system_program_ai)?;
+
+        let (expected_cb, cb_bump) = cashback_pda(program_id, trader.key);
+        if cashback_ai.key != &expected_cb {
+            return Err(EdgeAmmError::BadPda.into());
+        }
+        if cashback_ai.owner != &system_program::ID || !cashback_ai.data_is_empty() {
+            return Err(EdgeAmmError::InvalidVault.into());
+        }
+
+        let lamports = cashback_ai.lamports();
+        if lamports == 0 {
+            return Err(EdgeAmmError::InsufficientVault.into());
+        }
+
+        let cb_seeds: &[&[u8]] = &[PQ_CASHBACK_SEED, trader.key.as_ref(), &[cb_bump]];
+        system_transfer(cashback_ai, trader, system_program_ai, lamports, Some(cb_seeds))?;
+        solana_program::msg!("PQ_CASHBACK_CLAIMED:{}:{}", trader.key, lamports);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 17 - ConfigureBlock0Tax (anti-sniper burn tax within created_slot + 2)
+// ---------------------------------------------------------------------------
+
+#[inline(never)]
+fn configure_block0_tax(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_configure_block0_tax(rest)?;
+
+    let creator = account(accounts, 0)?;
+    let pool_ai = account(accounts, 1)?;
+    let b0_ai = account(accounts, 2)?;
+    let system_program_ai = account(accounts, 3)?;
+
+    if !creator.is_signer {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+    require_system_program(system_program_ai)?;
+
+    let (pool_creator, created_slot) = load_pool_creator_and_slot(program_id, pool_ai)?;
+    if pool_creator != *creator.key {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+
+    let slot = Clock::get()?.slot;
+    if slot > created_slot.saturating_add(BLOCK0_CONFIG_GRACE_SLOTS) {
+        return Err(EdgeAmmError::Block0WindowExpired.into());
+    }
+
+    let (expected_b0, b0_bump) = block0_tax_pda(program_id, pool_ai.key);
+    if b0_ai.key != &expected_b0 {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+
+    if b0_ai.owner == program_id && !b0_ai.data_is_empty() {
+        let existing = Block0TaxConfig::unpack(&b0_ai.data.borrow())
+            .map_err(|_| EdgeAmmError::InvalidBlock0Tax)?;
+        if existing.bump != b0_bump || existing.pool != *pool_ai.key {
+            return Err(EdgeAmmError::InvalidBlock0Tax.into());
+        }
+    } else {
+        let b0_seeds: &[&[u8]] = &[PQ_BLOCK0_TAX_SEED, pool_ai.key.as_ref(), &[b0_bump]];
+        create_program_account_signed(
+            creator,
+            b0_ai,
+            system_program_ai,
+            program_id,
+            BLOCK0_TAX_SIZE,
+            b0_seeds,
+        )?;
+    }
+
+    let cfg = Block0TaxConfig {
+        pool: *pool_ai.key,
+        extra_burn_bps: args.extra_burn_bps,
+        window_slots: args.window_slots,
+        created_slot,
+        bump: b0_bump,
+        reserved: [0u8; 12],
+    };
+    cfg.pack(&mut b0_ai.data.borrow_mut())?;
+
+    solana_program::msg!(
+        "PQ_BLOCK0_TAX_SET:{}:{}:{}",
+        pool_ai.key,
+        args.extra_burn_bps,
+        args.window_slots
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
 
@@ -3670,6 +4147,122 @@ mod tests {
         assert!(!parse_amm_swap(&sw).unwrap().is_buy);
         sw[0] = 2;
         assert!(parse_amm_swap(&sw).is_err());
+    }
+
+    #[test]
+    fn parse_tags_14_to_17_valid_and_reject_invalid() {
+        // Tag 14: SetCreatorFeeSharing
+        let r1 = Pubkey::new_from_array([1u8; 32]);
+        let r2 = Pubkey::new_from_array([2u8; 32]);
+        let mut fs = vec![2u8];
+        fs.extend_from_slice(r1.as_ref());
+        fs.extend_from_slice(&6_000u16.to_le_bytes());
+        fs.extend_from_slice(r2.as_ref());
+        fs.extend_from_slice(&4_000u16.to_le_bytes());
+        let parsed_fs = parse_set_creator_fee_sharing(&fs).unwrap();
+        assert_eq!(parsed_fs.num_shares, 2);
+        assert_eq!(parsed_fs.shares[0].recipient, r1);
+        assert_eq!(parsed_fs.shares[0].share_bps, 6_000);
+        assert_eq!(parsed_fs.shares[1].recipient, r2);
+        assert_eq!(parsed_fs.shares[1].share_bps, 4_000);
+
+        // Reject num_shares 0 or 6
+        assert_eq!(
+            parse_set_creator_fee_sharing(&[0u8]),
+            Err(EdgeAmmError::BadFeeSharingConfig.into())
+        );
+        assert_eq!(
+            parse_set_creator_fee_sharing(&[6u8]),
+            Err(EdgeAmmError::BadFeeSharingConfig.into())
+        );
+        // Reject default recipient
+        let mut bad_def = fs.clone();
+        bad_def[1..33].copy_from_slice(&[0u8; 32]);
+        assert_eq!(
+            parse_set_creator_fee_sharing(&bad_def),
+            Err(EdgeAmmError::BadFeeSharingConfig.into())
+        );
+        // Reject duplicate recipient
+        let mut bad_dup = fs.clone();
+        bad_dup[35..67].copy_from_slice(r1.as_ref());
+        assert_eq!(
+            parse_set_creator_fee_sharing(&bad_dup),
+            Err(EdgeAmmError::DuplicateFeeRecipient.into())
+        );
+        // Reject sum != 10_000
+        let mut bad_sum = fs.clone();
+        bad_sum[67..69].copy_from_slice(&3_999u16.to_le_bytes());
+        assert_eq!(
+            parse_set_creator_fee_sharing(&bad_sum),
+            Err(EdgeAmmError::InvalidFeeShareBps.into())
+        );
+        // Reject trailing byte
+        let mut extra = fs;
+        extra.push(0);
+        assert!(parse_set_creator_fee_sharing(&extra).is_err());
+
+        // Tag 15: DistributeSharedCreatorFees
+        assert_eq!(parse_distribute_shared_creator_fees(&[]), Ok(()));
+        assert!(parse_distribute_shared_creator_fees(&[1]).is_err());
+
+        // Tag 16: AccrueOrClaimCashback
+        let mut cb0 = vec![0u8];
+        cb0.extend_from_slice(&500_000_000u64.to_le_bytes());
+        assert_eq!(
+            parse_accrue_or_claim_cashback(&cb0).unwrap(),
+            AccrueOrClaimCashbackArgs {
+                mode: 0,
+                amount_lamports: 500_000_000,
+            }
+        );
+        let mut cb0_zero = vec![0u8];
+        cb0_zero.extend_from_slice(&0u64.to_le_bytes());
+        assert_eq!(
+            parse_accrue_or_claim_cashback(&cb0_zero),
+            Err(EdgeAmmError::InvalidAmount.into())
+        );
+        let mut cb1 = vec![1u8];
+        cb1.extend_from_slice(&0u64.to_le_bytes());
+        assert_eq!(
+            parse_accrue_or_claim_cashback(&cb1).unwrap(),
+            AccrueOrClaimCashbackArgs {
+                mode: 1,
+                amount_lamports: 0,
+            }
+        );
+        cb1[0] = 2;
+        assert_eq!(
+            parse_accrue_or_claim_cashback(&cb1),
+            Err(EdgeAmmError::InvalidInstruction.into())
+        );
+        assert!(parse_accrue_or_claim_cashback(&cb0[..8]).is_err());
+
+        // Tag 17: ConfigureBlock0Tax
+        let mut b0 = Vec::new();
+        b0.extend_from_slice(&5_000u16.to_le_bytes());
+        b0.push(10u8);
+        assert_eq!(
+            parse_configure_block0_tax(&b0).unwrap(),
+            ConfigureBlock0TaxArgs {
+                extra_burn_bps: 5_000,
+                window_slots: 10,
+            }
+        );
+        let mut b0_bad_bps = Vec::new();
+        b0_bad_bps.extend_from_slice(&5_001u16.to_le_bytes());
+        b0_bad_bps.push(10u8);
+        assert_eq!(
+            parse_configure_block0_tax(&b0_bad_bps),
+            Err(EdgeAmmError::InvalidBlock0Tax.into())
+        );
+        let mut b0_bad_win = Vec::new();
+        b0_bad_win.extend_from_slice(&1_000u16.to_le_bytes());
+        b0_bad_win.push(11u8);
+        assert_eq!(
+            parse_configure_block0_tax(&b0_bad_win),
+            Err(EdgeAmmError::InvalidBlock0Tax.into())
+        );
+        assert!(parse_configure_block0_tax(&b0[..2]).is_err());
     }
 }
 

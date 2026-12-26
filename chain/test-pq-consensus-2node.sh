@@ -14,10 +14,10 @@
 #   returns with valid ML-DSA-44 finality votes, at which point rooting resumes!
 set -euo pipefail
 
-AGAVE_BIN="${1:-${AGAVE_BIN:-agave-validator}}"
-GENESIS_BIN="${GENESIS_BIN:-solana-genesis}"
-KEYGEN_BIN="${KEYGEN_BIN:-solana-keygen}"
-DEACTIVATE_FILE="${DEACTIVATE_FILE:-./chain/deactivate.txt}"
+AGAVE_BIN="${1:-/var/lib/edgenet-l1/pqsol-agave-target/release/agave-validator}"
+GENESIS_BIN="/var/lib/edgenet-l1/bin/solana-genesis"
+KEYGEN_BIN="/var/lib/edgenet-l1/bin/solana-keygen"
+DEACTIVATE_FILE="./chain/deactivate.txt"
 
 [[ -x "$AGAVE_BIN" ]] || { echo "missing $AGAVE_BIN" >&2; exit 1; }
 

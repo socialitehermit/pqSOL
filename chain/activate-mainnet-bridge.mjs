@@ -16,13 +16,13 @@
  * 1. Verifies the 2-of-2 Solana Mainnet SPL multisig & vault ATA on Mainnet RPC.
  * 2. Sends 2-of-2 ML-DSA-44 SIMD-0759 V2 signed edge-bridge::UpdateConfig on PQSOL L1
  *    pinning mainnet_mint, max_release_lamports, max_return_lamports, paused=0.
- * 3. Updates /opt/pqsol/deploy.json and /etc/edgenet/edgenet-{web,cosigner}.env
+ * 3. Updates ./deploy.json and /etc/edgenet/edgenet-{web,cosigner}.env
  *    with SIMULATE_MAINNET=false and the pinned Mainnet identifiers.
  */
 import fs from "node:fs";
 import { createRequire } from "node:module";
 
-const require = createRequire("/opt/pqsol/backend/package.json");
+const require = createRequire("./backend/package.json");
 const { Connection, Keypair, PublicKey } = require("@solana/web3.js");
 const { getAccount, getMint, getMultisig } = require("@solana/spl-token");
 import { buildUpdateConfigInstruction, decodeBridgeConfig, deriveBridgeConfigPda } from "../backend/src/programs.js";
@@ -151,7 +151,7 @@ async function main() {
   const maxReturnLamports = BigInt(args["max-return-edge"] || "1000000") * 1_000_000_000n;
   const domain = args.domain ? String(args.domain).replace(/^https?:\/\//, "").replace(/\/+$/, "") : "";
 
-  const deployPath = "/opt/pqsol/deploy.json";
+  const deployPath = "./deploy.json";
   const deploy = JSON.parse(fs.readFileSync(deployPath, "utf8"));
   const bridgeProgramId = new PublicKey(deploy.bridgeProgramId);
   const authorityPqPath =

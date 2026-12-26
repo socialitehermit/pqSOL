@@ -4,7 +4,9 @@
 //! exercised directly in unit tests and reused for `CreateMarket`'s optional
 //! initial buy.
 
-use crate::state::{AmmPool, MarketConfig, Pool, BPS_DENOMINATOR, MINIMUM_LIQUIDITY};
+use crate::state::{
+    AmmPool, FeeShare, MarketConfig, Pool, BPS_DENOMINATOR, MAX_FEE_SHARES, MINIMUM_LIQUIDITY,
+};
 use crate::EdgeAmmError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -567,6 +569,44 @@ pub fn amm_sell_quote(
     })
 }
 
+/// Splits `total_lamports` across `num_shares` recipients in proportion to
+/// `share_bps` (sum must equal 10_000), giving any rounding dust to recipient 0
+/// so the payout always sums to `total_lamports` and empties the vault to 0.
+pub fn split_fee_shares(
+    total_lamports: u64,
+    num_shares: usize,
+    shares: &[FeeShare; MAX_FEE_SHARES],
+) -> Result<[u64; MAX_FEE_SHARES], EdgeAmmError> {
+    if num_shares == 0 || num_shares > MAX_FEE_SHARES {
+        return Err(EdgeAmmError::BadFeeSharingConfig);
+    }
+    let mut sum_bps: u32 = 0;
+    for s in &shares[..num_shares] {
+        sum_bps = sum_bps
+            .checked_add(s.share_bps as u32)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+    }
+    if sum_bps != BPS_DENOMINATOR as u32 {
+        return Err(EdgeAmmError::InvalidFeeShareBps);
+    }
+    let mut amounts = [0u64; MAX_FEE_SHARES];
+    let mut distributed: u64 = 0;
+    for i in 0..num_shares {
+        let amt = bps_of(total_lamports, shares[i].share_bps)?;
+        amounts[i] = amt;
+        distributed = distributed
+            .checked_add(amt)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+    }
+    let dust = total_lamports
+        .checked_sub(distributed)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    amounts[0] = amounts[0]
+        .checked_add(dust)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    Ok(amounts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1085,6 +1125,51 @@ mod tests {
         assert!(hop2.amount_out > 0);
         // Hop1 out funds Hop2 exactly: protocol + lp + net == hop1.amount_out.
         assert_eq!(hop2.burn_fee + hop2.treasury_fee + hop2.vault_edge_delta, hop1.amount_out);
+    }
+
+    #[test]
+    fn fee_share_split_assigns_rounding_dust_to_first_recipient() {
+        let mut shares = [FeeShare::default(); MAX_FEE_SHARES];
+        shares[0] = FeeShare {
+            recipient: solana_program::pubkey::Pubkey::new_from_array([1u8; 32]),
+            share_bps: 3_334,
+        };
+        shares[1] = FeeShare {
+            recipient: solana_program::pubkey::Pubkey::new_from_array([2u8; 32]),
+            share_bps: 3_333,
+        };
+        shares[2] = FeeShare {
+            recipient: solana_program::pubkey::Pubkey::new_from_array([3u8; 32]),
+            share_bps: 3_333,
+        };
+        let amounts = split_fee_shares(10_001, 3, &shares).unwrap();
+        assert_eq!(amounts[0] + amounts[1] + amounts[2], 10_001);
+        assert_eq!(amounts[1], 3_333);
+        assert_eq!(amounts[2], 3_333);
+        assert_eq!(amounts[0], 3_335); // 3334 + 1 rounding dust
+        assert_eq!(amounts[3], 0);
+        assert_eq!(amounts[4], 0);
+
+        // Single recipient gets 100%
+        shares[0].share_bps = 10_000;
+        let single = split_fee_shares(7, 1, &shares).unwrap();
+        assert_eq!(single, [7, 0, 0, 0, 0]);
+
+        // Bad sum rejected
+        shares[0].share_bps = 9_999;
+        assert_eq!(
+            split_fee_shares(100, 1, &shares),
+            Err(EdgeAmmError::InvalidFeeShareBps)
+        );
+        // Zero or >5 shares rejected
+        assert_eq!(
+            split_fee_shares(100, 0, &shares),
+            Err(EdgeAmmError::BadFeeSharingConfig)
+        );
+        assert_eq!(
+            split_fee_shares(100, 6, &shares),
+            Err(EdgeAmmError::BadFeeSharingConfig)
+        );
     }
 }
 

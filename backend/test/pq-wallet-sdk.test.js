@@ -1,13 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import vm from "node:vm";
 import express from "express";
-import { Keypair, PublicKey } from "@solana/web3.js";
+import {
+  Keypair,
+  PublicKey,
+  SystemProgram,
+  TransactionMessage,
+  VersionedTransaction,
+} from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import {
   ML_DSA_44_PUBLIC_KEY_BYTES,
   ML_DSA_44_SEED_BYTES,
   base58Encode,
+  buildSignedV2Transaction,
   deriveMlDsa44Keypair,
 } from "../src/pq.js";
 import {
@@ -435,6 +443,184 @@ test("Express router serves /api/wallet/portfolio/:address and /api/wallet/hd-sp
     assert.equal(specJson.keySizes.typedSignatureBytes, 3734);
     assert.equal(specJson.migrationCompanion.scheme, "ed25519");
     assert.equal(specJson.migrationCompanion.pathTemplate, "m/44'/501'/{accountIndex}'/0'");
+  } finally {
+    await srv.close();
+  }
+});
+
+test("POST /api/wallet/simulate-preview returns Phantom-style pre-sign preview with exact balance diff & warnings", async () => {
+  const signer = deriveMlDsa44Keypair(Buffer.alloc(32, 0xb1));
+  const recipient = Keypair.generate().publicKey;
+  const blockhash = base58Encode(Buffer.alloc(32, 0x33));
+
+  const signedV2 = buildSignedV2Transaction({
+    feePayer: signer.address,
+    recentBlockhash: blockhash,
+    instructions: [
+      SystemProgram.transfer({
+        fromPubkey: signer.address,
+        toPubkey: recipient,
+        lamports: 15_000_000_000,
+      }),
+    ],
+    signers: [signer],
+  });
+  const wireBase64 = Buffer.from(signedV2.wireBytes).toString("base64");
+
+  const mockRpc = {
+    async getMultipleAccountsInfo(keys) {
+      return keys.map((k) => {
+        if (k.equals(signer.address)) return { lamports: 20_000_000_000 };
+        if (k.equals(recipient)) return { lamports: 1_000_000_000 };
+        return { lamports: 0 };
+      });
+    },
+    async simulateTransaction(_b64, opts) {
+      assert.equal(opts.encoding, "base64");
+      assert.equal(opts.replaceRecentBlockhash, true);
+      const accounts = opts.accounts.addresses.map((addr) => {
+        if (addr === signer.address.toBase58()) return { lamports: 4_999_995_000 };
+        if (addr === recipient.toBase58()) return { lamports: 16_000_000_000 };
+        return { lamports: 0 };
+      });
+      return {
+        value: {
+          err: null,
+          unitsConsumed: 450,
+          logs: ["Program 11111111111111111111111111111111 invoke [1]", "Program 11111111111111111111111111111111 success"],
+          accounts,
+        },
+      };
+    },
+  };
+
+  const srv = await startServer(createPqWalletRouter({ rpc: mockRpc }));
+  try {
+    // Valid V2 ML-DSA-44 preview
+    const res = await fetch(`${srv.url}/api/wallet/simulate-preview`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        wireBase64,
+        feePayer: signer.address.toBase58(),
+        trackedAccounts: [recipient.toBase58()],
+      }),
+    });
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.ok, true);
+    assert.equal(json.err, null);
+    assert.equal(json.wireBytes, signedV2.wireBytes.length);
+    assert.equal(json.shredsUsed, Math.ceil(signedV2.wireBytes.length / 1228));
+    assert.equal(json.fitsV2Cap, true);
+    assert.equal(json.mlDsaSigners, 1);
+    assert.equal(json.computeUnits, 450);
+    assert.equal(json.logs.length, 2);
+
+    const fpDiff = json.balanceChanges.find((b) => b.address === signer.address.toBase58());
+    const recDiff = json.balanceChanges.find((b) => b.address === recipient.toBase58());
+    assert.deepEqual(fpDiff, {
+      address: signer.address.toBase58(),
+      beforeLamports: "20000000000",
+      afterLamports: "4999995000",
+      deltaLamports: "-15000005000",
+    });
+    assert.deepEqual(recDiff, {
+      address: recipient.toBase58(),
+      beforeLamports: "1000000000",
+      afterLamports: "16000000000",
+      deltaLamports: "15000000000",
+    });
+    assert.equal(json.programsTouched[0].program, "System");
+    assert.ok(json.warnings.some((w) => w.includes("Large outbound balance change")));
+
+    // V0 VersionedTransaction wire bytes also supported
+    const kp = Keypair.generate();
+    const v0Msg = new TransactionMessage({
+      payerKey: kp.publicKey,
+      recentBlockhash: blockhash,
+      instructions: [
+        SystemProgram.transfer({
+          fromPubkey: kp.publicKey,
+          toPubkey: recipient,
+          lamports: 1_000,
+        }),
+      ],
+    }).compileToV0Message();
+    const v0Tx = new VersionedTransaction(v0Msg);
+    v0Tx.sign([kp]);
+    const v0Res = await fetch(`${srv.url}/api/wallet/simulate-preview`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        wireBase64: Buffer.from(v0Tx.serialize()).toString("base64"),
+      }),
+    });
+    assert.equal(v0Res.status, 200);
+    const v0Json = await v0Res.json();
+    assert.equal(v0Json.mlDsaSigners, 0);
+    assert.equal(v0Json.fitsV2Cap, true);
+
+    // Missing wireBase64 -> 400
+    const badRes = await fetch(`${srv.url}/api/wallet/simulate-preview`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(badRes.status, 400);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("GET /api/wallet/provider-sdk.js serves zero-dependency window.pqsol SDK with events", async () => {
+  const srv = await startServer(createPqWalletRouter({ rpc: {} }));
+  try {
+    const res = await fetch(`${srv.url}/api/wallet/provider-sdk.js`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type") || "", /application\/javascript/);
+    const code = await res.text();
+
+    // Execute inside isolated browser-like VM sandbox
+    const fakeWindow = {
+      __pqsolBridge: {
+        connect: async () => ({ publicKey: "PQADDR111", accounts: ["PQADDR111"] }),
+        disconnect: async () => {},
+        getAccounts: async () => ["PQADDR111"],
+        signTransaction: async (tx) => ({ signed: tx }),
+        signAndSendTransaction: async (tx) => ({ signature: "SIG111", tx }),
+        signMessage: async (msg) => ({ signature: `MSG:${msg}` }),
+      },
+      dispatchEvent() {},
+      CustomEvent: class CustomEvent {
+        constructor(name, init) {
+          this.name = name;
+          this.detail = init?.detail;
+        }
+      },
+    };
+    fakeWindow.window = fakeWindow;
+    vm.runInNewContext(code, fakeWindow);
+
+    const pqsol = fakeWindow.pqsol;
+    assert.ok(pqsol);
+    assert.equal(pqsol.isPQSol, true);
+
+    const seenEvents = [];
+    pqsol.on("accountChanged", (pk) => seenEvents.push(pk));
+
+    const connected = await pqsol.connect();
+    assert.equal(connected.publicKey, "PQADDR111");
+    assert.equal(pqsol.isConnected, true);
+    assert.deepEqual(await pqsol.getAccounts(), ["PQADDR111"]);
+    assert.deepEqual(await pqsol.signTransaction("tx1"), { signed: "tx1" });
+    assert.deepEqual(await pqsol.signAndSendTransaction("tx2"), { signature: "SIG111", tx: "tx2" });
+    assert.deepEqual(await pqsol.signMessage("hello"), { signature: "MSG:hello" });
+    assert.equal(typeof pqsol.simulatePreview, "function");
+
+    await pqsol.disconnect();
+    assert.equal(pqsol.isConnected, false);
+    assert.deepEqual(seenEvents, ["PQADDR111", null]);
   } finally {
     await srv.close();
   }

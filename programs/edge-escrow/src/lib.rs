@@ -30,15 +30,17 @@ use solana_program::{
     sysvar::Sysvar,
 };
 
+pub mod airdrop;
 pub mod state;
 pub mod streams;
+pub use airdrop::{TAG_CLAIM_AIRDROP, TAG_CLAWBACK_AIRDROP, TAG_CREATE_AIRDROP};
 use state::{
     escrow_pda, vault_pda, EscrowAccount, ESCROW_SEED, ESCROW_SIZE, MAX_MEMO_LEN, STATUS_CANCELLED,
     STATUS_CLAIMED, STATUS_LOCKED, VAULT_SEED,
 };
 pub use streams::{
-    TAG_CANCEL_STREAM, TAG_CREATE_STREAM, TAG_TOGGLE_PAUSE_STREAM, TAG_TOPUP_STREAM,
-    TAG_TRANSFER_STREAM, TAG_WITHDRAW_STREAM,
+    TAG_CANCEL_STREAM, TAG_CRANK_WITHDRAW_STREAM, TAG_CREATE_STREAM, TAG_TOGGLE_PAUSE_STREAM,
+    TAG_TOPUP_STREAM, TAG_TRANSFER_STREAM, TAG_WITHDRAW_STREAM,
 };
 
 pub const TAG_CREATE_SCHEDULE: u8 = 0;
@@ -71,6 +73,15 @@ pub enum EdgeEscrowError {
     NothingWithdrawable = 6220,
     AmountExceedsWithdrawable = 6221,
     SelfTransfer = 6222,
+    AutoWithdrawNotEnabled = 6223,
+    AirdropNotStarted = 6224,
+    AirdropEnded = 6225,
+    AirdropAlreadyClawedBack = 6226,
+    AirdropClawbackTooEarly = 6227,
+    InvalidMerkleProof = 6228,
+    ProofTooLong = 6229,
+    AirdropCapExceeded = 6230,
+    AlreadyClaimed = 6231,
 }
 
 impl From<EdgeEscrowError> for ProgramError {
@@ -99,6 +110,10 @@ pub fn process_instruction(
         TAG_TRANSFER_STREAM => streams::transfer_stream(program_id, accounts, rest),
         TAG_TOPUP_STREAM => streams::topup_stream(program_id, accounts, rest),
         TAG_TOGGLE_PAUSE_STREAM => streams::toggle_pause_stream(program_id, accounts, rest),
+        TAG_CRANK_WITHDRAW_STREAM => streams::crank_withdraw_stream(program_id, accounts, rest),
+        TAG_CREATE_AIRDROP => airdrop::create_airdrop(program_id, accounts, rest),
+        TAG_CLAIM_AIRDROP => airdrop::claim_airdrop(program_id, accounts, rest),
+        TAG_CLAWBACK_AIRDROP => airdrop::clawback_airdrop(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -1070,7 +1085,7 @@ mod tests {
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(
-            process_instruction(&program_id(), &[], &[9u8]),
+            process_instruction(&program_id(), &[], &[13u8]),
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(require_empty_rest(&[]), Ok(()));

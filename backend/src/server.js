@@ -56,16 +56,29 @@ import { createSchedulesService } from "./schedules.js";
 import { createNamesService } from "./names.js";
 import { createStakingService, STAKE_PROGRAM_ID } from "./staking.js";
 import { createPumpPqRouter } from "./pump-pq.js";
+import {
+  createPumpCalloutsHub,
+  createPumpSocialRouter,
+} from "./pump-social.js";
 import { createSquadsRouter } from "./squads.js";
 import { createStreamsRouter } from "./streams.js";
 import { createSnsPqRouter } from "./sns-pq.js";
 import { createStakePoolRouter } from "./stake-pool.js";
-import { createPqMetricsRouter } from "./pq-metrics.js";
+import {
+  attachPqFirehoseWs,
+  createPqMetricsRouter,
+} from "./pq-metrics.js";
 import { createPqWalletRouter } from "./pq-wallet-sdk.js";
 import { createRpcProxyRouter } from "./rpc-proxy.js";
 import { attachRpcWsProxy } from "./ws-proxy.js";
 import { createRateLimit } from "./rate-limit.js";
-import { createConnection, httpError, readTextCapped, wrap } from "./util.js";
+import {
+  createConnection,
+  httpError,
+  readTextCapped,
+  withAgave5ProgramAccounts,
+  wrap,
+} from "./util.js";
 
 const WEB_PAGES = new Map([
   ["/", "index.html"],
@@ -92,6 +105,8 @@ const WEB_PAGES = new Map([
   ["/docs.html", "docs.html"],
   ["/names", "names.html"],
   ["/names.html", "names.html"],
+  ["/stake", "stake.html"],
+  ["/stake.html", "stake.html"],
 ]);
 
 const SUBDOMAIN_ROOT_PAGE = new Map([
@@ -100,7 +115,7 @@ const SUBDOMAIN_ROOT_PAGE = new Map([
   ["locus", "launchpad.html"],
   ["basis", "markets.html"],
   ["latch", "schedules.html"],
-  ["stake", "wallet.html"],
+  ["stake", "stake.html"],
   ["pqns", "names.html"],
   ["pqscan", "explorer.html"],
   ["pqnode", "network.html"],
@@ -830,10 +845,13 @@ export function createApp(options = {}) {
 
   const pqSuiteRpc =
     options.pqSuiteConnection ??
-    createConnection(rpcUrl, {
-      commitment: "confirmed",
-      timeoutMs: rpcTimeoutMs,
-    });
+    withAgave5ProgramAccounts(
+      createConnection(rpcUrl, {
+        commitment: "confirmed",
+        timeoutMs: rpcTimeoutMs,
+      }),
+      { timeoutMs: rpcTimeoutMs },
+    );
   const pqProgramIds = {
     bridge: resolveBridgeProgramId() || undefined,
     amm: resolveAmmProgramId() || undefined,
@@ -844,6 +862,11 @@ export function createApp(options = {}) {
     mainnetVault: MAINNET_PQ_VAULT_PROGRAM_ID || undefined,
   };
   const pqSuiteDb = options.initDb !== false ? getDb() : options.db ?? null;
+  const pumpCalloutsHub =
+    options.pumpCalloutsHub ?? createPumpCalloutsHub({ db: pqSuiteDb });
+  app.locals.pumpCalloutsHub = pumpCalloutsHub;
+  app.locals.pqSuiteRpc = pqSuiteRpc;
+  app.locals.pqProgramIds = pqProgramIds;
 
   app.use(
     createPumpPqRouter({
@@ -853,9 +876,20 @@ export function createApp(options = {}) {
     }),
   );
   app.use(
+    createPumpSocialRouter({
+      rpc: pqSuiteRpc,
+      db: pqSuiteDb,
+      ammProgramId: pqProgramIds.amm,
+      namesProgramId: pqProgramIds.names,
+      calloutsHub: pumpCalloutsHub,
+      listMarkets: async () => (await markets.getMarkets()).markets,
+    }),
+  );
+  app.use(
     createSquadsRouter({
       rpc: pqSuiteRpc,
       programId: pqProgramIds.squads,
+      db: pqSuiteDb,
     }),
   );
   app.use(
@@ -881,6 +915,7 @@ export function createApp(options = {}) {
     createPqMetricsRouter({
       rpc: pqSuiteRpc,
       programIds: pqProgramIds,
+      db: pqSuiteDb,
     }),
   );
   app.use(
@@ -1040,7 +1075,15 @@ if (isMain) {
     );
     app.locals.explorer?.syncPqArchive?.().catch(() => {});
   });
-  const wsProxy = attachRpcWsProxy(server, { upstreamWsUrl });
+  const wsProxy = attachRpcWsProxy(server, {
+    upstreamWsUrl,
+    ignorePaths: ["/ws/pump", "/ws/explorer"],
+  });
+  const pumpWs = app.locals.pumpCalloutsHub?.attachPumpCalloutsWs?.(server);
+  const explorerFirehoseWs = attachPqFirehoseWs(server, {
+    rpc: app.locals.pqSuiteRpc,
+    programIds: app.locals.pqProgramIds,
+  });
   const archiveTimer = setInterval(() => {
     app.locals.explorer?.syncPqArchive?.().catch(() => {});
   }, 60_000);
@@ -1050,6 +1093,8 @@ if (isMain) {
     txArchiver?.stop?.();
     clearInterval(archiveTimer);
     wsProxy?.closeAll?.();
+    pumpWs?.close?.();
+    explorerFirehoseWs?.close?.();
     server.close(() => {
       closeDb();
       process.exit(0);

@@ -6,6 +6,7 @@ import {
   base58Encode,
   isValidEdgenetTxSig,
   normalizeRpcTransaction,
+  withAgave5ProgramAccounts,
 } from "../src/util.js";
 import { inspectReturnToMainnetTransaction } from "../src/bridge.js";
 import {
@@ -88,4 +89,73 @@ test("normalizeRpcTransaction decodes raw V2 ReturnToMainnet JSON-RPC response f
   assert.equal(parsed.mainnetRecipient, recipient.toBase58());
   assert.equal(parsed.user, user.toBase58());
   assert.equal(parsed.splRaw, amountLamports / 1000n);
+});
+
+test("withAgave5ProgramAccounts falls back on -32601 Method not found, filters memcmp/dataSize, and caches seen sigs", async () => {
+  const programId = Keypair.generate().publicKey;
+  const matchingPda = Keypair.generate().publicKey;
+  const wrongDiscPda = Keypair.generate().publicKey;
+  const foreignAcct = Keypair.generate().publicKey;
+  const disc = Buffer.from("PQLST001", "ascii");
+  const matchingData = Buffer.concat([disc, Buffer.alloc(96, 0xaa)]);
+  const wrongDiscData = Buffer.concat([Buffer.from("PQOFR001", "ascii"), Buffer.alloc(96, 0xbb)]);
+
+  let gpaCalls = 0;
+  let txFetchCalls = 0;
+  const mockConn = {
+    async getProgramAccounts() {
+      gpaCalls += 1;
+      throw new Error("failed to get accounts owned by program: Method not found (-32601)");
+    },
+    async getSignaturesForAddress() {
+      return [{ signature: "ab".repeat(32), err: null }];
+    },
+    async getTransaction() {
+      txFetchCalls += 1;
+      return {
+        version: 2,
+        transaction: {
+          message: {
+            accountKeys: [
+              matchingPda.toBase58(),
+              wrongDiscPda.toBase58(),
+              foreignAcct.toBase58(),
+              programId.toBase58(),
+            ],
+            instructions: [],
+          },
+        },
+      };
+    },
+    async getMultipleAccountsInfo(keys) {
+      return keys.map((k) => {
+        const s = k.toBase58();
+        if (s === matchingPda.toBase58()) return { owner: programId, data: matchingData, lamports: 1000 };
+        if (s === wrongDiscPda.toBase58()) return { owner: programId, data: wrongDiscData, lamports: 1000 };
+        if (s === foreignAcct.toBase58()) return { owner: SystemProgram.programId, data: matchingData, lamports: 1000 };
+        return null;
+      });
+    },
+  };
+
+  withAgave5ProgramAccounts(mockConn);
+
+  const res1 = await mockConn.getProgramAccounts(programId, {
+    filters: [
+      { dataSize: 104 },
+      { memcmp: { offset: 0, bytes: base58Encode(disc) } },
+    ],
+  });
+  assert.equal(res1.length, 1);
+  assert.equal(res1[0].pubkey.toBase58(), matchingPda.toBase58());
+  assert.equal(gpaCalls, 1);
+  assert.equal(txFetchCalls, 1);
+
+  // Second call skips native getProgramAccounts (remembered -32601) and skips already-seen sigs.
+  const res2 = await mockConn.getProgramAccounts(programId, {
+    filters: [{ memcmp: { offset: 0, bytes: base58Encode(disc) } }],
+  });
+  assert.equal(res2.length, 1);
+  assert.equal(gpaCalls, 1);
+  assert.equal(txFetchCalls, 1);
 });
