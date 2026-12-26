@@ -607,6 +607,49 @@ pub fn split_fee_shares(
     Ok(amounts)
 }
 
+/// Computes the extra Block-0 anti-sniper burn fee (100% routed to BurnSink)
+/// when `current_slot <= created_slot + window_slots`, else `0`.
+pub fn compute_block0_extra_burn(
+    gross_amount: u64,
+    extra_burn_bps: u16,
+    window_slots: u8,
+    created_slot: u64,
+    current_slot: u64,
+) -> Result<u64, EdgeAmmError> {
+    if extra_burn_bps == 0 || window_slots == 0 || gross_amount == 0 {
+        return Ok(0);
+    }
+    if current_slot > created_slot.saturating_add(window_slots as u64) {
+        return Ok(0);
+    }
+    bps_of(gross_amount, extra_burn_bps)
+}
+
+/// Ensures crediting a 0-byte system vault never leaves it with a sub-rent-exempt
+/// dust balance (`1..rent_min-1` lamports). Exact `0` or `>= rent_min` are valid.
+pub fn check_vault_credit_rent_safe(
+    current_lamports: u64,
+    credit_lamports: u64,
+    rent_min: u64,
+) -> Result<(), EdgeAmmError> {
+    if credit_lamports == 0 {
+        return Ok(());
+    }
+    let next = current_lamports
+        .checked_add(credit_lamports)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    if next > 0 && next < rent_min {
+        return Err(EdgeAmmError::InsufficientVault);
+    }
+    Ok(())
+}
+
+/// Lamports withdrawable from a rent-seeded 0-byte system vault while keeping
+/// the `rent_min` floor intact.
+pub fn vault_withdrawable_above_rent(current_lamports: u64, rent_min: u64) -> u64 {
+    current_lamports.saturating_sub(rent_min)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1170,6 +1213,45 @@ mod tests {
             split_fee_shares(100, 6, &shares),
             Err(EdgeAmmError::BadFeeSharingConfig)
         );
+    }
+
+    #[test]
+    fn block0_sniper_burn_applies_only_inside_window() {
+        // Inside window: slot == created_slot and slot == created_slot + window_slots.
+        assert_eq!(compute_block0_extra_burn(10_000, 2_500, 3, 100, 100).unwrap(), 2_500);
+        assert_eq!(compute_block0_extra_burn(10_000, 2_500, 3, 100, 103).unwrap(), 2_500);
+        // After window: slot == created_slot + window_slots + 1 -> 0 tax.
+        assert_eq!(compute_block0_extra_burn(10_000, 2_500, 3, 100, 104).unwrap(), 0);
+        assert_eq!(compute_block0_extra_burn(10_000, 2_500, 3, 100, 999).unwrap(), 0);
+        // Disabled tax or zero window -> 0.
+        assert_eq!(compute_block0_extra_burn(10_000, 0, 3, 100, 100).unwrap(), 0);
+        assert_eq!(compute_block0_extra_burn(10_000, 2_500, 0, 100, 100).unwrap(), 0);
+        // Max 50% burn bps inside window.
+        assert_eq!(compute_block0_extra_burn(1_000_000, 5_000, 10, 50, 60).unwrap(), 500_000);
+    }
+
+    #[test]
+    fn vault_rent_safety_prevents_sub_rent_dust() {
+        let rent_min = 890_880;
+        // Zero credit is always fine.
+        assert_eq!(check_vault_credit_rent_safe(0, 0, rent_min), Ok(()));
+        // Crediting dust into an empty vault (1..rent_min-1) is rejected.
+        assert_eq!(
+            check_vault_credit_rent_safe(0, 1, rent_min),
+            Err(EdgeAmmError::InsufficientVault)
+        );
+        assert_eq!(
+            check_vault_credit_rent_safe(0, rent_min - 1, rent_min),
+            Err(EdgeAmmError::InsufficientVault)
+        );
+        // Crediting >= rent_min into an empty vault succeeds.
+        assert_eq!(check_vault_credit_rent_safe(0, rent_min, rent_min), Ok(()));
+        // Crediting dust into an already rent-seeded vault succeeds.
+        assert_eq!(check_vault_credit_rent_safe(rent_min, 1, rent_min), Ok(()));
+        // Withdrawable helper preserves the rent floor.
+        assert_eq!(vault_withdrawable_above_rent(0, rent_min), 0);
+        assert_eq!(vault_withdrawable_above_rent(rent_min, rent_min), 0);
+        assert_eq!(vault_withdrawable_above_rent(rent_min + 500, rent_min), 500);
     }
 }
 

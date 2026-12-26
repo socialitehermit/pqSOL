@@ -8,8 +8,8 @@
     ws: 'wss://pqsol.xyz/rpc',
     wsPump: 'wss://pqsol.xyz/ws/pump',
     wsExplorer: 'wss://pqsol.xyz/ws/explorer',
-    genesis: 'B9Ke5rZEThwaFjaWZZpZRwgYv3XDTo8tbaguQPeL7aC5',
-    shred: '38750',
+    genesis: 'DcnmpUPf8d6RdqLjJBGfykUMGJLgXpfTjgqp2oHRfm5m',
+    shred: '27408',
     entrypoint: 'pqsol.xyz:8201',
     knownVal: 'CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb',
     upgradeAuthority: '3yA5HzfPHnVWEURMf8TrtX51u6TabwhsUdP7Lc14Wmke',
@@ -297,7 +297,7 @@ const [address, bump] = PublicKey.findProgramAddressSync(
 
               <h2>Address-bound signing &amp; BLAKE3 transaction IDs</h2>
               <p>When an ML-DSA-44 key signs a V2 message, it passes its 32-byte PDA address as the FIPS-204 domain context. That binds the signature to one specific account address so it cannot be replayed elsewhere.</p>
-              <p>Unlike legacy Solana transactions (which used the first signature as the transaction ID), a V2 transaction ID is the Base58-encoded BLAKE3 hash of the unsigned message bytes:</p>
+              <p>Unlike legacy Solana transactions (which used the first signature as the transaction ID), a V2 transaction ID is the <strong>64-character lowercase hex</strong> BLAKE3 hash of the unsigned message bytes:</p>
               <pre data-lang="javascript">// 1. Expand 32-byte seed into an ML-DSA-44 keypair
 const xi = sha256(concat(utf8('solana-ml-dsa-44-key-derive-v1'), seed32));
 const { publicKey, secretKey } = ml_dsa44.keygen(xi);
@@ -311,8 +311,8 @@ const [address, bump] = PublicKey.findProgramAddressSync(
 // 3. Sign messageBytes with address bound as the FIPS-204 context
 const signature = ml_dsa44.sign(messageBytes, secretKey, address.toBytes());
 
-// 4. Compute the deterministic, non-malleable V2 transaction ID
-const txid = base58Encode(blake3(concat(utf8('solana-tx-message-v1'), messageBytes)));</pre>
+// 4. Compute the deterministic, non-malleable V2 transaction ID (64-char lowercase hex)
+const txid = bytesToHex(blake3(concat(utf8('solana-tx-message-v1'), messageBytes)));</pre>
               <p>Because the transaction ID depends only on the message bytes, you know the exact <code>txid</code> before signing even happens, and re-signing with fresh randomness produces the exact same ID.</p>
 
               <h2>Byte-by-byte wire format</h2>
@@ -367,7 +367,7 @@ const newMlDsa = deriveMlDsa44Keypair(seed32);
 const balance = await client.getBalance(oldEd25519.publicKey.toBase58());
 const { value } = await client.rpc('getLatestBlockhash', [{ commitment: 'confirmed' }]);
 
-// New ML-DSA-44 account pays the 5,000-lamport fee so the old wallet drains to 0
+// New ML-DSA-44 account pays the 0.1 PQSOL (100,000,000-lamport) flat fee per signature so the old wallet drains to 0
 const sweepIx = SystemProgram.transfer({
   fromPubkey: oldEd25519.publicKey,
   toPubkey: newMlDsa.address,
@@ -405,7 +405,7 @@ console.log('Migration finalized:', txid);</pre>
               <h2>How fees flow across the network</h2>
               <p>There are three distinct fee layers on PQSOL:</p>
               <ol>
-                <li><strong>Network transaction fees:</strong> Every transaction pays a base fee of <code>5,000</code> lamports (<code>0.000005 PQSOL</code>) per signature, plus any optional priority fee during congestion.</li>
+                <li><strong>Network transaction fees:</strong> Every transaction pays a flat base fee of <code>100,000,000</code> lamports (<strong><code>0.1 PQSOL</code></strong>) per signature, split <strong>50% protocol burn / 50% block producer</strong>, plus any optional priority fee during congestion.</li>
                 <li><strong>App-level 80 / 20 burn:</strong> Native DeFi and identity programs (LocusPad launches, BasisDEX swaps, and PQNS name registrations) split their fees on-chain: <strong>80%</strong> goes into <code>BurnSink</code> (an address with no withdrawal instruction, permanently removing those tokens from supply) and <strong>20%</strong> goes to the protocol treasury.</li>
                 <li><strong>Ecosystem Fee Loop (70 / 27 / 3):</strong> Protocol revenue streams into three public ML-DSA-44 pool wallets every epoch: <strong>70%</strong> to active validators and StakePQ delegators proportional to active stake, <strong>27%</strong> to ecosystem grants and bounties, and <strong>3%</strong> to core infrastructure operations.</li>
               </ol>
@@ -414,7 +414,7 @@ console.log('Migration finalized:', txid);</pre>
                 <table class="docs-table">
                   <thead><tr><th>Action</th><th>Fee</th><th>Destination</th></tr></thead>
                   <tbody>
-                    <tr><td>Standard transaction</td><td>0.000005 PQSOL per signature</td><td>Validator / network fee</td></tr>
+                    <tr><td>Standard transaction</td><td>0.1 PQSOL (100,000,000 lamports) flat per signature</td><td>50% protocol burn · 50% block producer</td></tr>
                     <tr><td>Launch a token (LocusPad)</td><td>1,000 PQSOL</td><td>800 PQSOL BurnSink · 200 PQSOL Treasury</td></tr>
                     <tr><td>Swap on BasisDEX</td><td>1.00% of trade volume</td><td>80% BurnSink · 20% Treasury</td></tr>
                     <tr><td>Register a .pq handle (PQNS)</td><td>500 PQSOL (5+ chars) · 2,500 PQSOL (1–4 chars)</td><td>80% BurnSink · 20% Treasury</td></tr>
@@ -518,7 +518,7 @@ invoke_signed(&amp;system_instruction::assign(target.key, program_id), &amp;[tar
                 <pre class="docs-rpc-lab-out" id="docsRpcOut">// Pick a method and click "Send Request" to query the live chain.</pre>
               </div>
 
-              <h2>Supported HTTP methods (37)</h2>
+              <h2>Supported direct HTTP methods (36)</h2>
               <p>The public proxy accepts standard read, simulation, and transaction submission calls while blocking admin and faucet methods. Each item in a batch counts as one rate-limit token, and responses return <code>X-RateLimit-Limit</code> and <code>X-RateLimit-Remaining</code> headers.</p>
               <div class="docs-table-wrap">
                 <table class="docs-table">
@@ -526,7 +526,7 @@ invoke_signed(&amp;system_instruction::assign(target.key, program_id), &amp;[tar
                   <tbody>
                     <tr><td><strong>Cluster &amp; health</strong></td><td><code>getHealth</code>, <code>getVersion</code>, <code>getGenesisHash</code>, <code>getIdentity</code>, <code>getClusterNodes</code>, <code>getVoteAccounts</code>, <code>getHighestSnapshotSlot</code>, <code>getSupply</code>, <code>getInflationRate</code>, <code>getEpochSchedule</code></td></tr>
                     <tr><td><strong>Blocks &amp; slots</strong></td><td><code>getSlot</code>, <code>getSlotLeader</code>, <code>getBlockHeight</code>, <code>getBlockTime</code>, <code>getTransactionCount</code>, <code>getEpochInfo</code>, <code>getBlock</code>, <code>getBlocks</code>, <code>getRecentPerformanceSamples</code></td></tr>
-                    <tr><td><strong>Accounts &amp; rent</strong></td><td><code>getBalance</code>, <code>getAccountInfo</code>, <code>getMultipleAccounts</code>, <code>getProgramAccounts</code>, <code>getMinimumBalanceForRentExemption</code></td></tr>
+                    <tr><td><strong>Accounts &amp; rent</strong></td><td><code>getBalance</code>, <code>getAccountInfo</code>, <code>getMultipleAccounts</code>, <code>getMinimumBalanceForRentExemption</code></td></tr>
                     <tr><td><strong>SPL tokens</strong></td><td><code>getTokenAccountBalance</code>, <code>getTokenAccountsByOwner</code>, <code>getTokenSupply</code>, <code>getTokenLargestAccounts</code></td></tr>
                     <tr><td><strong>Transactions &amp; fees</strong></td><td><code>getLatestBlockhash</code>, <code>isBlockhashValid</code>, <code>getSignaturesForAddress</code>, <code>getSignatureStatuses</code>, <code>getTransaction</code>, <code>getRecentPrioritizationFees</code>, <code>getFeeForMessage</code>, <code>simulateTransaction</code>, <code>sendTransaction</code></td></tr>
                   </tbody>
@@ -534,8 +534,8 @@ invoke_signed(&amp;system_instruction::assign(target.key, program_id), &amp;[tar
               </div>
 
               <div class="docs-callout is-warn">
-                <strong>Agave 5 note: <code>getProgramAccounts</code> removal &amp; indexing</strong>
-                Agave 5 removed the validator-side secondary account index required for native <code>getProgramAccounts</code> scans. PQSOL's backend wraps <code>getProgramAccounts</code> with an automatic fallback built on <code>getSignaturesForAddress(programId)</code> + transaction account discovery and SQLite indexing. For custom indexers and bots, prefer deterministic PDA derivations or <code>getSignaturesForAddress</code> over broad program scans.
+                <strong>Agave 5 note: <code>getProgramAccounts</code> removed (returns <code>-32601</code>)</strong>
+                Agave 5 removed validator-side <code>getProgramAccounts</code> secondary indexing — calling it directly on the validator returns JSON-RPC error <code>-32601</code>. For custom indexers and bots, derive deterministic PDAs or use <code>getSignaturesForAddress(programId)</code> combined with <code>getMultipleAccounts</code> (<code>getMultipleAccountsInfo</code> in <code>@solana/web3.js</code>). You can also query PQSOL's indexed REST endpoints directly (<code>/api/markets</code>, <code>/api/pump/pools</code>, <code>/api/squads/*</code>, <code>/api/streams/*</code>, <code>/api/sns/*</code>, <code>/api/stake-pool/*</code>, <code>/api/schedules</code>, <code>/api/names</code>).
               </div>
 
               <h2>Error codes</h2>
@@ -868,7 +868,7 @@ solana program deploy target/deploy/my_program.so --url ${C.rpc}</pre>
               <div class="docs-ref-list" id="docsLiveRegistry"></div>
 
               <h2>Agave 5 indexing notes</h2>
-              <p>Current live genesis hash is <code>${C.genesis}</code> and shred version is <code>${C.shred}</code>. Note that Agave 5 removes native validator-side <code>getProgramAccounts</code> secondary indexing; PQSOL API routes transparently discover program accounts via <code>getSignaturesForAddress</code> and SQLite indexing so client queries stay reliable.</p>
+              <p>Current live genesis hash is <code>${C.genesis}</code> and shred version is <code>${C.shred}</code>. Note that Agave 5 removed validator-side <code>getProgramAccounts</code> (returns <code>-32601</code>); use <code>getSignaturesForAddress</code> + <code>getMultipleAccounts</code> (<code>getMultipleAccountsInfo</code>) or PQSOL's indexed REST APIs instead.</p>
 
               <h2>Standard Solana program addresses</h2>
               <div class="docs-table-wrap">

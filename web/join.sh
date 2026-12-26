@@ -8,8 +8,8 @@ set -euo pipefail
 AGAVE_VERSION="5.0.0-alpha.2"
 ENTRYPOINT="${PQSOL_ENTRYPOINT:-pqsol.xyz:8201}"
 KNOWN_VALIDATOR="${PQSOL_KNOWN_VALIDATOR:-CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb}"
-EXPECTED_GENESIS_HASH="${PQSOL_EXPECTED_GENESIS_HASH:-B9Ke5rZEThwaFjaWZZpZRwgYv3XDTo8tbaguQPeL7aC5}"
-EXPECTED_SHRED_VERSION="${PQSOL_EXPECTED_SHRED_VERSION:-38750}"
+EXPECTED_GENESIS_HASH="${PQSOL_EXPECTED_GENESIS_HASH:-DcnmpUPf8d6RdqLjJBGfykUMGJLgXpfTjgqp2oHRfm5m}"
+EXPECTED_SHRED_VERSION="${PQSOL_EXPECTED_SHRED_VERSION:-27408}"
 AGAVE_COMMIT="${PQSOL_AGAVE_COMMIT:-e06f5f3c071417afe930072b3552606fe4b0cddf}"
 AGAVE_REPO="${PQSOL_AGAVE_REPO:-https://github.com/socialitehermit/pqsol-agave.git}"
 AGAVE_SRC="${PQSOL_AGAVE_SRC:-/opt/pqsol/agave-${AGAVE_COMMIT}}"
@@ -391,7 +391,7 @@ SERVICE_ARGS+=(
   printf 'WorkingDirectory=%s\n' "$LEDGER_DIR"
   printf 'Environment=PQSOL_PQ_FINALITY=1\n'
   printf 'Environment=PQSOL_PQ_FINALITY_THRESHOLD_BPS=6667\n'
-  printf 'Environment=PQSOL_PQ_FINALITY_CERT_PATH=/var/lib/pqsol/pq-finality-cert.json\n'
+  printf 'Environment=PQSOL_PQ_FINALITY_CERT_PATH=%s/pq-finality-cert.json\n' "$LEDGER_DIR"
   printf 'ExecStartPre=/bin/sh -c '\''test -x %s && test -s %s/identity.json%s'\''\n' \
     "$VALIDATOR_BIN" "$KEYS_DIR" \
     "$([[ $MODE == validator ]] && printf ' && test -s %s/vote.json' "$KEYS_DIR")"

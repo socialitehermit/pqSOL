@@ -71,8 +71,9 @@ pub mod state;
 use math::{
     active_reserves, advance_graduation, amm_buy_quote, amm_deposit_quote, amm_sell_quote,
     amm_withdraw_quote, apply_buy, apply_config_launch, apply_config_trade, apply_sell,
-    buy_quote, ensure_min_output, initial_lp_tokens, sell_quote, split_creator_fee,
-    split_fee_shares, split_share, BuyQuote, SellQuote,
+    buy_quote, check_vault_credit_rent_safe, compute_block0_extra_burn, ensure_min_output,
+    initial_lp_tokens, sell_quote, split_creator_fee, split_fee_shares, split_share,
+    vault_withdrawable_above_rent, BuyQuote, SellQuote,
 };
 use state::{
     amm_edge_vault_pda, amm_pool_pda, amm_token_vault_pda, block0_tax_pda, burn_sink_pda,
@@ -837,10 +838,15 @@ fn load_optional_creator_fee<'a, 'info>(
     accounts: &'a [AccountInfo<'info>],
     start_idx: usize,
     pool_ai: &AccountInfo<'info>,
-    pool_creator: &Pubkey,
+    pool: &Pool,
 ) -> Result<Option<(&'a AccountInfo<'info>, &'a AccountInfo<'info>, CreatorFeeConfig)>, ProgramError>
 {
+    let required_bps = pool.creator_fee_bps();
+    let fee_sharing = pool.fee_sharing_active();
     if accounts.len() <= start_idx {
+        if required_bps > 0 {
+            return Err(EdgeAmmError::BadCreatorFeeConfig.into());
+        }
         return Ok(None);
     }
     let cf_ai = account(accounts, start_idx)?;
@@ -851,12 +857,21 @@ fn load_optional_creator_fee<'a, 'info>(
     }
     let cf = CreatorFeeConfig::unpack(&cf_ai.data.borrow())
         .map_err(|_| EdgeAmmError::BadCreatorFeeConfig)?;
-    if cf.bump != cf_bump || cf.creator != *pool_creator || cf.creator_fee_bps > MAX_CREATOR_FEE_BPS {
+    if cf.bump != cf_bump || cf.creator != pool.creator || cf.creator_fee_bps > MAX_CREATOR_FEE_BPS {
         return Err(EdgeAmmError::BadCreatorFeeConfig.into());
     }
-    let (expected_cv, cv_bump) = creator_vault_pda(program_id, &cf.creator);
+    if required_bps > 0 && cf.creator_fee_bps != required_bps {
+        return Err(EdgeAmmError::BadCreatorFeeConfig.into());
+    }
+    // When fee sharing is active on the pool, creator fees MUST route to
+    // ["pool-creator-vault", pool_pda] so the creator cannot sweep them via Tag 8.
+    let (expected_cv, cv_bump) = if fee_sharing {
+        pool_creator_vault_pda(program_id, pool_ai.key)
+    } else {
+        creator_vault_pda(program_id, &cf.creator)
+    };
     if cv_ai.key != &expected_cv
-        || cf.vault_bump != cv_bump
+        || (!fee_sharing && cf.vault_bump != cv_bump)
         || cv_ai.owner != &system_program::ID
         || !cv_ai.data_is_empty()
     {
@@ -1085,7 +1100,8 @@ fn execute_sell_inner<'a>(
         pool.real_edge_reserves,
     )?;
     ensure_min_output(quote.net_edge_out, min_edge_out)?;
-    if edge_vault_ai.lamports() < quote.gross_edge_out {
+    let rent_min = Rent::get()?.minimum_balance(0);
+    if vault_withdrawable_above_rent(edge_vault_ai.lamports(), rent_min) < quote.gross_edge_out {
         return Err(EdgeAmmError::InsufficientVault.into());
     }
 
@@ -1381,6 +1397,20 @@ fn create_market(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> 
         &[pool_seeds],
     )?;
 
+    // Seed 0-byte system edge vault with rent-exempt minimum so it can never be
+    // left with sub-rent-exempt dust (1..rent_min-1) on subsequent sells/swaps.
+    let vault_rent_min = Rent::get()?.minimum_balance(0);
+    let edge_vault_topup = vault_rent_min.saturating_sub(edge_vault_ai.lamports());
+    if edge_vault_topup > 0 {
+        system_transfer(
+            creator,
+            edge_vault_ai,
+            system_program_ai,
+            edge_vault_topup,
+            None,
+        )?;
+    }
+
     // Launch fee split: burn share -> BurnSink, remainder -> Treasury.
     let (launch_burn, launch_treasury) =
         split_share(config.launch_fee_lamports, config.burn_share_bps)?;
@@ -1557,9 +1587,25 @@ fn buy(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramRes
         return Err(EdgeAmmError::BadTokenAccount.into());
     }
 
+    let slot = Clock::get()?.slot;
+    let extra_burn = compute_block0_extra_burn(
+        args.edge_in_lamports,
+        pool.block0_extra_burn_bps(),
+        pool.block0_window_slots(),
+        pool.created_slot,
+        slot,
+    )?;
+    let effective_edge_in = args
+        .edge_in_lamports
+        .checked_sub(extra_burn)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    if effective_edge_in == 0 {
+        return Err(EdgeAmmError::ZeroOutput.into());
+    }
+
     let (quote, graduated_now) =
         if let Some((cf_ai, cv_ai, mut cf)) =
-            load_optional_creator_fee(program_id, accounts, 11, pool_ai, &pool.creator)?
+            load_optional_creator_fee(program_id, accounts, 11, pool_ai, &pool)?
         {
             let active_creator_bps = if pool.graduated == 0 {
                 cf.creator_fee_bps
@@ -1568,7 +1614,7 @@ fn buy(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramRes
             };
             let (e_res, t_res) = active_reserves(&pool);
             let q = buy_quote(
-                args.edge_in_lamports,
+                effective_edge_in,
                 config.trade_fee_bps,
                 config.burn_share_bps,
                 e_res,
@@ -1577,11 +1623,16 @@ fn buy(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramRes
             )?;
             ensure_min_output(q.tokens_out, args.min_tokens_out)?;
             let split = split_creator_fee(
-                args.edge_in_lamports,
+                effective_edge_in,
                 config.trade_fee_bps,
                 config.burn_share_bps,
                 active_creator_bps,
             )?;
+            let rent_min = Rent::get()?.minimum_balance(0);
+            check_vault_credit_rent_safe(cv_ai.lamports(), split.creator_fee, rent_min)?;
+            if extra_burn > 0 {
+                system_transfer(buyer, burn_sink_ai, system_program_ai, extra_burn, None)?;
+            }
             system_transfer(buyer, cv_ai, system_program_ai, split.creator_fee, None)?;
             system_transfer(buyer, burn_sink_ai, system_program_ai, split.burn_fee, None)?;
             system_transfer(buyer, treasury_ai, system_program_ai, split.treasury_fee, None)?;
@@ -1597,7 +1648,15 @@ fn buy(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramRes
                 Some(pool_seeds),
             )?;
             apply_buy(&mut pool, q.net_edge, q.tokens_out, args.edge_in_lamports)?;
-            apply_config_trade(&mut config, args.edge_in_lamports, split.fee, split.burn_fee)?;
+            let total_fee = split
+                .fee
+                .checked_add(extra_burn)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            let total_burn = split
+                .burn_fee
+                .checked_add(extra_burn)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            apply_config_trade(&mut config, args.edge_in_lamports, total_fee, total_burn)?;
             if split.creator_fee > 0 {
                 cf.accrued_lamports = cf
                     .accrued_lamports
@@ -1605,12 +1664,11 @@ fn buy(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramRes
                     .ok_or(EdgeAmmError::MathOverflow)?;
                 cf.pack(&mut cf_ai.data.borrow_mut())?;
             }
-            let slot = Clock::get()?.slot;
             let did_grad = advance_graduation(&mut pool, config.graduation_edge_lamports, slot);
             (
                 BuyQuote {
-                    fee: split.fee,
-                    burn_fee: split.burn_fee,
+                    fee: total_fee,
+                    burn_fee: total_burn,
                     treasury_fee: split.treasury_fee,
                     net_edge: q.net_edge,
                     tokens_out: q.tokens_out,
@@ -1618,7 +1676,10 @@ fn buy(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramRes
                 did_grad,
             )
         } else {
-            execute_buy_inner(
+            if extra_burn > 0 {
+                system_transfer(buyer, burn_sink_ai, system_program_ai, extra_burn, None)?;
+            }
+            let (mut q, did_grad) = execute_buy_inner(
                 &mint_key,
                 pool.pool_bump,
                 buyer,
@@ -1632,9 +1693,36 @@ fn buy(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramRes
                 token_program_ai,
                 system_program_ai,
                 &mut pool,
-                args.edge_in_lamports,
+                effective_edge_in,
                 args.min_tokens_out,
-            )?
+            )?;
+            if extra_burn > 0 {
+                pool.volume_edge = pool
+                    .volume_edge
+                    .checked_add(extra_burn)
+                    .ok_or(EdgeAmmError::MathOverflow)?;
+                config.total_volume_edge = config
+                    .total_volume_edge
+                    .checked_add(extra_burn)
+                    .ok_or(EdgeAmmError::MathOverflow)?;
+                config.total_fees_collected = config
+                    .total_fees_collected
+                    .checked_add(extra_burn)
+                    .ok_or(EdgeAmmError::MathOverflow)?;
+                config.total_fees_burned = config
+                    .total_fees_burned
+                    .checked_add(extra_burn)
+                    .ok_or(EdgeAmmError::MathOverflow)?;
+                q.fee = q
+                    .fee
+                    .checked_add(extra_burn)
+                    .ok_or(EdgeAmmError::MathOverflow)?;
+                q.burn_fee = q
+                    .burn_fee
+                    .checked_add(extra_burn)
+                    .ok_or(EdgeAmmError::MathOverflow)?;
+            }
+            (q, did_grad)
         };
 
     write_pool(pool_ai, &pool)?;
@@ -1706,7 +1794,7 @@ fn sell(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramRe
 
     let edge_vault_bump = pool.edge_vault_bump;
     let quote = if let Some((cf_ai, cv_ai, mut cf)) =
-        load_optional_creator_fee(program_id, accounts, 11, pool_ai, &pool.creator)?
+        load_optional_creator_fee(program_id, accounts, 11, pool_ai, &pool)?
     {
         let active_creator_bps = if pool.graduated == 0 {
             cf.creator_fee_bps
@@ -1723,7 +1811,8 @@ fn sell(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramRe
             pool.real_edge_reserves,
         )?;
         ensure_min_output(q.net_edge_out, args.min_edge_out_lamports)?;
-        if edge_vault_ai.lamports() < q.gross_edge_out {
+        let rent_min = Rent::get()?.minimum_balance(0);
+        if vault_withdrawable_above_rent(edge_vault_ai.lamports(), rent_min) < q.gross_edge_out {
             return Err(EdgeAmmError::InsufficientVault.into());
         }
         let split = split_creator_fee(
@@ -1732,6 +1821,7 @@ fn sell(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramRe
             config.burn_share_bps,
             active_creator_bps,
         )?;
+        check_vault_credit_rent_safe(cv_ai.lamports(), split.creator_fee, rent_min)?;
         spl_transfer(
             seller_token_ai,
             token_vault_ai,
@@ -2120,6 +2210,19 @@ fn create_market_pq(
         &[pool_seeds],
     )?;
 
+    // Seed 0-byte system edge vault with rent-exempt minimum.
+    let vault_rent_min = Rent::get()?.minimum_balance(0);
+    let edge_vault_topup = vault_rent_min.saturating_sub(edge_vault_ai.lamports());
+    if edge_vault_topup > 0 {
+        system_transfer(
+            creator,
+            edge_vault_ai,
+            system_program_ai,
+            edge_vault_topup,
+            None,
+        )?;
+    }
+
     // Launch fee split: burn share -> BurnSink, remainder -> Treasury.
     let (launch_burn, launch_treasury) =
         split_share(config.launch_fee_lamports, config.burn_share_bps)?;
@@ -2163,6 +2266,9 @@ fn create_market_pq(
         uri: uri_arr,
         pad: [0u8; 10],
     });
+    if args.creator_fee_bps > 0 {
+        pool.set_creator_fee_bps(args.creator_fee_bps);
+    }
 
     // Optional CreatorFeeConfig PDA creation.
     let mut cf_state = if let Some((cf_ai, cf_bump, _cv_opt, cv_bump)) = creator_fee_opt.as_ref() {
@@ -2249,6 +2355,19 @@ fn create_market_pq(
                 config.burn_share_bps,
                 args.creator_fee_bps,
             )?;
+            let projected_cv = cv_ai
+                .lamports()
+                .checked_add(split.creator_fee)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            if projected_cv > 0 && projected_cv < vault_rent_min {
+                system_transfer(
+                    creator,
+                    cv_ai,
+                    system_program_ai,
+                    vault_rent_min - projected_cv,
+                    None,
+                )?;
+            }
             system_transfer(creator, cv_ai, system_program_ai, split.creator_fee, None)?;
             system_transfer(creator, burn_sink_ai, system_program_ai, split.burn_fee, None)?;
             system_transfer(creator, treasury_ai, system_program_ai, split.treasury_fee, None)?;
@@ -3049,29 +3168,76 @@ fn multi_hop_swap(
             (q.amount_out, q.burn_fee, q.treasury_fee, q.protocol_fee, q.vault_edge_delta)
         }
     };
-    if edge_vault_a_ai.lamports() < vault_a_delta {
+    let rent_min = Rent::get()?.minimum_balance(0);
+    if vault_withdrawable_above_rent(edge_vault_a_ai.lamports(), rent_min) < vault_a_delta {
         return Err(EdgeAmmError::InsufficientVault.into());
     }
 
-    // Hop 2: Buy $PQSOL (mid_edge_out) -> Token B.
+    // Block-0 anti-sniper burn check for hop 1 and hop 2.
     let slot = Clock::get()?.slot;
+    let extra_burn_a = match &pool_a {
+        LoadedPool::Curve(p) => compute_block0_extra_burn(
+            mid_edge_out,
+            p.block0_extra_burn_bps(),
+            p.block0_window_slots(),
+            p.created_slot,
+            slot,
+        )?,
+        LoadedPool::Amm(p) => compute_block0_extra_burn(
+            mid_edge_out,
+            p.block0_extra_burn_bps(),
+            p.block0_window_slots(),
+            p.created_slot,
+            slot,
+        )?,
+    };
+    let mid_after_a = mid_edge_out
+        .checked_sub(extra_burn_a)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    let extra_burn_b = match &pool_b {
+        LoadedPool::Curve(p) => compute_block0_extra_burn(
+            mid_after_a,
+            p.block0_extra_burn_bps(),
+            p.block0_window_slots(),
+            p.created_slot,
+            slot,
+        )?,
+        LoadedPool::Amm(p) => compute_block0_extra_burn(
+            mid_after_a,
+            p.block0_extra_burn_bps(),
+            p.block0_window_slots(),
+            p.created_slot,
+            slot,
+        )?,
+    };
+    let hop2_edge_in = mid_after_a
+        .checked_sub(extra_burn_b)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    if hop2_edge_in == 0 {
+        return Err(EdgeAmmError::ZeroOutput.into());
+    }
+    let total_extra_burn = extra_burn_a
+        .checked_add(extra_burn_b)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+
+    // Hop 2: Buy $PQSOL (hop2_edge_in) -> Token B.
     let (tokens_b_out, burn_b, treasury_b, fee_b, edge_to_vault_b, graduated_b) = match &mut pool_b {
         LoadedPool::Curve(p) => {
             let (e_res, t_res) = active_reserves(p);
             let q = buy_quote(
-                mid_edge_out,
+                hop2_edge_in,
                 config.trade_fee_bps,
                 config.burn_share_bps,
                 e_res,
                 t_res,
                 p.real_token_reserves,
             )?;
-            apply_buy(p, q.net_edge, q.tokens_out, mid_edge_out)?;
+            apply_buy(p, q.net_edge, q.tokens_out, hop2_edge_in)?;
             let did_grad = advance_graduation(p, config.graduation_edge_lamports, slot);
             (q.tokens_out, q.burn_fee, q.treasury_fee, q.fee, q.net_edge, did_grad)
         }
         LoadedPool::Amm(p) => {
-            let q = amm_buy_quote(p, mid_edge_out, config.burn_share_bps, false)?;
+            let q = amm_buy_quote(p, hop2_edge_in, config.burn_share_bps, false)?;
             p.base_reserves = p
                 .base_reserves
                 .checked_sub(q.amount_out)
@@ -3082,7 +3248,7 @@ fn multi_hop_swap(
                 .ok_or(EdgeAmmError::MathOverflow)?;
             p.volume_edge = p
                 .volume_edge
-                .checked_add(mid_edge_out)
+                .checked_add(hop2_edge_in)
                 .ok_or(EdgeAmmError::MathOverflow)?;
             p.trade_count = p
                 .trade_count
@@ -3110,6 +3276,8 @@ fn multi_hop_swap(
     // Route native $PQSOL directly from EdgeVault A -> BurnSink / Treasury / EdgeVault B.
     let total_burn = burn_a
         .checked_add(burn_b)
+        .ok_or(EdgeAmmError::MathOverflow)?
+        .checked_add(total_extra_burn)
         .ok_or(EdgeAmmError::MathOverflow)?;
     let total_treasury = treasury_a
         .checked_add(treasury_b)
@@ -3153,7 +3321,12 @@ fn multi_hop_swap(
     }
 
     apply_config_trade(&mut config, vault_a_delta, fee_a, burn_a)?;
-    apply_config_trade(&mut config, mid_edge_out, fee_b, burn_b)?;
+    apply_config_trade(
+        &mut config,
+        mid_edge_out,
+        fee_b.checked_add(total_extra_burn).ok_or(EdgeAmmError::MathOverflow)?,
+        burn_b.checked_add(total_extra_burn).ok_or(EdgeAmmError::MathOverflow)?,
+    )?;
     write_config(config_ai, &config)?;
 
     solana_program::msg!(
@@ -3221,9 +3394,16 @@ fn amm_swap(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> Progr
     )?;
     check_token_account(user_base_tok_ai, mint_ai.key, user.key)?;
 
-    let creator_vault_opt = if pool.creator_fee_bps > 0 && accounts.len() > 11 {
+    let creator_vault_opt = if pool.creator_fee_bps > 0 {
+        if accounts.len() <= 11 {
+            return Err(EdgeAmmError::BadCreatorFeeConfig.into());
+        }
         let cv_ai = account(accounts, 11)?;
-        let (expected_cv, _) = creator_vault_pda(program_id, &pool.creator);
+        let (expected_cv, _) = if pool.fee_sharing_active() {
+            pool_creator_vault_pda(program_id, amm_pool_ai.key)
+        } else {
+            creator_vault_pda(program_id, &pool.creator)
+        };
         if cv_ai.key != &expected_cv
             || cv_ai.owner != &system_program::ID
             || !cv_ai.data_is_empty()
@@ -3234,6 +3414,8 @@ fn amm_swap(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> Progr
     } else {
         None
     };
+
+    let rent_min = Rent::get()?.minimum_balance(0);
 
     let idx_le = pool.pool_index.to_le_bytes();
     let pool_seeds: &[&[u8]] = &[
@@ -3259,6 +3441,7 @@ fn amm_swap(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> Progr
         system_transfer(user, burn_sink_ai, system_program_ai, q.burn_fee, None)?;
         system_transfer(user, treasury_ai, system_program_ai, q.treasury_fee, None)?;
         if let Some(cv_ai) = creator_vault_opt {
+            check_vault_credit_rent_safe(cv_ai.lamports(), q.creator_fee, rent_min)?;
             system_transfer(user, cv_ai, system_program_ai, q.creator_fee, None)?;
         }
         system_transfer(user, amm_edge_vault_ai, system_program_ai, q.vault_edge_delta, None)?;
@@ -3312,7 +3495,7 @@ fn amm_swap(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> Progr
             creator_vault_opt.is_some(),
         )?;
         ensure_min_output(q.amount_out, args.min_out)?;
-        if amm_edge_vault_ai.lamports() < q.vault_edge_delta {
+        if vault_withdrawable_above_rent(amm_edge_vault_ai.lamports(), rent_min) < q.vault_edge_delta {
             return Err(EdgeAmmError::InsufficientVault.into());
         }
         spl_transfer(
@@ -3338,6 +3521,7 @@ fn amm_swap(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> Progr
             Some(edge_seeds),
         )?;
         if let Some(cv_ai) = creator_vault_opt {
+            check_vault_credit_rent_safe(cv_ai.lamports(), q.creator_fee, rent_min)?;
             system_transfer(
                 amm_edge_vault_ai,
                 cv_ai,
@@ -3431,6 +3615,61 @@ fn load_pool_creator_and_slot(
     }
 }
 
+fn set_pool_fee_sharing_active(program_id: &Pubkey, pool_ai: &AccountInfo, active: bool) -> ProgramResult {
+    if !pool_ai.is_writable {
+        return Err(EdgeAmmError::InvalidConfig.into());
+    }
+    let disc: [u8; 8] = {
+        let d = pool_ai.data.borrow();
+        if d.len() < 8 {
+            return Err(EdgeAmmError::BadPool.into());
+        }
+        d[0..8].try_into().unwrap()
+    };
+    if disc == POOL_DISCRIMINATOR {
+        let mut pool = Pool::unpack(&pool_ai.data.borrow())?;
+        pool.set_fee_sharing_active(active);
+        pool.pack(&mut pool_ai.data.borrow_mut())
+    } else if disc == AMM_POOL_DISCRIMINATOR {
+        let mut pool = AmmPool::unpack(&pool_ai.data.borrow())?;
+        pool.set_fee_sharing_active(active);
+        pool.pack(&mut pool_ai.data.borrow_mut())
+    } else {
+        let _ = program_id;
+        Err(EdgeAmmError::BadPool.into())
+    }
+}
+
+fn set_pool_block0_tax(
+    program_id: &Pubkey,
+    pool_ai: &AccountInfo,
+    extra_burn_bps: u16,
+    window_slots: u8,
+) -> ProgramResult {
+    if !pool_ai.is_writable {
+        return Err(EdgeAmmError::InvalidConfig.into());
+    }
+    let disc: [u8; 8] = {
+        let d = pool_ai.data.borrow();
+        if d.len() < 8 {
+            return Err(EdgeAmmError::BadPool.into());
+        }
+        d[0..8].try_into().unwrap()
+    };
+    if disc == POOL_DISCRIMINATOR {
+        let mut pool = Pool::unpack(&pool_ai.data.borrow())?;
+        pool.set_block0_tax(extra_burn_bps, window_slots);
+        pool.pack(&mut pool_ai.data.borrow_mut())
+    } else if disc == AMM_POOL_DISCRIMINATOR {
+        let mut pool = AmmPool::unpack(&pool_ai.data.borrow())?;
+        pool.set_block0_tax(extra_burn_bps, window_slots);
+        pool.pack(&mut pool_ai.data.borrow_mut())
+    } else {
+        let _ = program_id;
+        Err(EdgeAmmError::BadPool.into())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 14 - SetCreatorFeeSharing (1 ML-DSA-44 signer, EDGPOL01 or PQPSWP01)
 // ---------------------------------------------------------------------------
@@ -3451,6 +3690,9 @@ fn set_creator_fee_sharing(
     if !creator.is_signer {
         return Err(EdgeAmmError::Unauthorized.into());
     }
+    if !pool_ai.is_writable {
+        return Err(EdgeAmmError::InvalidConfig.into());
+    }
     require_system_program(system_program_ai)?;
 
     let (pool_creator, _created_slot) = load_pool_creator_and_slot(program_id, pool_ai)?;
@@ -3462,7 +3704,24 @@ fn set_creator_fee_sharing(
     if fs_ai.key != &expected_fs {
         return Err(EdgeAmmError::BadPda.into());
     }
-    let (_vault_key, vault_bump) = pool_creator_vault_pda(program_id, pool_ai.key);
+    let (vault_key, vault_bump) = pool_creator_vault_pda(program_id, pool_ai.key);
+
+    // Optional accounts[4] = pool_creator_vault PDA: seed to rent-exempt minimum so
+    // small creator fee deposits can never land in 1..rent_min-1 lamports.
+    if accounts.len() > 4 {
+        let vault_ai = account(accounts, 4)?;
+        if vault_ai.key != &vault_key
+            || vault_ai.owner != &system_program::ID
+            || !vault_ai.data_is_empty()
+        {
+            return Err(EdgeAmmError::BadPda.into());
+        }
+        let rent_min = Rent::get()?.minimum_balance(0);
+        let topup = rent_min.saturating_sub(vault_ai.lamports());
+        if topup > 0 {
+            system_transfer(creator, vault_ai, system_program_ai, topup, None)?;
+        }
+    }
 
     let total_distributed = if fs_ai.owner == program_id && !fs_ai.data_is_empty() {
         let existing = FeeSharingConfig::unpack(&fs_ai.data.borrow())
@@ -3498,6 +3757,7 @@ fn set_creator_fee_sharing(
         pad: [0u8; 3],
     };
     cfg.pack(&mut fs_ai.data.borrow_mut())?;
+    set_pool_fee_sharing_active(program_id, pool_ai, true)?;
 
     solana_program::msg!(
         "PQ_FEE_SHARE_SET:{}:{}:{}",
@@ -3627,6 +3887,8 @@ fn accrue_or_claim_cashback(
             return Err(EdgeAmmError::InvalidVault.into());
         }
 
+        let rent_min = Rent::get()?.minimum_balance(0);
+        check_vault_credit_rent_safe(cashback_ai.lamports(), args.amount_lamports, rent_min)?;
         system_transfer(
             funder,
             cashback_ai,
@@ -3689,6 +3951,9 @@ fn configure_block0_tax(
     if !creator.is_signer {
         return Err(EdgeAmmError::Unauthorized.into());
     }
+    if !pool_ai.is_writable {
+        return Err(EdgeAmmError::InvalidConfig.into());
+    }
     require_system_program(system_program_ai)?;
 
     let (pool_creator, created_slot) = load_pool_creator_and_slot(program_id, pool_ai)?;
@@ -3733,6 +3998,7 @@ fn configure_block0_tax(
         reserved: [0u8; 12],
     };
     cfg.pack(&mut b0_ai.data.borrow_mut())?;
+    set_pool_block0_tax(program_id, pool_ai, args.extra_burn_bps, args.window_slots)?;
 
     solana_program::msg!(
         "PQ_BLOCK0_TAX_SET:{}:{}:{}",

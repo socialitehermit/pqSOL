@@ -124,8 +124,8 @@
       },
       {
         title: '03 · Native Agave 5 sigverify',
-        copy: 'Validators verify ML-DSA-44 signatures natively inside consensus sigverify before execution instead of burning SBPF compute units inside an escrow contract. Base fee stays 5,000 lamports.',
-        spec: 'agave=5.0.0-alpha.2 · feature=enable_tx_v2 · base_fee=5,000 lamports',
+        copy: 'Validators verify ML-DSA-44 signatures natively inside consensus sigverify before execution instead of burning SBPF compute units inside an escrow contract. Flat network fee is 0.1 PQSOL (50% protocol burn).',
+        spec: 'agave=5.0.0-alpha.2 · feature=enable_tx_v2 · base_fee=0.1 PQSOL (100M lamports)',
       },
       {
         title: '04 · Alpenglow / Votor 200 ms finality',

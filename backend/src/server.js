@@ -182,12 +182,39 @@ export function createApp(options = {}) {
   // Warm the store early so schema errors surface at boot.
   if (options.initDb !== false) getDb();
 
+  const pqSuiteDb = options.initDb !== false ? getDb() : options.db ?? null;
+  const pumpCalloutsHub =
+    options.pumpCalloutsHub ?? createPumpCalloutsHub({ db: pqSuiteDb });
+  const pqProgramIds = {
+    bridge: resolveBridgeProgramId() || undefined,
+    amm: resolveAmmProgramId() || undefined,
+    escrow: resolveEscrowProgramId() || undefined,
+    names: resolveNamesProgramId() || undefined,
+    squads: resolveSquadsProgramId() || undefined,
+    stakePool: resolveStakePoolProgramId() || undefined,
+    mainnetVault: MAINNET_PQ_VAULT_PROGRAM_ID || undefined,
+  };
+  const pqSuiteRpc =
+    options.pqSuiteConnection ??
+    withAgave5ProgramAccounts(
+      createConnection(rpcUrl, {
+        commitment: "confirmed",
+        timeoutMs: rpcTimeoutMs,
+      }),
+      { timeoutMs: rpcTimeoutMs, db: pqSuiteDb },
+    );
+  const trackedPrograms = new Set(Object.values(pqProgramIds).filter(Boolean));
+
   const bridge =
     options.bridgeService ??
     createBridgeService({ simulateMainnet, edgenetRpcUrl: rpcUrl, rpcTimeoutMs });
   const markets =
     options.marketsService ??
-    createMarketsService({ cacheTtlMs: MARKETS_CACHE_TTL_MS, rpcTimeoutMs });
+    createMarketsService({
+      cacheTtlMs: MARKETS_CACHE_TTL_MS,
+      rpcTimeoutMs,
+      onCallout: (ev) => pumpCalloutsHub.emitCallout(ev),
+    });
   const staking =
     options.stakingService ??
     createStakingService({
@@ -205,6 +232,13 @@ export function createApp(options = {}) {
       onTransactionArchived: (summary) => {
         if (!summary || summary.err) return;
         const accounts = Array.isArray(summary.accounts) ? summary.accounts : [];
+        if (typeof pqSuiteRpc.recordProgramAccounts === "function") {
+          for (const pid of trackedPrograms) {
+            if (accounts.includes(pid)) {
+              pqSuiteRpc.recordProgramAccounts(pid, accounts);
+            }
+          }
+        }
         if (!accounts.includes(STAKE_PROGRAM_ID)) return;
         if (typeof staking.indexStakeCandidates === "function") {
           return staking.indexStakeCandidates(accounts);
@@ -519,7 +553,7 @@ export function createApp(options = {}) {
             throw httpError(403, "transaction is not a valid $PQSOL bridge deposit");
           }
           if (ix.data.readBigUInt64LE(1) < MIN_BRIDGE_SPL_RAW) {
-            throw httpError(403, "bridge deposit is below the 10 PQSOL minimum");
+            throw httpError(403, "bridge deposit is below the 1 PQSOL minimum");
           }
           if (expectedMintKey && !ix.keys[1].pubkey.equals(expectedMintKey)) {
             throw httpError(403, "transaction is not a valid $PQSOL bridge deposit");
@@ -650,6 +684,10 @@ export function createApp(options = {}) {
         symbol: body.symbol,
         description: body.description,
         imageDataUri: body.imageDataUri ?? body.image,
+        twitter: body.twitter,
+        telegram: body.telegram,
+        website: body.website,
+        creatorFeeBps: body.creatorFeeBps,
         apiBaseUrl,
       });
       res.status(201).json(result);
@@ -847,27 +885,6 @@ export function createApp(options = {}) {
 
   /* ---------------- PQ Protocol Suite APIs (Pump/PumpSwap, Squads, Streamflow, SNS, StakePool, Metrics, Wallet) ---------------- */
 
-  const pqSuiteRpc =
-    options.pqSuiteConnection ??
-    withAgave5ProgramAccounts(
-      createConnection(rpcUrl, {
-        commitment: "confirmed",
-        timeoutMs: rpcTimeoutMs,
-      }),
-      { timeoutMs: rpcTimeoutMs },
-    );
-  const pqProgramIds = {
-    bridge: resolveBridgeProgramId() || undefined,
-    amm: resolveAmmProgramId() || undefined,
-    escrow: resolveEscrowProgramId() || undefined,
-    names: resolveNamesProgramId() || undefined,
-    squads: resolveSquadsProgramId() || undefined,
-    stakePool: resolveStakePoolProgramId() || undefined,
-    mainnetVault: MAINNET_PQ_VAULT_PROGRAM_ID || undefined,
-  };
-  const pqSuiteDb = options.initDb !== false ? getDb() : options.db ?? null;
-  const pumpCalloutsHub =
-    options.pumpCalloutsHub ?? createPumpCalloutsHub({ db: pqSuiteDb });
   app.locals.pumpCalloutsHub = pumpCalloutsHub;
   app.locals.pqSuiteRpc = pqSuiteRpc;
   app.locals.pqProgramIds = pqProgramIds;

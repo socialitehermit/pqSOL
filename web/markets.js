@@ -2,6 +2,7 @@
 (() => {
   const { apiGet, fmt, escapeHtml, coinLink, tokenImageHtml, parseUnits } = window.Edge;
   const $ = (id) => document.getElementById(id);
+  const fmtPq = (h) => (h ? (String(h).endsWith('.pq') ? String(h) : `${h}.pq`) : '');
 
   const TRENDING_TABS = new Set(['trending', 'koth', 'graduating', 'graduated', 'new']);
   const state = {
@@ -52,7 +53,7 @@
 
   function calloutLabel(c) {
     const t = String(c.type || 'EVENT').toUpperCase();
-    const actor = c.handle ? `${c.handle}.pq` : (c.actor ? fmt.shortAddr(c.actor) : '');
+    const actor = c.handle ? fmtPq(c.handle) : (c.actor ? fmt.shortAddr(c.actor) : '');
     const amt = c.amountPqsol !== null && c.amountPqsol !== undefined ? `${fmt.edge(c.amountPqsol, { maxFrac: 2 })} PQSOL` : '';
     const sym = c.payload?.symbol ? `$${c.payload.symbol}` : (c.mint ? fmt.shortAddr(c.mint) : '');
     if (t === 'WHALE_ALERT') return `WHALE ${c.payload?.side || ''} ${amt} ${sym}`;
@@ -186,7 +187,7 @@
       : '♛';
     $('kothArt').innerHTML = art;
     $('kothName').textContent = `${k.name || 'Unnamed'} ($${k.symbol || '—'})`;
-    const creator = k.creatorHandle ? `${k.creatorHandle}.pq` : fmt.shortAddr(k.creator);
+    const creator = k.creatorHandle ? fmtPq(k.creatorHandle) : fmt.shortAddr(k.creator);
     const realPq = Number(k.realEdgePqsol ?? 0);
     const gradPct = Math.max(0, Math.min(100, Number(k.graduationPct ?? 0)));
     $('kothMeta').textContent = `Creator: ${creator} · ${k.isKothEligible ? 'Crowned (>= 250k PQSOL)' : `${Number(k.kothPct ?? 0).toFixed(1)}% to KOTH`}`;
@@ -289,7 +290,7 @@
         const pct = Math.max(0, Math.min(100, Number(m.graduationProgressPct ?? m.graduationPct ?? (m.graduated ? 100 : 0))));
         const art = tokenImageHtml(m, { monogramClass: 'monogram' });
         const grad = Number(m.graduationEdge || 0);
-        const creatorChip = m.creatorHandle ? ` · ${escapeHtml(m.creatorHandle)}.pq` : '';
+        const creatorChip = m.creatorHandle ? ` · ${escapeHtml(fmtPq(m.creatorHandle))}` : '';
         const commentBadge = m.commentCount ? ` · ${m.commentCount} chat` : '';
         return `<a class="pane market-pane span-4" href="${coinLink(mint)}">
           <div class="market-top">

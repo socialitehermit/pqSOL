@@ -100,6 +100,10 @@ const AMM_TAGS = Object.freeze({
   11: "WithdrawLiquidity",
   12: "MultiHopSwap",
   13: "AmmSwap",
+  14: "SetCreatorFeeSharing",
+  15: "DistributeSharedCreatorFees",
+  16: "AccrueOrClaimCashback",
+  17: "ConfigureBlock0Tax",
 });
 
 const ESCROW_TAGS = Object.freeze({
@@ -112,6 +116,10 @@ const ESCROW_TAGS = Object.freeze({
   6: "TransferStream",
   7: "TopupStream",
   8: "TogglePauseStream",
+  9: "CrankWithdrawStream",
+  10: "CreateAirdrop",
+  11: "ClaimAirdrop",
+  12: "ClawbackAirdrop",
 });
 
 const NAMES_TAGS = Object.freeze({
@@ -126,6 +134,12 @@ const NAMES_TAGS = Object.freeze({
   8: "SetRecord",
   9: "DeleteRecord",
   10: "ClearReverse",
+  11: "ListName",
+  12: "CancelListing",
+  13: "BuyListedName",
+  14: "MakeOffer",
+  15: "CancelOffer",
+  16: "AcceptOffer",
 });
 
 const SQUADS_TAGS = Object.freeze({
@@ -142,26 +156,30 @@ const SQUADS_TAGS = Object.freeze({
   10: "SpendingLimitAdd",
   11: "SpendingLimitRemove",
   12: "SpendingLimitUse",
+  13: "TransactionBufferCreate",
+  14: "TransactionBufferExtend",
+  15: "TransactionBufferClose",
+  16: "VaultTransactionCreateFromBuffer",
+  17: "BatchCreate",
+  18: "BatchAddTransaction",
+  19: "BatchExecuteTransaction",
+  20: "ProposalClose",
 });
 
 const STAKE_POOL_TAGS = Object.freeze({
-  0: "Initialize",
-  1: "AddValidatorToPool",
-  2: "RemoveValidatorFromPool",
-  3: "DecreaseValidatorStake",
-  4: "IncreaseValidatorStake",
-  5: "UpdateValidatorListBalance",
-  6: "UpdateStakePoolBalance",
-  7: "CleanupRemovedValidatorEntries",
-  8: "DepositStake",
-  9: "WithdrawStake",
-  10: "SetManager",
-  11: "SetFee",
-  12: "SetStaker",
-  13: "DepositSol",
-  14: "WithdrawSol",
-  15: "SetPreferredValidator",
-  16: "AddValidatorToPoolWithVote",
+  0: "InitPool",
+  1: "DepositPqsol",
+  2: "WithdrawInstant",
+  3: "OrderUnstake",
+  4: "ClaimUnstake",
+  5: "InjectRewards",
+  6: "UpdateConfig",
+  7: "RotateManager",
+  8: "InitValidatorList",
+  9: "AddValidatorToPool",
+  10: "IncreaseValidatorStake",
+  11: "DecreaseValidatorStake",
+  12: "HarvestValidatorStake",
 });
 
 const MAINNET_VAULT_TAGS = Object.freeze({
@@ -1130,7 +1148,7 @@ export function buildProtocolMatrix(programIdsOverride = {}) {
       pqWireBytes: ammSwapBytes,
       fitsV2Cap: ammSwapBytes <= V2_MAX_WIRE_BYTES,
       upstreamWireBytes: "~8,000-11,500 B (pool + LP mint signers)",
-      notes: "Tags 9..13: CreateAmmPool, DepositLiquidity, WithdrawLiquidity, MultiHopSwap, AmmSwap.",
+      notes: "Tags 9..17: CreateAmmPool, DepositLiquidity, WithdrawLiquidity, MultiHopSwap, AmmSwap, fee sharing, cashback, block-0 tax.",
     },
     {
       id: "pq-squads",
@@ -1144,7 +1162,7 @@ export function buildProtocolMatrix(programIdsOverride = {}) {
       pqWireBytes: squadsCreateBytes,
       fitsV2Cap: squadsCreateBytes <= V2_MAX_WIRE_BYTES,
       upstreamWireBytes: `${UPSTREAM_SQUADS_V4_MULTI_SIGNER_RANGE.minBytes}-${UPSTREAM_SQUADS_V4_MULTI_SIGNER_RANGE.maxBytes} B`,
-      notes: "PDA-derived multisig/proposal/vault-tx replaces create_key signer to fit 4,928 B V2 cap.",
+      notes: "Tags 0..20: PDA multisig/proposal/vault-tx/buffers/batches replaces create_key signer to fit 4,928 B V2 cap.",
     },
     {
       id: "pq-streamflow",
@@ -1158,7 +1176,7 @@ export function buildProtocolMatrix(programIdsOverride = {}) {
       pqWireBytes: streamWire.nativeCreate.wireBytes,
       fitsV2Cap: streamWire.nativeCreate.fitsV2Limit,
       upstreamWireBytes: `>${STREAMFLOW_TWO_SIGNER_SIG_BYTES} B (2 signers sigs alone)`,
-      notes: "Tags 3..8: native & SPL streams with PDA stream/vault accounts; 1 ML-DSA-44 signer.",
+      notes: "Tags 3..12: native & SPL streams, crank withdraw, and Merkle airdrops; 1 ML-DSA-44 signer.",
     },
     {
       id: "edge-escrow",
@@ -1186,7 +1204,7 @@ export function buildProtocolMatrix(programIdsOverride = {}) {
       pqWireBytes: namesSetRecordBytes,
       fitsV2Cap: namesSetRecordBytes <= V2_MAX_WIRE_BYTES,
       upstreamWireBytes: "~300 B (Ed25519) / crashes on off-curve owners",
-      notes: "Tags 0..10: roots, subdomains, 12 SNS-IP-1 profile records, reverse lookup; off-curve PDA safe.",
+      notes: "Tags 0..16: roots, subdomains, 12 SNS-IP-1 profile records, reverse lookup, listings & offers; off-curve PDA safe.",
     },
     {
       id: "pq-stake-pool",
@@ -1202,7 +1220,7 @@ export function buildProtocolMatrix(programIdsOverride = {}) {
       pqWireBytes: null,
       fitsV2Cap: null,
       upstreamWireBytes: "~7,700+ B (stake account keypair signer)",
-      notes: "70% validators/delegators, 27% grants/bounties, 3% foundation non-inflationary fee loop.",
+      notes: "Tags 0..12: liquid stPQSOL pool, escrowed delayed unstake, multi-validator Stake CPI & 70/27/3 fee loop.",
     },
   ];
 

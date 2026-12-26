@@ -285,6 +285,44 @@ impl Pool {
         d[386..396].copy_from_slice(&self.pad);
         Ok(())
     }
+
+    // Extension fields stored in `pad[0..6]` (keeps `POOL_SIZE == 396` unchanged):
+    //   pad[0..2]: creator_fee_bps (u16 LE)
+    //   pad[2]:    fee_sharing_active (0 or 1)
+    //   pad[3..5]: block0_extra_burn_bps (u16 LE)
+    //   pad[5]:    block0_window_slots (u8)
+    pub fn creator_fee_bps(&self) -> u16 {
+        u16::from_le_bytes([self.pad[0], self.pad[1]])
+    }
+
+    pub fn set_creator_fee_bps(&mut self, bps: u16) {
+        let le = bps.to_le_bytes();
+        self.pad[0] = le[0];
+        self.pad[1] = le[1];
+    }
+
+    pub fn fee_sharing_active(&self) -> bool {
+        self.pad[2] != 0
+    }
+
+    pub fn set_fee_sharing_active(&mut self, active: bool) {
+        self.pad[2] = u8::from(active);
+    }
+
+    pub fn block0_extra_burn_bps(&self) -> u16 {
+        u16::from_le_bytes([self.pad[3], self.pad[4]])
+    }
+
+    pub fn block0_window_slots(&self) -> u8 {
+        self.pad[5]
+    }
+
+    pub fn set_block0_tax(&mut self, extra_burn_bps: u16, window_slots: u8) {
+        let le = extra_burn_bps.to_le_bytes();
+        self.pad[3] = le[0];
+        self.pad[4] = le[1];
+        self.pad[5] = window_slots;
+    }
 }
 
 pub fn config_pda(program_id: &Pubkey) -> (Pubkey, u8) {
@@ -477,6 +515,33 @@ impl AmmPool {
         d[245] = self.token_vault_bump;
         d[246..288].copy_from_slice(&self.reserved);
         Ok(())
+    }
+
+    // Extension fields stored in `reserved[0..4]` (keeps `AMM_POOL_SIZE == 288` unchanged):
+    //   reserved[0]:    fee_sharing_active (0 or 1)
+    //   reserved[1..3]: block0_extra_burn_bps (u16 LE)
+    //   reserved[3]:    block0_window_slots (u8)
+    pub fn fee_sharing_active(&self) -> bool {
+        self.reserved[0] != 0
+    }
+
+    pub fn set_fee_sharing_active(&mut self, active: bool) {
+        self.reserved[0] = u8::from(active);
+    }
+
+    pub fn block0_extra_burn_bps(&self) -> u16 {
+        u16::from_le_bytes([self.reserved[1], self.reserved[2]])
+    }
+
+    pub fn block0_window_slots(&self) -> u8 {
+        self.reserved[3]
+    }
+
+    pub fn set_block0_tax(&mut self, extra_burn_bps: u16, window_slots: u8) {
+        let le = extra_burn_bps.to_le_bytes();
+        self.reserved[1] = le[0];
+        self.reserved[2] = le[1];
+        self.reserved[3] = window_slots;
     }
 }
 
@@ -1040,6 +1105,64 @@ mod tests {
             block0_tax_pda(&pid, &pool),
             Pubkey::find_program_address(&[b"pq-block0-tax", pool.as_ref()], &pid)
         );
+    }
+
+    #[test]
+    fn pool_and_amm_pool_extension_fields_preserve_sizes() {
+        let mut p = sample_pool();
+        p.pad = [0u8; 10];
+        assert_eq!(p.creator_fee_bps(), 0);
+        assert!(!p.fee_sharing_active());
+        assert_eq!(p.block0_extra_burn_bps(), 0);
+        assert_eq!(p.block0_window_slots(), 0);
+
+        p.set_creator_fee_bps(75);
+        p.set_fee_sharing_active(true);
+        p.set_block0_tax(2_500, 6);
+        let mut buf = vec![0u8; POOL_SIZE];
+        p.pack(&mut buf).unwrap();
+        let unpacked = Pool::unpack(&buf).unwrap();
+        assert_eq!(unpacked.creator_fee_bps(), 75);
+        assert!(unpacked.fee_sharing_active());
+        assert_eq!(unpacked.block0_extra_burn_bps(), 2_500);
+        assert_eq!(unpacked.block0_window_slots(), 6);
+        assert_eq!(&unpacked.pad[6..10], &[0u8; 4]);
+
+        let mut ap = AmmPool {
+            mint: Pubkey::new_from_array([1u8; 32]),
+            creator: Pubkey::new_from_array([2u8; 32]),
+            lp_mint: Pubkey::new_from_array([3u8; 32]),
+            edge_vault: Pubkey::new_from_array([4u8; 32]),
+            token_vault: Pubkey::new_from_array([5u8; 32]),
+            pool_index: 0,
+            lp_fee_bps: 20,
+            protocol_fee_bps: 5,
+            creator_fee_bps: 30,
+            base_reserves: 1_000,
+            quote_edge_reserves: 1_000,
+            lp_supply: 1_000,
+            volume_edge: 0,
+            trade_count: 0,
+            created_slot: 10,
+            accrued_creator_fees: 0,
+            accrued_protocol_fees: 0,
+            is_graduated_locked: 0,
+            decimals: 6,
+            pool_bump: 255,
+            lp_mint_bump: 254,
+            edge_vault_bump: 253,
+            token_vault_bump: 252,
+            reserved: [0u8; 42],
+        };
+        ap.set_fee_sharing_active(true);
+        ap.set_block0_tax(1_250, 4);
+        let mut ap_buf = vec![0u8; AMM_POOL_SIZE];
+        ap.pack(&mut ap_buf).unwrap();
+        let ap_unpacked = AmmPool::unpack(&ap_buf).unwrap();
+        assert!(ap_unpacked.fee_sharing_active());
+        assert_eq!(ap_unpacked.block0_extra_burn_bps(), 1_250);
+        assert_eq!(ap_unpacked.block0_window_slots(), 4);
+        assert_eq!(&ap_unpacked.reserved[4..42], &[0u8; 38]);
     }
 }
 

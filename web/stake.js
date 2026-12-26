@@ -9,6 +9,10 @@
 
   const STAKE_MIN_LAMPORTS = 1_000_000_000n;
   const STAKE_RENT_FALLBACK = 2_282_880n;
+  const FEE_PER_SIG_LAMPORTS = 100_000_000n; // 0.1 PQSOL flat per signature
+  const WALLET_RENT_FLOOR_LAMPORTS = 890_880n;
+  const ATA_RENT_LAMPORTS = 2_039_280n;
+  const LIQ_STAKE_RESERVE_LAMPORTS = FEE_PER_SIG_LAMPORTS + WALLET_RENT_FLOOR_LAMPORTS + ATA_RENT_LAMPORTS;
   const ATA_PROGRAM_ID = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
   const TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
   const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111';
@@ -388,7 +392,7 @@
   async function fetchStPqsolBalance(ownerAddr, poolMint) {
     if (!ownerAddr || !poolMint) return null;
     try {
-      const res = await Edge.rpc('getTokenAccountsByOwner', [
+      const res = await Edge.rpcCall('getTokenAccountsByOwner', [
         ownerAddr,
         { mint: poolMint },
         { encoding: 'jsonParsed', commitment: 'confirmed' },
@@ -408,7 +412,7 @@
   async function maybePrependCreateAtaIx(instructions, ownerAddr, mintAddr, ataAddr) {
     if (!ataAddr || !mintAddr || !ownerAddr) return instructions;
     try {
-      const info = await Edge.rpc('getAccountInfo', [ataAddr, { encoding: 'base64', commitment: 'confirmed' }]);
+      const info = await Edge.rpcCall('getAccountInfo', [ataAddr, { encoding: 'base64', commitment: 'confirmed' }]);
       if (info && info.value) return instructions;
     } catch {
       // If lookup fails, prepend idempotent create so the deposit succeeds if missing.
@@ -453,8 +457,8 @@
     if (lamportsIn === null || lamportsIn <= 0n) {
       return showError('liqError', 'Enter a valid PQSOL amount greater than zero.');
     }
-    if (state.balanceLamports !== null && state.balanceLamports < lamportsIn + 10_000n) {
-      return showError('liqError', 'Insufficient $PQSOL balance (leave ~0.00001 PQSOL for network fee).');
+    if (state.balanceLamports !== null && state.balanceLamports < lamportsIn + LIQ_STAKE_RESERVE_LAMPORTS) {
+      return showError('liqError', `Insufficient $PQSOL balance. Leave ${fmt.units(LIQ_STAKE_RESERVE_LAMPORTS, 9, { maxFrac: 9 })} PQSOL for 0.1 PQSOL signature fee, wallet rent floor, and ATA rent.`);
     }
 
     const btn = $('liqStakeSubmit');
@@ -654,8 +658,11 @@
       if ($('kpiEpoch') && ep !== undefined && ep !== null) {
         $('kpiEpoch').textContent = `Epoch ${ep}`;
       }
-      if ($('kpiQuorum') && net.pqFinality?.quorumPct !== undefined) {
-        $('kpiQuorum').textContent = `ML-DSA-44 quorum ${Number(net.pqFinality.quorumPct).toFixed(1)}%`;
+      const quorumPct = net.pqConsensusFinality?.quorumBps != null
+        ? Number(net.pqConsensusFinality.quorumBps) / 100
+        : net.pqFinality?.quorumPct;
+      if ($('kpiQuorum') && quorumPct !== undefined && quorumPct !== null && Number.isFinite(Number(quorumPct))) {
+        $('kpiQuorum').textContent = `ML-DSA-44 quorum ${Number(quorumPct).toFixed(1)}%`;
       }
     }
   }
@@ -762,7 +769,7 @@
 
     if (state.poolSpec?.pdas?.reserveVault) {
       try {
-        const resBal = await Edge.rpc('getBalance', [state.poolSpec.pdas.reserveVault, { commitment: 'confirmed' }]);
+        const resBal = await Edge.rpcCall('getBalance', [state.poolSpec.pdas.reserveVault, { commitment: 'confirmed' }]);
         state.poolReserveLamports = BigInt(resBal?.value ?? 0);
       } catch {
         state.poolReserveLamports = null;
@@ -774,7 +781,7 @@
     if (state.address) {
       const poolMint = state.poolSpec?.pdas?.poolMint || '';
       const [balRes, acctRes, ticketsRes, stBalRes] = await Promise.allSettled([
-        Edge.rpc('getBalance', [state.address, { commitment: 'confirmed' }]),
+        Edge.rpcCall('getBalance', [state.address, { commitment: 'confirmed' }]),
         apiGet(`/api/staking/accounts/${encodeURIComponent(state.address)}`),
         apiGet(`/api/stake-pool/tickets/${encodeURIComponent(state.address)}`),
         fetchStPqsolBalance(state.address, poolMint),
@@ -863,7 +870,7 @@
   $('liqUnstakeAmount')?.addEventListener('input', scheduleQuote);
   $('liqStakeMaxBtn')?.addEventListener('click', () => {
     if (state.balanceLamports === null) return;
-    const reserve = 2_050_000n; // leave fee + potential ATA rent buffer
+    const reserve = LIQ_STAKE_RESERVE_LAMPORTS; // 1 sig (0.1 PQSOL) + wallet rent floor + ATA rent
     const max = state.balanceLamports > reserve ? state.balanceLamports - reserve : 0n;
     $('liqStakeAmount').value = max > 0n ? fmt.units(max, 9, { maxFrac: 9 }).replace(/,/g, '') : '';
     scheduleQuote();
@@ -889,7 +896,7 @@
 
   $('stakeMaxBtn')?.addEventListener('click', () => {
     if (state.balanceLamports === null) return;
-    const reserve = stakeRentLamports() + 20_000n;
+    const reserve = 2n * FEE_PER_SIG_LAMPORTS + stakeRentLamports() + WALLET_RENT_FLOOR_LAMPORTS;
     const max = state.balanceLamports > reserve ? state.balanceLamports - reserve : 0n;
     $('stakeAmount').value = max > 0n ? fmt.units(max, 9, { maxFrac: 9 }).replace(/,/g, '') : '';
     updateFacts();
@@ -910,8 +917,9 @@
     if (lamports === null) return showError('stakeError', 'Enter a valid amount with up to 9 decimals.');
     if (lamports < STAKE_MIN_LAMPORTS) return showError('stakeError', 'Minimum delegation is 1 PQSOL.');
     const rent = stakeRentLamports();
-    if (state.balanceLamports !== null && state.balanceLamports < lamports + rent + 5000n) {
-      return showError('stakeError', `Insufficient balance. Need ${fmt.units(lamports + rent + 5000n, 9, { maxFrac: 9 })} PQSOL including rent and fee.`);
+    const nativeReserve = 2n * FEE_PER_SIG_LAMPORTS + rent + WALLET_RENT_FLOOR_LAMPORTS;
+    if (state.balanceLamports !== null && state.balanceLamports < lamports + nativeReserve) {
+      return showError('stakeError', `Insufficient balance. Need ${fmt.units(lamports + nativeReserve, 9, { maxFrac: 9 })} PQSOL including stake rent, wallet rent floor, and 2 signature fees (0.2 PQSOL).`);
     }
     const btn = $('stakeSubmit');
     state.busy = true;

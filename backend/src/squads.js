@@ -2165,11 +2165,13 @@ export function queryMemberSquads(db, memberAddress, programId = null) {
 /* Express Router Factory                                              */
 /* ------------------------------------------------------------------ */
 
-export function createSquadsRouter({ rpc, programId, db = null }) {
+export function createSquadsRouter({ rpc, programId, db = null, memberCacheTtlMs = 15_000 }) {
   const router = express.Router();
   router.use(express.json({ limit: "256kb" }));
 
   if (db) ensureSquadsIndexSchema(db);
+  const memberRefreshedAt = new Map();
+  const ttlMs = Math.max(0, Number(memberCacheTtlMs) || 0);
 
   const getProgramKey = () => toPublicKey(programId, "programId");
 
@@ -2226,8 +2228,11 @@ export function createSquadsRouter({ rpc, programId, db = null }) {
       const memberKey = toPublicKey(req.params.address, "address");
       const memberAddr = memberKey.toBase58();
       const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+      const nowMs = Date.now();
+      const lastRefresh = memberRefreshedAt.get(memberAddr) ?? 0;
+      const cacheFresh = ttlMs > 0 && nowMs - lastRefresh < ttlMs;
 
-      if (db && !forceRefresh) {
+      if (db && !forceRefresh && cacheFresh) {
         const indexed = queryMemberSquads(db, memberAddr, pid.toBase58());
         if (indexed.multisigs.length > 0) {
           res.json(
@@ -2242,7 +2247,7 @@ export function createSquadsRouter({ rpc, programId, db = null }) {
         }
       }
 
-      // RPC fallback: scan multisig accounts & index matches into SQLite if available.
+      // RPC fallback / TTL refresh: scan multisig accounts & index matches into SQLite if available.
       const accounts = rpc.getProgramAccounts
         ? await rpc.getProgramAccounts(pid, {
             filters: [{ memcmp: { offset: 0, bytes: base58Encode(DISC_MULTISIG) } }],
@@ -2250,6 +2255,7 @@ export function createSquadsRouter({ rpc, programId, db = null }) {
         : [];
       const multisigs = [];
       const pendingProposals = [];
+      const seenMultisigs = new Set();
       for (const acc of accounts) {
         let ms;
         try {
@@ -2260,8 +2266,12 @@ export function createSquadsRouter({ rpc, programId, db = null }) {
         const memberRec = ms.members.find((m) => m.key === memberAddr);
         if (!memberRec) continue;
         const msAddr = acc.pubkey.toBase58();
+        seenMultisigs.add(msAddr);
         if (db) {
-          upsertSquadsMultisig(db, { address: msAddr, programId: pid.toBase58(), multisig: ms });
+          upsertSquadsMultisig(db, { address: msAddr, programId: pid.toBase58(), multisig: ms, now: nowMs });
+          for (const m of ms.members) {
+            memberRefreshedAt.set(m.key, nowMs);
+          }
         }
         const pendingForMs = [];
         const total = Number(ms.transactionIndex);
@@ -2276,6 +2286,7 @@ export function createSquadsRouter({ rpc, programId, db = null }) {
               txIndex: idx,
               proposalAddress: pPda.toBase58(),
               proposal,
+              now: nowMs,
             });
           }
           if (awaitingVoteForMember(proposal, ms.staleTransactionIndex, memberAddr, memberRec.permissions)) {
@@ -2296,6 +2307,20 @@ export function createSquadsRouter({ rpc, programId, db = null }) {
           pendingVoteCount: pendingForMs.length,
           ...ms,
         });
+      }
+
+      if (db) {
+        // Evict stale memberships for this address that were no longer returned by RPC.
+        const existingRows = db
+          .prepare("SELECT sm.multisig FROM squads_members sm JOIN squads_multisigs m ON m.address = sm.multisig WHERE sm.member = ? AND m.program_id = ?")
+          .all(memberAddr, pid.toBase58());
+        const delMember = db.prepare("DELETE FROM squads_members WHERE multisig = ? AND member = ?");
+        for (const row of existingRows) {
+          if (!seenMultisigs.has(row.multisig)) {
+            delMember.run(row.multisig, memberAddr);
+          }
+        }
+        memberRefreshedAt.set(memberAddr, nowMs);
       }
 
       res.json(

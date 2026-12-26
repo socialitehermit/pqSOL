@@ -280,6 +280,76 @@ pub fn validate_create_recipient(
     Ok(())
 }
 
+/// Computes how many lamports `create_schedule` must transfer into `vault_ai`
+/// so the vault is always rent-exempt (`rent_min(0) + amount_lamports`),
+/// accounting for any pre-existing dust lamports.
+pub fn create_vault_topup_lamports(
+    amount_lamports: u64,
+    rent_min: u64,
+    current_lamports: u64,
+) -> Result<u64, EdgeEscrowError> {
+    let required = amount_lamports
+        .checked_add(rent_min)
+        .ok_or(EdgeEscrowError::MathOverflow)?;
+    Ok(required.saturating_sub(current_lamports))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScheduleClaimSweep {
+    pub recipient_amount: u64,
+    pub excess_amount: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExcessTarget {
+    SenderRefund,
+    Caller,
+    Recipient,
+}
+
+/// Splits the entire `vault_ai` balance on `claim_schedule` so the vault
+/// always drains to exactly `0` lamports (preventing dust griefing /
+/// `InsufficientFundsForRent` on Agave 5).
+pub fn compute_claim_sweep(
+    vault_lamports: u64,
+    escrow_amount: u64,
+) -> Result<ScheduleClaimSweep, EdgeEscrowError> {
+    if vault_lamports < escrow_amount {
+        return Err(EdgeEscrowError::InsufficientVault);
+    }
+    Ok(ScheduleClaimSweep {
+        recipient_amount: escrow_amount,
+        excess_amount: vault_lamports - escrow_amount,
+    })
+}
+
+/// Chooses the refund destination for `rent_min(0) + dust` on `claim_schedule`
+/// without breaking the existing 5-account layout.
+pub fn pick_claim_excess_target(
+    has_writable_sender_refund: bool,
+    caller_is_writable: bool,
+) -> ExcessTarget {
+    if has_writable_sender_refund {
+        ExcessTarget::SenderRefund
+    } else if caller_is_writable {
+        ExcessTarget::Caller
+    } else {
+        ExcessTarget::Recipient
+    }
+}
+
+/// Sweeps 100% of `vault_ai` on `cancel_schedule` so the vault lands at
+/// exactly `0` lamports and dust cannot freeze cancellation.
+pub fn compute_cancel_sweep(
+    vault_lamports: u64,
+    escrow_amount: u64,
+) -> Result<u64, EdgeEscrowError> {
+    if vault_lamports < escrow_amount {
+        return Err(EdgeEscrowError::InsufficientVault);
+    }
+    Ok(vault_lamports)
+}
+
 // ---------------------------------------------------------------------------
 // account helpers
 // ---------------------------------------------------------------------------
@@ -449,13 +519,13 @@ fn create_schedule(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -
         &[ESCROW_SEED, sender.key.as_ref(), &schedule_id_le, &[escrow_bump]],
     )?;
 
-    system_transfer(
-        sender,
-        vault_ai,
-        system_program_ai,
-        args.amount_lamports,
-        None,
-    )?;
+    // Keep vault rent-exempt even for tiny schedules (< rent_min(0)) so Agave 5
+    // accepts creation and dust cannot trap funds.
+    let rent_min = Rent::get()?.minimum_balance(0);
+    let topup = create_vault_topup_lamports(args.amount_lamports, rent_min, vault_ai.lamports())?;
+    if topup > 0 {
+        system_transfer(sender, vault_ai, system_program_ai, topup, None)?;
+    }
 
     let clock = Clock::get()?;
     let escrow = EscrowAccount {
@@ -509,9 +579,8 @@ fn claim_schedule(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) ->
     validate_claim_target(&escrow, recipient.key)?;
 
     let vault_bump = check_vault(program_id, escrow_ai.key, vault_ai, escrow.vault_bump)?;
-    if vault_ai.lamports() < escrow.amount_lamports {
-        return Err(EdgeEscrowError::InsufficientVault.into());
-    }
+    let vault_lamports = vault_ai.lamports();
+    let sweep = compute_claim_sweep(vault_lamports, escrow.amount_lamports)?;
 
     let clock = Clock::get()?;
     validate_claim_conditions(
@@ -521,17 +590,49 @@ fn claim_schedule(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) ->
         recipient.lamports(),
     )?;
 
+    let escrow_sender = escrow.sender;
     escrow.status = STATUS_CLAIMED;
     escrow.settled_slot = clock.slot;
     write_escrow(escrow_ai, &escrow)?;
 
-    system_transfer(
-        vault_ai,
-        recipient,
-        system_program_ai,
-        escrow.amount_lamports,
-        Some(&[VAULT_SEED, escrow_ai.key.as_ref(), &[vault_bump]]),
-    )?;
+    let vault_seeds: &[&[u8]] = &[VAULT_SEED, escrow_ai.key.as_ref(), &[vault_bump]];
+    let sender_refund_opt = accounts
+        .get(5)
+        .filter(|ai| ai.key == &escrow_sender && ai.is_writable);
+    let excess_ai = match pick_claim_excess_target(sender_refund_opt.is_some(), caller.is_writable) {
+        ExcessTarget::SenderRefund => sender_refund_opt.unwrap(),
+        ExcessTarget::Caller => caller,
+        ExcessTarget::Recipient => recipient,
+    };
+
+    // Always drain vault_ai to exactly 0 lamports so rent reserve or griefer dust
+    // can never trigger InsufficientFundsForRent.
+    if excess_ai.key == recipient.key {
+        system_transfer(
+            vault_ai,
+            recipient,
+            system_program_ai,
+            vault_lamports,
+            Some(vault_seeds),
+        )?;
+    } else {
+        system_transfer(
+            vault_ai,
+            recipient,
+            system_program_ai,
+            sweep.recipient_amount,
+            Some(vault_seeds),
+        )?;
+        if sweep.excess_amount > 0 {
+            system_transfer(
+                vault_ai,
+                excess_ai,
+                system_program_ai,
+                sweep.excess_amount,
+                Some(vault_seeds),
+            )?;
+        }
+    }
 
     solana_program::msg!(
         "EDGE_SCHEDULE_CLAIM:{}:{}:{}",
@@ -560,20 +661,20 @@ fn cancel_schedule(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -
     validate_cancel(&escrow, sender.key, sender.is_signer)?;
 
     let vault_bump = check_vault(program_id, escrow_ai.key, vault_ai, escrow.vault_bump)?;
-    if vault_ai.lamports() < escrow.amount_lamports {
-        return Err(EdgeEscrowError::InsufficientVault.into());
-    }
+    let refund_amount = compute_cancel_sweep(vault_ai.lamports(), escrow.amount_lamports)?;
 
     let clock = Clock::get()?;
     escrow.status = STATUS_CANCELLED;
     escrow.settled_slot = clock.slot;
     write_escrow(escrow_ai, &escrow)?;
 
+    // Sweep 100% of vault balance (principal + rent reserve + any dust) so
+    // vault_ai lands at exactly 0 lamports.
     system_transfer(
         vault_ai,
         sender,
         system_program_ai,
-        escrow.amount_lamports,
+        refund_amount,
         Some(&[VAULT_SEED, escrow_ai.key.as_ref(), &[vault_bump]]),
     )?;
 
@@ -1108,5 +1209,66 @@ mod tests {
             process_instruction(&program_id(), &[], &data),
             Err(ProgramError::NotEnoughAccountKeys)
         );
+    }
+
+    #[test]
+    fn dust_griefing_cannot_freeze_claim_or_cancel_schedule() {
+        let rent_min = 890_880u64;
+
+        // Tiny schedule (< rent_min) still seeds vault to rent_min + amount.
+        let tiny_amount = 100u64;
+        assert_eq!(
+            create_vault_topup_lamports(tiny_amount, rent_min, 0),
+            Ok(rent_min + tiny_amount)
+        );
+        // Pre-existing dust before create_schedule is subtracted cleanly.
+        assert_eq!(
+            create_vault_topup_lamports(tiny_amount, rent_min, 500),
+            Ok(rent_min + tiny_amount - 500)
+        );
+        // Already over-funded vault needs 0 additional transfer.
+        assert_eq!(
+            create_vault_topup_lamports(tiny_amount, rent_min, rent_min + tiny_amount + 777),
+            Ok(0)
+        );
+        // Overflow rejected.
+        assert_eq!(
+            create_vault_topup_lamports(u64::MAX, rent_min, 0),
+            Err(EdgeEscrowError::MathOverflow)
+        );
+
+        // Griefer sends 1 lamport dust (and larger dust) to a vault after creation.
+        for &amount in &[100u64, 1_000_000u64, 5_000_000u64] {
+            for &dust in &[0u64, 1u64, 42u64, 500_000u64] {
+                let vault_balance = rent_min + amount + dust;
+
+                // Claim sweeps 100%: recipient gets exact amount, excess gets rent_min + dust,
+                // vault ends at EXACTLY 0 lamports.
+                let claim = compute_claim_sweep(vault_balance, amount).unwrap();
+                assert_eq!(claim.recipient_amount, amount);
+                assert_eq!(claim.excess_amount, rent_min + dust);
+                assert_eq!(vault_balance - claim.recipient_amount - claim.excess_amount, 0);
+
+                // Cancel sweeps 100% back to sender: vault ends at EXACTLY 0 lamports.
+                let cancel_refund = compute_cancel_sweep(vault_balance, amount).unwrap();
+                assert_eq!(cancel_refund, vault_balance);
+                assert_eq!(vault_balance - cancel_refund, 0);
+            }
+        }
+
+        // Legacy vault underfunded below principal still errors cleanly.
+        assert_eq!(
+            compute_claim_sweep(999_999, 1_000_000),
+            Err(EdgeEscrowError::InsufficientVault)
+        );
+        assert_eq!(
+            compute_cancel_sweep(999_999, 1_000_000),
+            Err(EdgeEscrowError::InsufficientVault)
+        );
+
+        // Excess target fallback preserves 5-account compatibility.
+        assert_eq!(pick_claim_excess_target(true, true), ExcessTarget::SenderRefund);
+        assert_eq!(pick_claim_excess_target(false, true), ExcessTarget::Caller);
+        assert_eq!(pick_claim_excess_target(false, false), ExcessTarget::Recipient);
     }
 }

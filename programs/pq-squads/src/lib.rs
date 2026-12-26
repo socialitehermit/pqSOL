@@ -1137,7 +1137,7 @@ fn ix_config_tx_execute(
                 if sl_ai.key != spending_limit {
                     return Err(SquadsError::InvalidPda.into());
                 }
-                do_remove_spending_limit(program_id, multisig_ai.key, sl_ai, recipient_ai)?;
+                do_remove_spending_limit(program_id, multisig_ai.key, &ms, sl_ai, recipient_ai)?;
             }
             other => {
                 if apply_non_pda_config_action(&mut ms, other)? {
@@ -1214,6 +1214,7 @@ fn do_add_spending_limit<'a>(
 fn do_remove_spending_limit<'a>(
     program_id: &Pubkey,
     multisig_key: &Pubkey,
+    ms: &Multisig,
     sl_ai: &AccountInfo<'a>,
     rent_recipient_ai: &AccountInfo<'a>,
 ) -> ProgramResult {
@@ -1228,15 +1229,11 @@ fn do_remove_spending_limit<'a>(
     if sl_ai.key != &expected_sl || sl.bump != bump {
         return Err(SquadsError::InvalidPda.into());
     }
-    let reclaimed = sl_ai.lamports();
-    **sl_ai.try_borrow_mut_lamports()? = 0;
-    **rent_recipient_ai.try_borrow_mut_lamports()? = rent_recipient_ai
-        .lamports()
-        .checked_add(reclaimed)
-        .ok_or(SquadsError::ArithmeticOverflow)?;
-    sl_ai.try_borrow_mut_data()?.fill(0);
-    sl_ai.assign(&system_program::ID);
-    Ok(())
+    let expected_recipient = proposal_rent_recipient(ms);
+    if rent_recipient_ai.key != &expected_recipient {
+        return Err(SquadsError::Unauthorized.into());
+    }
+    close_pda_account(sl_ai, rent_recipient_ai)
 }
 
 fn require_spending_limit_authority(
@@ -1327,7 +1324,7 @@ fn ix_spending_limit_remove(
     }
     let sl = SpendingLimit::unpack(&sl_ai.data.borrow())?;
     require_spending_limit_authority(program_id, multisig_ai.key, &ms, sl.vault_index, authority_ai)?;
-    do_remove_spending_limit(program_id, multisig_ai.key, sl_ai, recipient_ai)
+    do_remove_spending_limit(program_id, multisig_ai.key, &ms, sl_ai, recipient_ai)
 }
 
 // ---------------------------------------------------------------------------
@@ -1355,7 +1352,10 @@ fn ix_spending_limit_use(
     if !member_ai.is_signer {
         return Err(ProgramError::MissingRequiredSignature);
     }
-    let _ms = load_multisig(program_id, multisig_ai)?;
+    let ms = load_multisig(program_id, multisig_ai)?;
+    if ms.is_member(member_ai.key).is_none() {
+        return Err(SquadsError::NotAMember.into());
+    }
     if sl_ai.owner != program_id {
         return Err(SquadsError::InvalidAccountOwner.into());
     }
@@ -2920,5 +2920,260 @@ mod tests {
         assert_eq!(accounts[3].lamports(), 4_500_000);
         drop(accounts);
         assert_eq!(u64::from_le_bytes(bf_backing[0..8].try_into().unwrap()), 0);
+    }
+
+    #[test]
+    fn spending_limit_use_rejects_removed_member_still_in_allowlist() {
+        let program_id = Pubkey::new_unique();
+        let (mut ms, m1, _m2, _m3) = make_2of3_multisig();
+        let evicted = pq_pubkey(77);
+        let dest = pq_pubkey(78);
+        let (ms_key, ms_bump) = multisig_pda(&program_id, &ms.creator, ms.salt);
+        ms.bump = ms_bump;
+
+        // `evicted` is NOT in `ms.members`, but IS still listed in `sl.members`.
+        assert!(ms.is_member(&evicted).is_none());
+        let seed = Pubkey::new_unique();
+        let (sl_key, sl_bump) = spending_limit_pda(&program_id, &ms_key, &seed);
+        let (vault_key, _) = vault_pda(&program_id, &ms_key, 0);
+        let sl = build_spending_limit(
+            ms_key,
+            seed,
+            0,
+            Pubkey::default(),
+            1_000_000_000,
+            PERIOD_DAY,
+            sl_bump,
+            vec![m1, evicted],
+            vec![dest],
+            0,
+        )
+        .unwrap();
+
+        let mut evicted_lamports = 1_000_000u64;
+        let mut evicted_data = vec![];
+        let evicted_owner = system_program::ID;
+
+        let mut ms_lamports = 5_000_000u64;
+        let mut ms_data = vec![0u8; MULTISIG_SIZE];
+        ms.pack(&mut ms_data).unwrap();
+        let ms_owner = program_id;
+
+        let mut sl_lamports = 3_000_000u64;
+        let mut sl_data = vec![0u8; SPENDING_LIMIT_SIZE];
+        sl.pack(&mut sl_data).unwrap();
+        let sl_owner = program_id;
+
+        let mut vault_lamports = 10_000_000_000u64;
+        let mut vault_data = vec![];
+        let vault_owner = system_program::ID;
+
+        let mut dest_lamports = 0u64;
+        let mut dest_data = vec![];
+        let dest_owner = system_program::ID;
+
+        let mut sys_lamports = 1u64;
+        let mut sys_data = vec![];
+        let sys_owner = system_program::ID;
+
+        let accounts = vec![
+            AccountInfo::new(
+                &evicted,
+                true,
+                false,
+                &mut evicted_lamports,
+                &mut evicted_data,
+                &evicted_owner,
+                false,
+                0,
+            ),
+            AccountInfo::new(
+                &ms_key,
+                false,
+                false,
+                &mut ms_lamports,
+                &mut ms_data,
+                &ms_owner,
+                false,
+                0,
+            ),
+            AccountInfo::new(
+                &sl_key,
+                false,
+                true,
+                &mut sl_lamports,
+                &mut sl_data,
+                &sl_owner,
+                false,
+                0,
+            ),
+            AccountInfo::new(
+                &vault_key,
+                false,
+                true,
+                &mut vault_lamports,
+                &mut vault_data,
+                &vault_owner,
+                false,
+                0,
+            ),
+            AccountInfo::new(
+                &dest,
+                false,
+                true,
+                &mut dest_lamports,
+                &mut dest_data,
+                &dest_owner,
+                false,
+                0,
+            ),
+            AccountInfo::new(
+                &system_program::ID,
+                false,
+                false,
+                &mut sys_lamports,
+                &mut sys_data,
+                &sys_owner,
+                false,
+                0,
+            ),
+        ];
+
+        let mut ix_data = Vec::with_capacity(10);
+        ix_data.push(TAG_SPENDING_LIMIT_USE);
+        ix_data.extend_from_slice(&100_000u64.to_le_bytes());
+        ix_data.push(9);
+
+        let err = process_instruction(&program_id, &accounts, &ix_data).unwrap_err();
+        assert_eq!(err, SquadsError::NotAMember.into());
+    }
+
+    #[test]
+    fn spending_limit_remove_enforces_rent_recipient_and_rejects_self_close() {
+        let program_id = Pubkey::new_unique();
+        let (mut ms, m1, _m2, _m3) = make_2of3_multisig();
+        let collector = pq_pubkey(90);
+        let thief = pq_pubkey(91);
+        let (ms_key, ms_bump) = multisig_pda(&program_id, &ms.creator, ms.salt);
+        ms.bump = ms_bump;
+        ms.config_authority = m1;
+        ms.rent_collector = collector;
+
+        let seed = Pubkey::new_unique();
+        let (sl_key, sl_bump) = spending_limit_pda(&program_id, &ms_key, &seed);
+        let sl = build_spending_limit(
+            ms_key,
+            seed,
+            0,
+            Pubkey::default(),
+            1_000_000_000,
+            PERIOD_DAY,
+            sl_bump,
+            vec![m1],
+            vec![],
+            0,
+        )
+        .unwrap();
+
+        let make_backing = |val: &SpendingLimit| {
+            let mut b = vec![0u8; 8 + SPENDING_LIMIT_SIZE];
+            b[0..8].copy_from_slice(&(SPENDING_LIMIT_SIZE as u64).to_le_bytes());
+            val.pack(&mut b[8..]).unwrap();
+            b
+        };
+
+        // 1) Wrong rent recipient is rejected with Unauthorized.
+        {
+            let mut ms_lamports = 5_000_000u64;
+            let mut ms_data = vec![0u8; MULTISIG_SIZE];
+            ms.pack(&mut ms_data).unwrap();
+            let ms_owner = program_id;
+
+            let mut auth_lamports = 1_000_000u64;
+            let mut auth_data = vec![];
+            let auth_owner = system_program::ID;
+
+            let mut sl_lamports = 4_000_000u64;
+            let mut sl_backing = make_backing(&sl);
+            let sl_owner = program_id;
+
+            let mut thief_lamports = 100u64;
+            let mut thief_data = vec![];
+            let thief_owner = system_program::ID;
+
+            let accounts = vec![
+                AccountInfo::new(&ms_key, false, false, &mut ms_lamports, &mut ms_data, &ms_owner, false, 0),
+                AccountInfo::new(&m1, true, false, &mut auth_lamports, &mut auth_data, &auth_owner, false, 0),
+                AccountInfo::new(&sl_key, false, true, &mut sl_lamports, &mut sl_backing[8..], &sl_owner, false, 0),
+                AccountInfo::new(&thief, false, true, &mut thief_lamports, &mut thief_data, &thief_owner, false, 0),
+            ];
+            let err = process_instruction(&program_id, &accounts, &[TAG_SPENDING_LIMIT_REMOVE]).unwrap_err();
+            assert_eq!(err, SquadsError::Unauthorized.into());
+        }
+
+        // 2) Self-close (even if rent_collector == sl_key) is rejected with ProtectedAccount.
+        {
+            let mut ms_self = ms.clone();
+            ms_self.rent_collector = sl_key;
+            let mut ms_lamports = 5_000_000u64;
+            let mut ms_data = vec![0u8; MULTISIG_SIZE];
+            ms_self.pack(&mut ms_data).unwrap();
+            let ms_owner = program_id;
+
+            let mut auth_lamports = 1_000_000u64;
+            let mut auth_data = vec![];
+            let auth_owner = system_program::ID;
+
+            let mut sl_lamports = 4_000_000u64;
+            let mut sl_backing = make_backing(&sl);
+            let sl_owner = program_id;
+
+            let mut rec_lamports = 4_000_000u64;
+            let mut rec_data = vec![];
+            let rec_owner = program_id;
+
+            let accounts = vec![
+                AccountInfo::new(&ms_key, false, false, &mut ms_lamports, &mut ms_data, &ms_owner, false, 0),
+                AccountInfo::new(&m1, true, false, &mut auth_lamports, &mut auth_data, &auth_owner, false, 0),
+                AccountInfo::new(&sl_key, false, true, &mut sl_lamports, &mut sl_backing[8..], &sl_owner, false, 0),
+                AccountInfo::new(&sl_key, false, true, &mut rec_lamports, &mut rec_data, &rec_owner, false, 0),
+            ];
+            let err = process_instruction(&program_id, &accounts, &[TAG_SPENDING_LIMIT_REMOVE]).unwrap_err();
+            assert_eq!(err, SquadsError::ProtectedAccount.into());
+        }
+
+        // 3) Valid rent_collector reclaims 100% rent, reallocs to 0, and assigns system program.
+        {
+            let mut ms_lamports = 5_000_000u64;
+            let mut ms_data = vec![0u8; MULTISIG_SIZE];
+            ms.pack(&mut ms_data).unwrap();
+            let ms_owner = program_id;
+
+            let mut auth_lamports = 1_000_000u64;
+            let mut auth_data = vec![];
+            let auth_owner = system_program::ID;
+
+            let mut sl_lamports = 4_000_000u64;
+            let mut sl_backing = make_backing(&sl);
+            let sl_owner = program_id;
+
+            let mut col_lamports = 500_000u64;
+            let mut col_data = vec![];
+            let col_owner = system_program::ID;
+
+            let accounts = vec![
+                AccountInfo::new(&ms_key, false, false, &mut ms_lamports, &mut ms_data, &ms_owner, false, 0),
+                AccountInfo::new(&m1, true, false, &mut auth_lamports, &mut auth_data, &auth_owner, false, 0),
+                AccountInfo::new(&sl_key, false, true, &mut sl_lamports, &mut sl_backing[8..], &sl_owner, false, 0),
+                AccountInfo::new(&collector, false, true, &mut col_lamports, &mut col_data, &col_owner, false, 0),
+            ];
+            process_instruction(&program_id, &accounts, &[TAG_SPENDING_LIMIT_REMOVE]).unwrap();
+            assert_eq!(accounts[2].lamports(), 0);
+            assert_eq!(accounts[2].data_len(), 0);
+            assert_eq!(*accounts[2].owner, system_program::ID);
+            assert_eq!(accounts[3].lamports(), 4_500_000);
+            drop(accounts);
+            assert_eq!(u64::from_le_bytes(sl_backing[0..8].try_into().unwrap()), 0);
+        }
     }
 }

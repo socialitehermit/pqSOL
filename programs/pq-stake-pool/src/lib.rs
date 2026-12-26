@@ -8,14 +8,14 @@
 //!   0  InitPool               [0, deposit_fee_bps:u16, withdrawal_fee_bps:u16]
 //!   1  DepositPqsol           [1, lamports_in:u64, min_pool_tokens_out:u64]
 //!   2  WithdrawInstant        [2, pool_tokens_in:u64, min_lamports_out:u64]
-//!   3  OrderUnstake           [3, ticket_id:u64, pool_tokens_in:u64]
-//!   4  ClaimUnstake           [4, ticket_id:u64]
+//!   3  OrderUnstake           [3, ticket_id:u64, pool_tokens_in:u64] (escrows lamports in ticket PDA)
+//!   4  ClaimUnstake           [4, ticket_id:u64] (pays from ticket PDA + refunds rent)
 //!   5  InjectRewards          [5, lamports_in:u64]
 //!   6  UpdateConfig           [6, deposit_fee_bps:u16, withdrawal_fee_bps:u16, paused:u8]
 //!   7  RotateManager          [7, new_manager:32]
 //!   8  InitValidatorList      [8]
 //!   9  AddValidatorToPool     [9]
-//!   10 IncreaseValidatorStake [10, lamports:u64]
+//!   10 IncreaseValidatorStake [10, lamports:u64] or [10, lamports:u64, transient_seed:u64]
 //!   11 DecreaseValidatorStake [11]
 //!   12 HarvestValidatorStake  [12, lamports:u64]
 //!
@@ -44,11 +44,11 @@ use solana_program::{
 
 pub mod state;
 use state::{
-    config_pda, mint_pda, reserve_pda, ticket_pda, validator_list_pda, validator_stake_pda,
-    DelayedUnstakeTicket, StakePoolConfig, StakePoolError, ValidatorList, ValidatorStatus,
-    CONFIG_SIZE, MAX_FEE_BPS, MAX_VALIDATORS, SEED_CONFIG, SEED_MINT, SEED_PREFIX, SEED_RESERVE,
-    SEED_TICKET, SEED_VALIDATORS, SEED_VSTAKE, STAKE_ACCOUNT_SPACE, STPQSOL_DECIMALS, TICKET_SIZE,
-    UNSTAKE_COOLDOWN_EPOCHS, VALIDATOR_LIST_SIZE,
+    config_pda, mint_pda, reserve_pda, ticket_pda, transient_stake_pda, validator_list_pda,
+    validator_stake_pda, DelayedUnstakeTicket, StakePoolConfig, StakePoolError, ValidatorList,
+    ValidatorStatus, CONFIG_SIZE, MAX_FEE_BPS, MAX_VALIDATORS, SEED_CONFIG, SEED_MINT, SEED_PREFIX,
+    SEED_RESERVE, SEED_TICKET, SEED_TRANSIENT, SEED_VALIDATORS, SEED_VSTAKE, STAKE_ACCOUNT_SPACE,
+    STPQSOL_DECIMALS, TICKET_SIZE, UNSTAKE_COOLDOWN_EPOCHS, VALIDATOR_LIST_SIZE,
 };
 
 pub const TAG_INIT_POOL: u8 = 0;
@@ -374,7 +374,10 @@ pub fn apply_withdraw_instant(
     if pool_tokens_in > cfg.pool_token_supply {
         return Err(StakePoolError::InsufficientReserve);
     }
-    let quote = cfg.quote_withdraw(pool_tokens_in, true)?;
+    // Waive the withdrawal fee on the final burn so `pool_token_supply == 0`
+    // strictly implies `total_lamports == 0` (prevents orphaned fee drain).
+    let is_final_withdraw = pool_tokens_in == cfg.pool_token_supply;
+    let quote = cfg.quote_withdraw(pool_tokens_in, !is_final_withdraw)?;
     if quote.net_lamports == 0 {
         return Err(StakePoolError::WithdrawalTooSmall);
     }
@@ -435,6 +438,9 @@ pub fn apply_inject_rewards(
     if lamports_in == 0 {
         return Err(StakePoolError::ZeroAmount);
     }
+    if cfg.pool_token_supply == 0 {
+        return Err(StakePoolError::EmptyPool);
+    }
     cfg.total_lamports = cfg
         .total_lamports
         .checked_add(lamports_in)
@@ -445,6 +451,18 @@ pub fn apply_inject_rewards(
         .ok_or(StakePoolError::ArithmeticOverflow)?;
     cfg.last_update_epoch = epoch;
     cfg.exchange_rate_e9()
+}
+
+/// Splits an escrowed delayed-unstake ticket PDA's lamports into the exact
+/// payout sent to `destination` and the rent-exempt refund returned to `owner`.
+pub fn settle_ticket_lamports(
+    ticket_lamports: u64,
+    ticket_amount: u64,
+) -> Result<(u64, u64), StakePoolError> {
+    let rent_refund = ticket_lamports
+        .checked_sub(ticket_amount)
+        .ok_or(StakePoolError::InsufficientReserve)?;
+    Ok((ticket_amount, rent_refund))
 }
 
 pub fn check_ticket_claimable(
@@ -746,6 +764,7 @@ fn ix_order_unstake(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
     let owner_ai = next_account_info(&mut it)?;
     let config_ai = next_account_info(&mut it)?;
     let mint_ai = next_account_info(&mut it)?;
+    let reserve_ai = next_account_info(&mut it)?;
     let ticket_ai = next_account_info(&mut it)?;
     let owner_token_ai = next_account_info(&mut it)?;
     let token_program_ai = next_account_info(&mut it)?;
@@ -759,6 +778,7 @@ fn ix_order_unstake(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
 
     let mut cfg = load_config(program_id, config_ai)?;
     check_pool_mint(mint_ai, &cfg)?;
+    check_reserve_vault(reserve_ai, &cfg)?;
     check_token_account(owner_token_ai, &cfg.pool_mint)?;
 
     let (expected_ticket, ticket_bump) = ticket_pda(program_id, owner_ai.key, ticket_id);
@@ -804,6 +824,16 @@ fn ix_order_unstake(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
             &ticket_id_bytes,
             &bump_arr,
         ],
+    )?;
+
+    // Escrow the full delayed-unstake payout inside the ticket PDA so neither
+    // WithdrawInstant nor IncreaseValidatorStake can ever starve matured claims.
+    transfer_from_reserve(
+        reserve_ai,
+        ticket_ai,
+        system_ai,
+        lamports_amount,
+        cfg.reserve_bump,
     )?;
 
     let ticket = DelayedUnstakeTicket {
@@ -866,13 +896,14 @@ fn ix_claim_unstake(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) 
     let epoch = Clock::get()?.epoch;
     check_ticket_claimable(&ticket, owner_ai.key, ticket_id, epoch)?;
 
-    transfer_from_reserve(
-        reserve_ai,
-        destination_ai,
-        system_ai,
-        ticket.lamports_amount,
-        cfg.reserve_bump,
-    )?;
+    // Pay escrowed ticket.lamports_amount directly from ticket_ai to destination
+    // and refund remaining rent-exempt lamports to owner_ai (never debits reserve_ai).
+    let (payout, rent_refund) = settle_ticket_lamports(ticket_ai.lamports(), ticket.lamports_amount)?;
+    **destination_ai.try_borrow_mut_lamports()? = destination_ai
+        .lamports()
+        .checked_add(payout)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+    **ticket_ai.try_borrow_mut_lamports()? = rent_refund;
     close_pda_account(ticket_ai, owner_ai)?;
 
     msg!(
@@ -1013,11 +1044,17 @@ pub fn parse_add_validator_to_pool(data: &[u8]) -> Result<(), StakePoolError> {
     Ok(())
 }
 
-pub fn parse_increase_validator_stake(data: &[u8]) -> Result<u64, StakePoolError> {
-    if data.len() != 8 {
-        return Err(StakePoolError::InvalidInstruction);
+pub fn parse_increase_validator_stake(data: &[u8]) -> Result<(u64, Option<u64>), StakePoolError> {
+    if data.len() == 8 {
+        let lamports = read_u64(data, 0).map_err(|_| StakePoolError::InvalidInstruction)?;
+        return Ok((lamports, None));
     }
-    read_u64(data, 0).map_err(|_| StakePoolError::InvalidInstruction)
+    if data.len() == 16 {
+        let lamports = read_u64(data, 0).map_err(|_| StakePoolError::InvalidInstruction)?;
+        let transient_seed = read_u64(data, 8).map_err(|_| StakePoolError::InvalidInstruction)?;
+        return Ok((lamports, Some(transient_seed)));
+    }
+    Err(StakePoolError::InvalidInstruction)
 }
 
 pub fn parse_decrease_validator_stake(data: &[u8]) -> Result<(), StakePoolError> {
@@ -1054,6 +1091,28 @@ pub fn apply_increase_validator_stake(
     entry.last_update_epoch = epoch;
     entry.status = ValidatorStatus::Active as u8;
     Ok(entry.active_stake_lamports)
+}
+
+pub fn apply_increase_validator_stake_transient(
+    list: &mut ValidatorList,
+    vote_account: &Pubkey,
+    lamports: u64,
+    epoch: u64,
+) -> Result<u64, StakePoolError> {
+    if lamports == 0 {
+        return Err(StakePoolError::ZeroAmount);
+    }
+    let idx = list
+        .find_index(vote_account)
+        .ok_or(StakePoolError::ValidatorNotFound)?;
+    let entry = &mut list.entries[idx];
+    entry.transient_stake_lamports = entry
+        .transient_stake_lamports
+        .checked_add(lamports)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+    entry.last_update_epoch = epoch;
+    entry.status = ValidatorStatus::Active as u8;
+    Ok(entry.transient_stake_lamports)
 }
 
 pub fn apply_decrease_validator_stake(
@@ -1206,7 +1265,8 @@ fn ix_add_validator_to_pool(
 
 // ---------------------------------------------------------------------------
 // Tag 10: IncreaseValidatorStake (Manager only; real Stake Program CPI)
-// [10, lamports:u64 LE]
+// [10, lamports:u64 LE]                      -> initial delegation into vstake PDA
+// [10, lamports:u64 LE, transient_seed:u64]  -> incremental delegation via transient PDA
 // ---------------------------------------------------------------------------
 
 fn ix_increase_validator_stake(
@@ -1214,7 +1274,7 @@ fn ix_increase_validator_stake(
     accounts: &[AccountInfo],
     data: &[u8],
 ) -> ProgramResult {
-    let lamports = parse_increase_validator_stake(data)?;
+    let (lamports, transient_seed_opt) = parse_increase_validator_stake(data)?;
     if lamports == 0 {
         return Err(StakePoolError::ZeroAmount.into());
     }
@@ -1249,14 +1309,16 @@ fn ix_increase_validator_stake(
         return Err(StakePoolError::InvalidPda.into());
     }
 
-    // Move lamports from reserve_vault to vstake PDA while preserving reserve rent-exempt floor.
-    transfer_from_reserve(reserve_ai, vstake_ai, system_ai, lamports, cfg.reserve_bump)?;
+    let cfg_bump_arr = [cfg.config_bump];
+    let cfg_seeds: &[&[u8]] = &[SEED_PREFIX, SEED_CONFIG, &cfg_bump_arr];
+    let epoch = Clock::get()?.epoch;
 
-    // First delegation initializes the native 200-byte StakeStateV2 account owned by Stake Program.
+    // Initial delegation when canonical vstake PDA is still System-owned & empty.
     if vstake_ai.owner == &system_program::ID {
         if !vstake_ai.data_is_empty() {
             return Err(StakePoolError::AlreadyInitialized.into());
         }
+        transfer_from_reserve(reserve_ai, vstake_ai, system_ai, lamports, cfg.reserve_bump)?;
         let min_stake_rent = Rent::get()?.minimum_balance(STAKE_ACCOUNT_SPACE);
         if vstake_ai.lamports() < min_stake_rent {
             return Err(StakePoolError::InsufficientReserve.into());
@@ -1287,18 +1349,91 @@ fn ix_increase_validator_stake(
             &init_ix,
             &[vstake_ai.clone(), rent_ai.clone(), stake_program_ai.clone()],
         )?;
-    } else if vstake_ai.owner != &STAKE_PROGRAM_ID {
+        let delegate_ix = stake_ix::delegate_stake(vstake_ai.key, config_ai.key, vote_ai.key);
+        invoke_signed(
+            &delegate_ix,
+            &[
+                vstake_ai.clone(),
+                vote_ai.clone(),
+                clock_ai.clone(),
+                stake_history_ai.clone(),
+                stake_config_ai.clone(),
+                config_ai.clone(),
+                stake_program_ai.clone(),
+            ],
+            &[cfg_seeds],
+        )?;
+
+        let total_active = apply_increase_validator_stake(&mut vlist, vote_ai.key, lamports, epoch)?;
+        vlist.pack(&mut vlist_ai.try_borrow_mut_data()?)?;
+
+        msg!(
+            "PQ_STAKE_VALIDATOR_INCREASE:{}:{}:{}",
+            vote_ai.key,
+            lamports,
+            total_active
+        );
+        return Ok(());
+    }
+
+    if vstake_ai.owner != &STAKE_PROGRAM_ID {
         return Err(StakePoolError::InvalidAccountOwner.into());
     }
 
-    // Delegate via real Solana Stake Program CPI signed by config PDA.
-    let cfg_bump_arr = [cfg.config_bump];
-    let cfg_seeds: &[&[u8]] = &[SEED_PREFIX, SEED_CONFIG, &cfg_bump_arr];
-    let delegate_ix = stake_ix::delegate_stake(vstake_ai.key, config_ai.key, vote_ai.key);
+    // Incremental delegation: vstake PDA is already Stake-owned/delegated, so allocate
+    // a deterministic transient stake PDA (["pq-stake-pool", "transient", vote, seed_le8])
+    // matching upstream solana-program/stake-pool.
+    let transient_seed = transient_seed_opt.ok_or(StakePoolError::StakeAlreadyDelegated)?;
+    let transient_ai = next_account_info(&mut it)
+        .map_err(|_| ProgramError::from(StakePoolError::InvalidTransientStake))?;
+    let (expected_transient, transient_bump) =
+        transient_stake_pda(program_id, vote_ai.key, transient_seed);
+    if transient_ai.key != &expected_transient {
+        return Err(StakePoolError::InvalidPda.into());
+    }
+    if transient_ai.owner != &system_program::ID || !transient_ai.data_is_empty() {
+        return Err(StakePoolError::AlreadyInitialized.into());
+    }
+
+    transfer_from_reserve(reserve_ai, transient_ai, system_ai, lamports, cfg.reserve_bump)?;
+    let min_stake_rent = Rent::get()?.minimum_balance(STAKE_ACCOUNT_SPACE);
+    if transient_ai.lamports() < min_stake_rent {
+        return Err(StakePoolError::InsufficientReserve.into());
+    }
+
+    let seed_bytes = transient_seed.to_le_bytes();
+    let transient_bump_arr = [transient_bump];
+    let transient_seeds: &[&[u8]] = &[
+        SEED_PREFIX,
+        SEED_TRANSIENT,
+        vote_ai.key.as_ref(),
+        &seed_bytes,
+        &transient_bump_arr,
+    ];
+    invoke_signed(
+        &system_instruction::allocate(transient_ai.key, STAKE_ACCOUNT_SPACE as u64),
+        &[transient_ai.clone(), system_ai.clone()],
+        &[transient_seeds],
+    )?;
+    invoke_signed(
+        &system_instruction::assign(transient_ai.key, &STAKE_PROGRAM_ID),
+        &[transient_ai.clone(), system_ai.clone()],
+        &[transient_seeds],
+    )?;
+    let authorized = Authorized {
+        staker: *config_ai.key,
+        withdrawer: *config_ai.key,
+    };
+    let init_ix = stake_ix::initialize(transient_ai.key, &authorized, &Lockup::default());
+    invoke(
+        &init_ix,
+        &[transient_ai.clone(), rent_ai.clone(), stake_program_ai.clone()],
+    )?;
+    let delegate_ix = stake_ix::delegate_stake(transient_ai.key, config_ai.key, vote_ai.key);
     invoke_signed(
         &delegate_ix,
         &[
-            vstake_ai.clone(),
+            transient_ai.clone(),
             vote_ai.clone(),
             clock_ai.clone(),
             stake_history_ai.clone(),
@@ -1309,15 +1444,16 @@ fn ix_increase_validator_stake(
         &[cfg_seeds],
     )?;
 
-    let epoch = Clock::get()?.epoch;
-    let total_active = apply_increase_validator_stake(&mut vlist, vote_ai.key, lamports, epoch)?;
+    let total_transient =
+        apply_increase_validator_stake_transient(&mut vlist, vote_ai.key, lamports, epoch)?;
     vlist.pack(&mut vlist_ai.try_borrow_mut_data()?)?;
 
     msg!(
-        "PQ_STAKE_VALIDATOR_INCREASE:{}:{}:{}",
+        "PQ_STAKE_VALIDATOR_INCREASE_TRANSIENT:{}:{}:{}:{}",
         vote_ai.key,
+        transient_seed,
         lamports,
-        total_active
+        total_transient
     );
     Ok(())
 }
@@ -1884,7 +2020,14 @@ mod tests {
         let amt = 12_345_678_901u64;
         assert_eq!(
             parse_increase_validator_stake(&amt.to_le_bytes()).unwrap(),
-            amt
+            (amt, None)
+        );
+        let mut inc_transient = [0u8; 16];
+        inc_transient[0..8].copy_from_slice(&amt.to_le_bytes());
+        inc_transient[8..16].copy_from_slice(&77u64.to_le_bytes());
+        assert_eq!(
+            parse_increase_validator_stake(&inc_transient).unwrap(),
+            (amt, Some(77))
         );
         assert_eq!(
             parse_increase_validator_stake(&[1, 2, 3]).unwrap_err(),
@@ -1904,6 +2047,73 @@ mod tests {
         assert_eq!(
             parse_harvest_validator_stake(&[]).unwrap_err(),
             StakePoolError::InvalidInstruction
+        );
+    }
+
+    #[test]
+    fn empty_pool_drain_prevented() {
+        let mut cfg = make_cfg(0, 500); // 5% instant withdrawal fee
+        // Reject reward injection when pool has zero stPQSOL supply
+        assert_eq!(
+            apply_inject_rewards(&mut cfg, 1_000_000_000, 1).unwrap_err(),
+            StakePoolError::EmptyPool
+        );
+
+        // Deposit, earn rewards, then final burn waives withdrawal fee so
+        // pool_token_supply == 0 strictly implies total_lamports == 0.
+        apply_deposit(&mut cfg, 1_000_000_000, 0, 1).unwrap();
+        apply_inject_rewards(&mut cfg, 500_000_000, 2).unwrap();
+        let (net_out, fee_out) = apply_withdraw_instant(&mut cfg, 1_000_000_000, 0, 3).unwrap();
+        assert_eq!(net_out, 1_500_000_000);
+        assert_eq!(fee_out, 0);
+        assert_eq!(cfg.pool_token_supply, 0);
+        assert_eq!(cfg.total_lamports, 0);
+
+        // Even if corrupted/orphaned state has total_lamports > 0 with 0 supply,
+        // attacker CANNOT deposit 1 lamport to drain it.
+        cfg.total_lamports = 999_999;
+        assert_eq!(
+            apply_deposit(&mut cfg, 1, 0, 4).unwrap_err(),
+            StakePoolError::EmptyPool
+        );
+
+        // Fresh 1:1 deposit works once cleanly balanced at (0, 0).
+        cfg.total_lamports = 0;
+        let (minted, _) = apply_deposit(&mut cfg, 2_000_000_000, 2_000_000_000, 5).unwrap();
+        assert_eq!(minted, 2_000_000_000);
+    }
+
+    #[test]
+    fn transient_stake_pda_and_escrowed_ticket_settlement() {
+        let pid = test_program_id();
+        let vote = Pubkey::new_from_array([77u8; 32]);
+        let (t1, _) = transient_stake_pda(&pid, &vote, 1);
+        let (t2, _) = transient_stake_pda(&pid, &vote, 2);
+        assert_ne!(t1, t2);
+        let (vstake, _) = validator_stake_pda(&pid, &vote);
+        assert_ne!(t1, vstake);
+
+        let mut list = ValidatorList::new(MAX_VALIDATORS as u32);
+        list.add_validator(vote, vstake, 10).unwrap();
+        apply_increase_validator_stake(&mut list, &vote, 5_000_000_000, 11).unwrap();
+        let transient =
+            apply_increase_validator_stake_transient(&mut list, &vote, 3_000_000_000, 12).unwrap();
+        assert_eq!(transient, 3_000_000_000);
+        assert_eq!(list.entries[0].active_stake_lamports, 5_000_000_000);
+        assert_eq!(list.entries[0].transient_stake_lamports, 3_000_000_000);
+
+        // Escrowed ticket settlement pays full lamports even when reserve is empty/at rent floor.
+        let ticket_rent = 1_621_440u64;
+        let ticket_amount = 4_000_000_000u64;
+        let (payout, rent_refund) =
+            settle_ticket_lamports(ticket_rent + ticket_amount, ticket_amount).unwrap();
+        assert_eq!(payout, ticket_amount);
+        assert_eq!(rent_refund, ticket_rent);
+
+        // Underfunded ticket fails cleanly.
+        assert_eq!(
+            settle_ticket_lamports(ticket_amount - 1, ticket_amount).unwrap_err(),
+            StakePoolError::InsufficientReserve
         );
     }
 }

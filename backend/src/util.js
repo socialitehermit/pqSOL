@@ -465,7 +465,7 @@ function matchesAccountFilters(data, filters) {
  */
 export function withAgave5ProgramAccounts(
   conn,
-  { timeoutMs = 15000, maxSignatures = 200 } = {},
+  { timeoutMs = 15000, maxSignatures = 200, db = null } = {},
 ) {
   if (!conn || typeof conn !== "object") return conn;
   const origGetProgramAccounts =
@@ -474,7 +474,71 @@ export function withAgave5ProgramAccounts(
       : null;
 
   let methodNotFound = false;
-  const stateByProgram = new Map(); // programId -> { seenSigs: Set<string>, candidates: Set<string> }
+  const stateByProgram = new Map(); // programId -> { seenSigs: Set<string>, candidates: Set<string>, hydrated: boolean }
+
+  if (db && typeof db.exec === "function") {
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS program_accounts_index (
+          program_id TEXT NOT NULL,
+          account_pubkey TEXT NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (program_id, account_pubkey)
+        );
+        CREATE INDEX IF NOT EXISTS idx_prog_accts_pid ON program_accounts_index (program_id);
+      `);
+    } catch {
+      /* read-only or mock db */
+    }
+  }
+
+  function ensureState(pidStr) {
+    let state = stateByProgram.get(pidStr);
+    if (!state) {
+      state = { seenSigs: new Set(), candidates: new Set(), hydrated: false };
+      if (db && typeof db.prepare === "function") {
+        try {
+          const rows = db
+            .prepare("SELECT account_pubkey FROM program_accounts_index WHERE program_id = ?")
+            .all(pidStr);
+          for (const row of rows) {
+            if (row?.account_pubkey) state.candidates.add(row.account_pubkey);
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      state.hydrated = true;
+      stateByProgram.set(pidStr, state);
+    }
+    return state;
+  }
+
+  function persistCandidates(pidStr, pubkeys) {
+    if (!pubkeys || !pubkeys.length) return;
+    const state = ensureState(pidStr);
+    const added = [];
+    for (const pk of pubkeys) {
+      const s = typeof pk === "string" ? pk : pk?.toBase58?.();
+      if (!s || s === pidStr) continue;
+      if (!state.candidates.has(s)) {
+        state.candidates.add(s);
+        added.push(s);
+      }
+    }
+    if (added.length && db && typeof db.prepare === "function") {
+      try {
+        const stmt = db.prepare(
+          `INSERT OR REPLACE INTO program_accounts_index (program_id, account_pubkey, updated_at)
+           VALUES (?, ?, ?)`,
+        );
+        const ts = Date.now();
+        for (const s of added) stmt.run(pidStr, s, ts);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 
   async function fetchSigs(programKey, limit) {
     const endpoint =
@@ -509,11 +573,7 @@ export function withAgave5ProgramAccounts(
   async function scanProgramAccounts(programId, config = {}) {
     const programKey = toPublicKey(programId, "programId");
     const pidStr = programKey.toBase58();
-    let state = stateByProgram.get(pidStr);
-    if (!state) {
-      state = { seenSigs: new Set(), candidates: new Set() };
-      stateByProgram.set(pidStr, state);
-    }
+    const state = ensureState(pidStr);
 
     const sigs = await fetchSigs(programKey, maxSignatures);
     const newSigs = [];
@@ -524,6 +584,7 @@ export function withAgave5ProgramAccounts(
       newSigs.push(sig);
     }
 
+    const newlyDiscovered = [];
     for (const sig of newSigs) {
       state.seenSigs.add(sig);
       try {
@@ -535,19 +596,20 @@ export function withAgave5ProgramAccounts(
         const keys = msg?.staticAccountKeys ?? msg?.accountKeys ?? [];
         for (const k of keys) {
           const s = typeof k === "string" ? k : k?.toBase58?.();
-          if (s && s !== pidStr) state.candidates.add(s);
+          if (s && s !== pidStr) newlyDiscovered.push(s);
         }
         const loaded = tx?.meta?.loadedAddresses;
         if (loaded) {
           for (const k of [...(loaded.writable ?? []), ...(loaded.readonly ?? [])]) {
             const s = typeof k === "string" ? k : k?.toBase58?.();
-            if (s && s !== pidStr) state.candidates.add(s);
+            if (s && s !== pidStr) newlyDiscovered.push(s);
           }
         }
       } catch {
         /* skip unreadable or pruned tx */
       }
     }
+    if (newlyDiscovered.length) persistCandidates(pidStr, newlyDiscovered);
 
     const candidateKeys = [...state.candidates].map((s) => new PublicKey(s));
     if (candidateKeys.length === 0) return [];
@@ -569,6 +631,15 @@ export function withAgave5ProgramAccounts(
     }
     return results;
   }
+
+  conn.recordProgramAccounts = (programId, pubkeys) => {
+    try {
+      const pidStr = toPublicKey(programId, "programId").toBase58();
+      persistCandidates(pidStr, pubkeys);
+    } catch {
+      /* ignore invalid programId */
+    }
+  };
 
   conn.getProgramAccounts = async (programId, config) => {
     if (!methodNotFound && origGetProgramAccounts) {

@@ -4,6 +4,128 @@
   const W = window.EdgeWallet;
   const { apiGet, apiPost, fmt, parseUnits, escapeHtml, copyPill, txLink, coinLink, isValidAddress, unitsToDecimalString } = Edge;
   const $ = (id) => document.getElementById(id);
+  const fmtPq = (h) => (h ? (String(h).endsWith('.pq') ? String(h) : `${h}.pq`) : '');
+  const MAX_CREATOR_FEE_BPS = 100;
+  const te = new TextEncoder();
+
+  function u64LeBytes(value) {
+    let v = BigInt(value);
+    const out = new Uint8Array(8);
+    for (let i = 0; i < 8; i++) {
+      out[i] = Number(v & 0xffn);
+      v >>= 8n;
+    }
+    return out;
+  }
+
+  function u16LeBytes(value) {
+    const n = Number(value) & 0xffff;
+    return new Uint8Array([n & 0xff, (n >>> 8) & 0xff]);
+  }
+
+  function randomSaltU64() {
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      const words = new Uint32Array(2);
+      crypto.getRandomValues(words);
+      return (BigInt(words[1]) << 32n) | BigInt(words[0]);
+    }
+    return BigInt(Date.now()) * 1000n + BigInt(Math.floor(Math.random() * 1000));
+  }
+
+  async function buildCreateMarketPqTx({
+    programId,
+    creator,
+    salt,
+    name,
+    symbol,
+    uri,
+    initialBuyLamports,
+    minTokensOut,
+    creatorFeeBps,
+    burnSinkPda,
+    treasuryPda,
+  }) {
+    const sdk = await Edge.loadSolanaWeb3();
+    const pid = new sdk.PublicKey(programId);
+    const creatorPk = new sdk.PublicKey(creator);
+    const saltBytes = u64LeBytes(salt);
+    const [configPda] = sdk.PublicKey.findProgramAddressSync([te.encode('amm-config')], pid);
+    const burnPk = burnSinkPda
+      ? new sdk.PublicKey(burnSinkPda)
+      : sdk.PublicKey.findProgramAddressSync([te.encode('amm-burn-sink')], pid)[0];
+    const treasuryPk = treasuryPda
+      ? new sdk.PublicKey(treasuryPda)
+      : sdk.PublicKey.findProgramAddressSync([te.encode('amm-treasury')], pid)[0];
+    const [mintPda] = sdk.PublicKey.findProgramAddressSync(
+      [te.encode('pq-mint'), creatorPk.toBytes(), saltBytes],
+      pid
+    );
+    const [poolPda] = sdk.PublicKey.findProgramAddressSync([te.encode('pool'), mintPda.toBytes()], pid);
+    const [edgeVaultPda] = sdk.PublicKey.findProgramAddressSync([te.encode('edge-vault'), mintPda.toBytes()], pid);
+    const [tokenVaultPda] = sdk.PublicKey.findProgramAddressSync([te.encode('token-vault'), mintPda.toBytes()], pid);
+    const [creatorTokPda] = sdk.PublicKey.findProgramAddressSync(
+      [te.encode('pq-creator-tok'), creatorPk.toBytes(), mintPda.toBytes()],
+      pid
+    );
+
+    const nameBytes = te.encode(name);
+    const symbolBytes = te.encode(symbol);
+    const uriBytes = te.encode(uri || '');
+    const feeBps = Math.max(0, Math.min(MAX_CREATOR_FEE_BPS, Math.floor(Number(creatorFeeBps) || 0)));
+    const initBuy = BigInt(initialBuyLamports || 0n);
+    const minOut = BigInt(minTokensOut || 0n);
+
+    const data = new Uint8Array(
+      1 + 8 + 1 + nameBytes.length + 1 + symbolBytes.length + 1 + uriBytes.length + 8 + 8 + 2
+    );
+    let off = 0;
+    data[off++] = 7; // TAG_CREATE_MARKET_PQ
+    data.set(saltBytes, off); off += 8;
+    data[off++] = nameBytes.length;
+    data.set(nameBytes, off); off += nameBytes.length;
+    data[off++] = symbolBytes.length;
+    data.set(symbolBytes, off); off += symbolBytes.length;
+    data[off++] = uriBytes.length;
+    data.set(uriBytes, off); off += uriBytes.length;
+    data.set(u64LeBytes(initBuy), off); off += 8;
+    data.set(u64LeBytes(minOut), off); off += 8;
+    data.set(u16LeBytes(feeBps), off);
+
+    const keys = [
+      { pubkey: creatorPk.toBase58(), isSigner: true, isWritable: true },
+      { pubkey: configPda.toBase58(), isSigner: false, isWritable: true },
+      { pubkey: burnPk.toBase58(), isSigner: false, isWritable: true },
+      { pubkey: treasuryPk.toBase58(), isSigner: false, isWritable: true },
+      { pubkey: mintPda.toBase58(), isSigner: false, isWritable: true },
+      { pubkey: poolPda.toBase58(), isSigner: false, isWritable: true },
+      { pubkey: edgeVaultPda.toBase58(), isSigner: false, isWritable: true },
+      { pubkey: tokenVaultPda.toBase58(), isSigner: false, isWritable: true },
+      { pubkey: creatorTokPda.toBase58(), isSigner: false, isWritable: true },
+      { pubkey: Edge.PROGRAMS.TOKEN, isSigner: false, isWritable: false },
+      { pubkey: Edge.PROGRAMS.SYSTEM, isSigner: false, isWritable: false },
+      { pubkey: Edge.PROGRAMS.RENT, isSigner: false, isWritable: false },
+    ];
+    if (feeBps > 0) {
+      const [creatorFeePda] = sdk.PublicKey.findProgramAddressSync(
+        [te.encode('pq-creator-fee'), poolPda.toBytes()],
+        pid
+      );
+      keys.push({ pubkey: creatorFeePda.toBase58(), isSigner: false, isWritable: true });
+      if (initBuy > 0n) {
+        const [creatorVaultPda] = sdk.PublicKey.findProgramAddressSync(
+          [te.encode('creator-vault'), creatorPk.toBytes()],
+          pid
+        );
+        keys.push({ pubkey: creatorVaultPda.toBase58(), isSigner: false, isWritable: true });
+      }
+    }
+
+    const tx = await Edge.buildTxFromApiInstructions(
+      { programId: pid.toBase58(), keys, dataBase64: Edge.bytesToBase64(data) },
+      creatorPk.toBase58()
+    );
+    return { tx, mint: mintPda.toBase58(), poolPda: poolPda.toBase58() };
+  }
 
   const state = {
     config: { tradeFeeBps: 100n, burnShareBps: 8000n, launchFeeLamports: Edge.EDGE.defaultLaunchFeeLamports, graduationEdgeLamports: Edge.EDGE.defaultGraduationEdgeLamports, virtualEdgeLamports: Edge.EDGE.defaultVirtualEdgeLamports },
@@ -263,7 +385,7 @@
     try {
       const data = await apiGet(`/api/pump/profile/${encodeURIComponent(active.address)}`);
       state.profile = data;
-      const handle = data?.handle ? `${data.handle}.pq` : Edge.fmt.shortAddr(active.address);
+      const handle = data?.handle ? fmtPq(data.handle) : Edge.fmt.shortAddr(active.address);
       $('profileHandleBadge').textContent = handle;
       $('profileStatus').textContent = `Vault: ${Edge.fmt.shortAddr(data?.accruedCreatorFees?.vaultPda || active.address)}`;
       $('profileCreatorFees').textContent = `${fmt.edge(data?.accruedCreatorFees?.pqsol ?? 0, { maxFrac: 4 })} PQSOL`;
@@ -399,30 +521,28 @@
         meta = { ...res, uri };
         state.metadataCache = { key, meta };
       }
-      btn.textContent = 'Preparing CreateMarket transaction…';
-      const sdk = await Edge.loadSolanaWeb3();
-      const mintKp = sdk.Keypair.generate();
-      const mint = mintKp.publicKey.toBase58();
-      const txInfo = await Edge.buildCreateMarketTx({
+      btn.textContent = 'Preparing 1-signer Tag 7 launch…';
+      const salt = randomSaltU64();
+      const txInfo = await buildCreateMarketPqTx({
+        programId: state.ammProgramId,
+        creator: active.address,
+        salt,
         name,
         symbol,
         uri: meta.uri,
         initialBuyLamports: fees.initialBuy,
         minTokensOut: fees.minTokensOut,
-        creator: active.address,
-        mint,
-        ammProgramId: state.ammProgramId,
+        creatorFeeBps: Math.max(0, Math.min(MAX_CREATOR_FEE_BPS, creatorFeeBps)),
         burnSinkPda: state.burnSinkPda || undefined,
         treasuryPda: state.treasuryPda || undefined,
       });
-      btn.textContent = 'Approve launch in PQSOL wallet…';
+      const mint = txInfo.mint;
+      btn.textContent = 'Approve 1-signer launch in PQSOL wallet…';
       const sent = await W.signAndSendEdgenet(txInfo.tx, {
-        extraSigners: [mintKp],
         waitFor: 'confirmed',
         timeoutMs: 45000,
       });
-      const pdas = await Edge.deriveAmmPdas(state.ammProgramId, mint).catch(() => ({}));
-      const poolPda = txInfo.poolPda || pdas.poolPda || '';
+      const poolPda = txInfo.poolPda || '';
       $('launchResult').hidden = false;
       $('launchResult').className = 'result-box success';
       if (block0Cfg && poolPda) {
@@ -489,15 +609,16 @@
     $(id)?.addEventListener('input', () => { state.metadataCache = null; });
   });
   $('creatorFeeBps')?.addEventListener('input', (e) => {
-    const bps = Number(e.target.value || 0);
+    const bps = Math.max(0, Math.min(MAX_CREATOR_FEE_BPS, Number(e.target.value || 0)));
+    e.target.value = String(bps);
     state.creatorFeeBps = bps;
     state.metadataCache = null;
     const pct = (bps / 100).toFixed(2);
     $('creatorFeeValue').textContent = `${bps} bps (${pct}%)`;
     $('creatorFeeBadge').textContent = `${pct}% creator fee`;
-    $('creatorFeeHint').textContent = bps > 100
-      ? `Selected ${bps} bps (${pct}%). Note: on-chain Tag 7 CREATE_MARKET_PQ caps creator fee at 100 bps (1.00%); higher values are stored in metadata only.`
-      : 'On-chain Tag 7 CREATE_MARKET_PQ caps creator fee at 100 bps (1.00%). Higher values are recorded as metadata target.';
+    $('creatorFeeHint').textContent = bps > 0
+      ? `Creator fee of ${bps} bps (${pct}%) will be initialized on-chain via Tag 7 CREATE_MARKET_PQ.`
+      : 'Enforced on-chain via 1-signer Tag 7 CREATE_MARKET_PQ (0–100 bps / 0–1.00% max).';
   });
   document.querySelectorAll('[data-b0-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {

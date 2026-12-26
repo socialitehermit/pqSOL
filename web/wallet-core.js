@@ -1744,5 +1744,30 @@
   };
 
   root.EdgeWallet = EdgeWallet;
+  // Expose native bridge for `/api/wallet/provider-sdk.js` (`window.pqsol`).
+  if (!root.__pqsolBridge) {
+    root.__pqsolBridge = {
+      connect: async () => {
+        await ready();
+        const active = getActive();
+        if (!active || !active.address) {
+          throw errorWith('Create or unlock a Lattice Wallet at /wallet first.', 'NO_WALLET');
+        }
+        return {
+          publicKey: active.address,
+          accounts: [active.address],
+          scheme: active.isPostQuantum ? PQ_SCHEME : 'ed25519',
+        };
+      },
+      disconnect: async () => ({ ok: true }),
+      getAccounts: async () => {
+        await ready();
+        const active = getActive();
+        return active?.address ? [active.address] : [];
+      },
+      signMessage: async (msg) => signMessage(msg),
+      signAndSendTransaction: async (tx, opts) => signAndSendEdgenet(tx, opts),
+    };
+  }
   init();
 })(typeof window !== 'undefined' ? window : globalThis);

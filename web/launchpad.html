@@ -24,10 +24,10 @@
     <link rel="stylesheet" href="/fonts.css?v=20261226l" />
     <link rel="stylesheet" href="/style.css?v=20261226o" />
     <link rel="stylesheet" href="/apps-redesign.css?v=20261226t" />
-    <script defer src="/shared.js?v=20261226w"></script>
+    <script defer src="/shared.js?v=20261226x"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226w"></script>
-    <script defer src="/launchpad.js?v=20261226w"></script>
+    <script defer src="/wallet-core.js?v=20261226x"></script>
+    <script defer src="/launchpad.js?v=20261226x"></script>
     <style>
       body.app-locus .pq-wire-pill {
         border-color: rgba(78, 242, 184, 0.32) !important;
@@ -192,13 +192,13 @@
                   <h3>Creator fee &amp; anti-sniper protection (optional)</h3>
                   <span class="badge badge-neutral" id="creatorFeeBadge">0% creator fee</span>
                 </div>
-                <label class="field">Creator fee share (0–500 bps)
+                <label class="field">Creator fee share (0–100 bps · max 1%)
                   <div class="lp-slider-row">
-                    <input id="creatorFeeBps" type="range" min="0" max="500" step="10" value="0" />
+                    <input id="creatorFeeBps" type="range" min="0" max="100" step="5" value="0" />
                     <span class="lp-slider-val" id="creatorFeeValue">0 bps (0.00%)</span>
                   </div>
                 </label>
-                <p class="hint" id="creatorFeeHint" style="margin:6px 0 12px">On-chain Tag 7 <span class="mono">CREATE_MARKET_PQ</span> caps creator fee at 100 bps (1.00%). Higher values are recorded as metadata target.</p>
+                <p class="hint" id="creatorFeeHint" style="margin:6px 0 12px">Enforced on-chain via 1-signer Tag 7 <span class="mono">CREATE_MARKET_PQ</span> (0–100 bps / 0–1.00% max).</p>
                 <div>
                   <span class="tiny" style="font-weight:600;display:block">Block-0 Sniper Tax preset (Tag 17 · post-launch)</span>
                   <input type="hidden" id="block0TaxPreset" value="off" />

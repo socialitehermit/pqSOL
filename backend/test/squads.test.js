@@ -1124,3 +1124,115 @@ test("SQLite member indexer, /member/:address, /batches, and Tags 13..=20 build 
     db.close();
   }
 });
+
+test("H11: /member/:address SQLite cache refreshes automatically after TTL expiry and evicts removed members", async () => {
+  const pid = Keypair.generate().publicKey;
+  const s1 = pqSigner(71).address;
+  const s2 = pqSigner(72).address;
+  const [msPda] = deriveMultisigPda(pid, s1, 88n);
+  const [p1Pda] = deriveProposalPda(pid, msPda, 1n);
+  const [p2Pda] = deriveProposalPda(pid, msPda, 2n);
+
+  let msRaw = encodeFakeMultisig({
+    creator: s1,
+    salt: 88,
+    threshold: 1,
+    timeLock: 0,
+    txIndex: 1,
+    staleIndex: 0,
+    members: [
+      { key: s1, permissions: PERM_ALL },
+      { key: s2, permissions: PERM_ALL },
+    ],
+  });
+  const accounts = new Map([
+    [
+      p1Pda.toBase58(),
+      {
+        data: encodeFakeProposal({
+          multisig: msPda,
+          txIndex: 1,
+          status: STATUS_ACTIVE,
+          timestamp: 1000,
+        }),
+      },
+    ],
+  ]);
+
+  let calls = 0;
+  const rpc = {
+    async getAccountInfo(pk) {
+      if (pk.toBase58() === msPda.toBase58()) return { data: msRaw };
+      return accounts.get(pk.toBase58()) || null;
+    },
+    async getProgramAccounts() {
+      calls++;
+      return [{ pubkey: msPda, account: { data: msRaw } }];
+    },
+  };
+
+  const db = new DatabaseSync(":memory:");
+  ensureSquadsIndexSchema(db);
+  const app = express();
+  app.use(createSquadsRouter({ rpc, programId: pid, db, memberCacheTtlMs: 40 }));
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    // Initial fetch populates SQLite from RPC.
+    const r1 = await fetch(`${base}/api/squads/member/${s1.toBase58()}`).then((r) => r.json());
+    assert.equal(r1.source, "sqlite+rpc");
+    assert.equal(r1.multisigs.length, 1);
+    assert.equal(r1.pendingProposals.length, 1);
+    assert.equal(calls, 1);
+
+    // Burst call within TTL stays on SQLite.
+    const r2 = await fetch(`${base}/api/squads/member/${s1.toBase58()}`).then((r) => r.json());
+    assert.equal(r2.source, "sqlite");
+    assert.equal(calls, 1);
+
+    // Mutate chain state: remove s1 and add proposal 2.
+    msRaw = encodeFakeMultisig({
+      creator: s1,
+      salt: 88,
+      threshold: 1,
+      timeLock: 0,
+      txIndex: 2,
+      staleIndex: 0,
+      members: [{ key: s2, permissions: PERM_ALL }],
+    });
+    accounts.set(p2Pda.toBase58(), {
+      data: encodeFakeProposal({
+        multisig: msPda,
+        txIndex: 2,
+        status: STATUS_ACTIVE,
+        timestamp: 2000,
+      }),
+    });
+
+    // Wait for TTL expiry -> automatic refresh without ?refresh=1.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // s1 sees eviction immediately.
+    const r3 = await fetch(`${base}/api/squads/member/${s1.toBase58()}`).then((r) => r.json());
+    assert.equal(r3.source, "sqlite+rpc");
+    assert.equal(r3.multisigs.length, 0);
+    assert.equal(r3.pendingProposals.length, 0);
+    assert.equal(calls, 2);
+
+    // s2 refreshes and sees both proposals.
+    const r4 = await fetch(`${base}/api/squads/member/${s2.toBase58()}`).then((r) => r.json());
+    assert.equal(r4.source, "sqlite+rpc");
+    assert.equal(r4.multisigs.length, 1);
+    assert.equal(r4.pendingProposals.length, 2);
+    assert.equal(calls, 3);
+
+    // ?refresh=1 forces immediate refresh even inside the TTL window.
+    const r5 = await fetch(`${base}/api/squads/member/${s2.toBase58()}?refresh=1`).then((r) => r.json());
+    assert.equal(r5.source, "sqlite+rpc");
+    assert.equal(calls, 4);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
+});

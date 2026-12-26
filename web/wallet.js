@@ -600,11 +600,15 @@
     }
   });
 
+  const FEE_PER_SIG_LAMPORTS = 100_000_000n; // 0.1 PQSOL flat per signature
+  const WALLET_RENT_FLOOR_LAMPORTS = 890_880n;
+  const SEND_RESERVE_LAMPORTS = FEE_PER_SIG_LAMPORTS + WALLET_RENT_FLOOR_LAMPORTS;
+  const ML_DSA_44_TYPED_SIG_BYTES = 3734; // [1, bump, 1312-byte pk, 2420-byte sig]
+
   /* ---------- send ---------- */
   $('sendMax').addEventListener('click', () => {
     if (state.balanceLamports === null) return;
-    const fee = 5000n;
-    const max = state.balanceLamports > fee ? state.balanceLamports - fee : 0n;
+    const max = state.balanceLamports > SEND_RESERVE_LAMPORTS ? state.balanceLamports - SEND_RESERVE_LAMPORTS : 0n;
     $('sendAmount').value = unitsToDecimalString(max, 9);
   });
   $('sendForm').addEventListener('submit', async (event) => {
@@ -632,8 +636,8 @@
     if (lamports === null) return showError('sendError', 'Enter a valid amount with up to 9 decimals.');
     if (lamports <= 0n) return showError('sendError', 'Amount must be greater than zero.');
     if (state.balanceLamports !== null && lamports > state.balanceLamports) return showError('sendError', 'Amount exceeds available $PQSOL balance.');
-    if (state.balanceLamports !== null && state.balanceLamports - lamports < 5000n && lamports === state.balanceLamports) {
-      return showError('sendError', 'Leave a small amount of $PQSOL for the transaction fee (~0.000005 PQSOL).');
+    if (state.balanceLamports !== null && state.balanceLamports < lamports + SEND_RESERVE_LAMPORTS) {
+      return showError('sendError', 'Leave at least 0.1 PQSOL (100,000,000 lamports flat per signature) + 0.00089088 PQSOL wallet rent floor.');
     }
     const btn = $('sendSubmit');
     setBusy(true);
@@ -889,8 +893,9 @@
     if (lamports === null) return setStakeError('Enter a valid amount with up to 9 decimals.');
     if (lamports < STAKE_MIN_LAMPORTS) return setStakeError('Minimum delegation is 1 PQSOL.');
     const rent = stakeRentLamports();
-    if (state.balanceLamports !== null && state.balanceLamports < lamports + rent + 5000n) {
-      return setStakeError(`Insufficient balance. Need ${fmt.units(lamports + rent + 5000n, 9, { maxFrac: 9 })} PQSOL including rent and fee.`);
+    const nativeReserve = 2n * FEE_PER_SIG_LAMPORTS + rent + WALLET_RENT_FLOOR_LAMPORTS;
+    if (state.balanceLamports !== null && state.balanceLamports < lamports + nativeReserve) {
+      return setStakeError(`Insufficient balance. Need ${fmt.units(lamports + nativeReserve, 9, { maxFrac: 9 })} PQSOL including stake rent, wallet rent floor, and 2 signature fees (0.2 PQSOL).`);
     }
     const btn = $('stakeSubmit');
     state.stake.busy = true;
@@ -954,7 +959,7 @@
       if (tokCountEl) tokCountEl.textContent = '—';
       if (tokListEl) tokListEl.innerHTML = '';
       if (streamsCountEl) streamsCountEl.textContent = '—';
-      if (streamsValEl) streamsValEl.innerHTML = '<a href="/streams">Open Latch Streams ↗</a>';
+      if (streamsValEl) streamsValEl.innerHTML = '<a href="/schedules#streams">Open Latch Streams ↗</a>';
       if (squadsCountEl) squadsCountEl.textContent = '—';
       if (feesEl) feesEl.textContent = '—';
       if (fetchedEl) fetchedEl.textContent = '';
@@ -1002,7 +1007,7 @@
     }
     if (streamsValEl) {
       const withdrawable = Edge.toBigIntInteger(st.totalWithdrawableLamports) ?? 0n;
-      streamsValEl.innerHTML = `${escapeHtml(fmt.units(withdrawable, 9, { maxFrac: 4 }))} PQSOL claimable · <a href="/streams">Streams ↗</a>`;
+      streamsValEl.innerHTML = `${escapeHtml(fmt.units(withdrawable, 9, { maxFrac: 4 }))} PQSOL claimable · <a href="/schedules#streams">Streams ↗</a>`;
     }
 
     const sq = pf.squads || {};
@@ -1206,7 +1211,30 @@
     btn.textContent = 'Building…';
     try {
       const { tx } = await Edge.buildSystemTransferTx({ from: active.address, to, lamports });
-      const wireBytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+      let wireBytes;
+      if (active.isPostQuantum && window.EdgePQ && typeof window.EdgePQ.compileV2Message === 'function') {
+        const blockhashBytes = Edge.base58Decode(tx.recentBlockhash);
+        const compiled = window.EdgePQ.compileV2Message({
+          feePayer: active.address,
+          recentBlockhash: blockhashBytes,
+          instructions: tx.instructions.map((ix) => ({
+            programId: ix.programId.toBase58(),
+            keys: ix.keys.map((k) => ({
+              pubkey: k.pubkey.toBase58(),
+              isSigner: Boolean(k.isSigner),
+              isWritable: Boolean(k.isWritable),
+            })),
+            data: Edge.toUint8Array(ix.data) || new Uint8Array(0),
+          })),
+        });
+        const typedSig = new Uint8Array(ML_DSA_44_TYPED_SIG_BYTES);
+        typedSig[0] = 1; // SCHEME_ML_DSA_44 placeholder [1, bump, 1312-byte pk, 2420-byte sig]
+        wireBytes = new Uint8Array(compiled.messageBytes.length + typedSig.length);
+        wireBytes.set(compiled.messageBytes, 0);
+        wireBytes.set(typedSig, compiled.messageBytes.length);
+      } else {
+        wireBytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+      }
       const wireBase64 = Edge.bytesToBase64(wireBytes);
       if ($('simWireInput')) $('simWireInput').value = wireBase64;
       if ($('simFeePayer')) $('simFeePayer').value = active.address;

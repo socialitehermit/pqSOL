@@ -68,8 +68,9 @@ const DEFAULT_KEY_PATH = "/var/lib/edgenet-l1/keys/staking-rewards-pq.json";
 const DEFAULT_AUTHORITY_KEY_PATH = "/var/lib/edgenet-l1/keys/authority-pq.json";
 const DEFAULT_TREASURY_PDA = "F5rGNALvz9aSLXTts11Sw7sbhLMBb6sHP12Vqupjg8yh";
 export const TREASURY_SWEEP_RESERVE_LAMPORTS = 1_000_000_000n; // 1 PQSOL kept above rent
-const GAS_RESERVE_LAMPORTS = 50_000_000n; // 0.05 PQSOL kept in the pool
-const LAMPORTS_PER_SIGNATURE = 5_000n;
+const WALLET_RENT_FLOOR_LAMPORTS = 890_880n;
+const LAMPORTS_PER_SIGNATURE = 100_000_000n; // 0.1 PQSOL flat L1 fee per signature
+const GAS_RESERVE_LAMPORTS = 200_890_880n; // >= 2 tx signatures + wallet rent floor
 export const MAX_TRANSFERS_PER_TX = 10;
 const MAX_V2_WIRE_BYTES = 8_192;
 const CONFIRM_TIMEOUT_MS = 60_000;
@@ -620,7 +621,10 @@ async function runSplitInflow({ args, rpcUrl, wallets, keypair, db }) {
   const poolBalance = BigInt(
     (await rpcCall(rpcUrl, "getBalance", [keypair.addressBase58, { commitment: "confirmed" }]))?.value ?? 0,
   );
-  const needed = transfers.reduce((sum, t) => sum + BigInt(t.lamports), 0n) + LAMPORTS_PER_SIGNATURE;
+  const needed =
+    transfers.reduce((sum, t) => sum + BigInt(t.lamports), 0n) +
+    LAMPORTS_PER_SIGNATURE +
+    WALLET_RENT_FLOOR_LAMPORTS;
   if (poolBalance < needed) {
     throw new Error(
       `pool balance ${poolBalance} lamports cannot cover split transfers ${needed} lamports`,
@@ -670,7 +674,8 @@ async function runEpochDistribution({
   const poolBalance = await service.getBalance(keypair.addressBase58);
   const stakes = await service.getAllActiveStakes();
   const knownStakeCount = stakes.length;
-  const gasBuffer = GAS_RESERVE_LAMPORTS;
+  const estBatches = Math.max(2, Math.ceil((knownStakeCount + validators.length + 1) / MAX_TRANSFERS_PER_TX));
+  const gasBuffer = BigInt(estBatches) * LAMPORTS_PER_SIGNATURE + WALLET_RENT_FLOOR_LAMPORTS;
 
   const existingBatches = listEpochPayoutBatches(currentEpoch, db);
   const existingBatchMap = new Map(existingBatches.map((row) => [row.batchIndex, row]));
@@ -755,9 +760,9 @@ async function runEpochDistribution({
     .flat()
     .reduce((sum, t) => sum + BigInt(t.lamports), 0n);
   const fees = BigInt(unsentBatches.length) * LAMPORTS_PER_SIGNATURE;
-  if (remainingTransfers + fees > poolBalance) {
+  if (remainingTransfers + fees + WALLET_RENT_FLOOR_LAMPORTS > poolBalance) {
     throw new Error(
-      `pool balance ${poolBalance} cannot cover remaining payouts ${remainingTransfers} + fees ${fees}`,
+      `pool balance ${poolBalance} cannot cover remaining payouts ${remainingTransfers} + fees ${fees} + rent ${WALLET_RENT_FLOOR_LAMPORTS}`,
     );
   }
 

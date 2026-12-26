@@ -41,6 +41,8 @@
     defaultLaunchFeeLamports: 1_000_000_000_000n,
     defaultGraduationEdgeLamports: 500_000_000_000_000n,
     defaultVirtualEdgeLamports: 176_437_000_000_000n,
+    lamportsPerSignature: 100_000_000n,
+    walletRentFloorLamports: 890_880n,
   });
 
   const SEEDS = Object.freeze({
@@ -924,6 +926,10 @@
       name: decodeBytesString(bytes, 214, nameLen),
       symbol: decodeBytesString(bytes, 247, symbolLen),
       uri: decodeBytesString(bytes, 258, uriLen),
+      creatorFeeBps: readU16(bytes, 386),
+      feeSharingActive: bytes[388] !== 0,
+      block0ExtraBurnBps: readU16(bytes, 389),
+      block0WindowSlots: bytes[391],
     };
   }
 
@@ -1197,24 +1203,28 @@
       ? { address: options.tokenVaultPda }
       : pdaWithSdk(sdk, ammProgramId, [SEEDS.TOKEN_VAULT, mintBytes]);
     const ata = deriveAtaWithSdk(sdk, owner, mint);
-    const interfaceIx = makeInstruction(
-      sdk,
-      ammProgramId,
-      [
-        [owner, true, true],
-        [config.address, false, true],
-        [burn.address, false, true],
-        [treasury.address, false, true],
-        [mint, false, false],
-        [pool.address, false, true],
-        [edgeVault.address, false, true],
-        [tokenVault.address, false, true],
-        [ata.address, false, true],
-        [TOKEN_PROGRAM, false, false],
-        [SYSTEM_PROGRAM, false, false],
-      ],
-      data
-    );
+    const swapKeys = [
+      [owner, true, true],
+      [config.address, false, true],
+      [burn.address, false, true],
+      [treasury.address, false, true],
+      [mint, false, false],
+      [pool.address, false, true],
+      [edgeVault.address, false, true],
+      [tokenVault.address, false, true],
+      [ata.address, false, true],
+      [TOKEN_PROGRAM, false, false],
+      [SYSTEM_PROGRAM, false, false],
+    ];
+    if (Number(options.creatorFeeBps || 0) > 0 && isValidAddress(options.creator)) {
+      const poolBytes = parseAddressBytes(pool.address);
+      const cfPda = pdaWithSdk(sdk, ammProgramId, ['pq-creator-fee', poolBytes]);
+      const cvPda = options.feeSharingActive
+        ? pdaWithSdk(sdk, ammProgramId, ['pool-creator-vault', poolBytes])
+        : pdaWithSdk(sdk, ammProgramId, ['creator-vault', parseAddressBytes(options.creator)]);
+      swapKeys.push([cfPda.address, false, false], [cvPda.address, false, true]);
+    }
+    const interfaceIx = makeInstruction(sdk, ammProgramId, swapKeys, data);
     const instructions = [];
     if (options.computeUnits !== 0) instructions.push(computeBudgetInstruction(sdk, options.computeUnits ?? 300_000));
     if (options.createAta !== false) instructions.push(createAtaIdempotentInstruction(sdk, owner, owner, mint).instruction);
@@ -2859,6 +2869,8 @@
     },
     STAKE_PROGRAM_ID,
     STAKE_ACCOUNT_RENT_LAMPORTS,
+    LAMPORTS_PER_SIGNATURE: EDGE.lamportsPerSignature,
+    WALLET_RENT_FLOOR: EDGE.walletRentFloorLamports,
     buildDelegateStakeTx,
     buildDeactivateStakeTx,
     buildWithdrawStakeTx,

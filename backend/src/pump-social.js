@@ -489,19 +489,28 @@ export function buildSetCreatorFeeSharingIx({
   creator,
   pool,
   shares,
+  seedVault = true,
 } = {}) {
   const pid = toPubkey(programId, "programId");
   const creatorPk = toPubkey(creator, "creator");
   const poolPk = toPubkey(pool, "pool");
   const fsPda = deriveFeeSharingPda(pid, poolPk);
+  const keys = [
+    { pubkey: creatorPk, isSigner: true, isWritable: true },
+    { pubkey: poolPk, isSigner: false, isWritable: true },
+    { pubkey: fsPda, isSigner: false, isWritable: true },
+    { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+  ];
+  if (seedVault) {
+    keys.push({
+      pubkey: derivePoolCreatorVaultPda(pid, poolPk),
+      isSigner: false,
+      isWritable: true,
+    });
+  }
   return new TransactionInstruction({
     programId: pid,
-    keys: [
-      { pubkey: creatorPk, isSigner: true, isWritable: true },
-      { pubkey: poolPk, isSigner: false, isWritable: false },
-      { pubkey: fsPda, isSigner: false, isWritable: true },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-    ],
+    keys,
     data: encodeSetCreatorFeeSharingData({ shares }),
   });
 }
@@ -582,7 +591,7 @@ export function buildConfigureBlock0TaxIx({
     programId: pid,
     keys: [
       { pubkey: creatorPk, isSigner: true, isWritable: true },
-      { pubkey: poolPk, isSigner: false, isWritable: false },
+      { pubkey: poolPk, isSigner: false, isWritable: true },
       { pubkey: b0Pda, isSigner: false, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
@@ -1056,6 +1065,10 @@ export function formatCommentMessage({
   return `PQSOL_COMMENT_V1:${mint}:${parentId || 0}:${timestampSec}:${body}`;
 }
 
+export function formatLikeMessage({ commentId, timestampSec } = {}) {
+  return `PQSOL_LIKE_V1:${commentId}:${timestampSec}`;
+}
+
 function verifyEd25519Raw(messageBytes, pubkeyBytes, signatureBytes) {
   if (
     !pubkeyBytes ||
@@ -1074,25 +1087,19 @@ function verifyEd25519Raw(messageBytes, pubkeyBytes, signatureBytes) {
   }
 }
 
-export function verifyCommentSignature({
-  mint,
-  parentId = 0,
-  timestampSec,
-  body,
+function verifySignedPayload({
+  message,
   author,
+  timestampSec,
   signingScheme = null,
   typedSignature = null,
   signature = null,
   publicKey = null,
   bump = null,
   nowMs = Date.now(),
+  label = "action",
 } = {}) {
-  const authorPk = toPubkey(author, "author");
-  const mintPk = toPubkey(mint, "mint");
-  const cleanParent = Number(parentId || 0);
-  if (!Number.isSafeInteger(cleanParent) || cleanParent < 0) {
-    throw invalid("parentId must be a non-negative integer");
-  }
+  const authorPk = toPubkey(author, label === "like" ? "liker" : "author");
   const ts = Number(timestampSec);
   if (!Number.isSafeInteger(ts) || ts <= 0) {
     throw invalid("timestampSec must be a positive integer");
@@ -1101,27 +1108,11 @@ export function verifyCommentSignature({
   if (Math.abs(nowSec - ts) > COMMENT_TIMESTAMP_WINDOW_SEC) {
     throw httpError(
       400,
-      `comment timestamp expired or too far in the future (+/-${COMMENT_TIMESTAMP_WINDOW_SEC}s)`,
+      `${label} timestamp expired or too far in the future (+/-${COMMENT_TIMESTAMP_WINDOW_SEC}s)`,
     );
   }
-  if (typeof body !== "string") throw invalid("comment body is required");
-  const trimmedBody = body.trim();
-  if (!trimmedBody.length) throw invalid("comment body cannot be empty");
-  if (
-    trimmedBody.length > MAX_COMMENT_CHARS ||
-    Buffer.byteLength(trimmedBody, "utf8") > MAX_COMMENT_BYTES
-  ) {
-    throw invalid(`comment body exceeds ${MAX_COMMENT_CHARS} chars`);
-  }
 
-  const msgStr = formatCommentMessage({
-    mint: mintPk.toBase58(),
-    parentId: cleanParent,
-    timestampSec: ts,
-    body: trimmedBody,
-  });
-  const msgBytes = Buffer.from(msgStr, "utf8");
-
+  const msgBytes = Buffer.from(message, "utf8");
   const reqScheme = signingScheme ? String(signingScheme).trim().toLowerCase() : "";
   const typedBuf = decodeByteInput(typedSignature);
   const sigBuf = decodeByteInput(signature);
@@ -1138,10 +1129,7 @@ export function verifyCommentSignature({
         ok: true,
         signingScheme: "ml-dsa-44",
         author: authorPk.toBase58(),
-        mint: mintPk.toBase58(),
-        parentId: cleanParent,
         timestampSec: ts,
-        body: trimmedBody,
         signatureB64: typedBuf.subarray(2 + ML_DSA_44_PUBLIC_KEY_BYTES).toString("base64"),
         publicKeyB64: typedBuf.subarray(2, 2 + ML_DSA_44_PUBLIC_KEY_BYTES).toString("base64"),
         bump: typedBuf[1],
@@ -1175,10 +1163,7 @@ export function verifyCommentSignature({
         ok: true,
         signingScheme: "ml-dsa-44",
         author: authorPk.toBase58(),
-        mint: mintPk.toBase58(),
-        parentId: cleanParent,
         timestampSec: ts,
-        body: trimmedBody,
         signatureB64: sigBuf.toString("base64"),
         publicKeyB64: pkBuf.toString("base64"),
         bump: bumpVal,
@@ -1191,17 +1176,14 @@ export function verifyCommentSignature({
   if (reqScheme !== "ml-dsa-44" && sigBuf && sigBuf.length === 64) {
     const edPk = pkBuf && pkBuf.length === 32 ? pkBuf : authorPk.toBuffer();
     if (!Buffer.from(edPk).equals(authorPk.toBuffer())) {
-      throw httpError(401, "Ed25519 publicKey does not match author");
+      throw httpError(401, "Ed25519 publicKey does not match signer");
     }
     if (verifyEd25519Raw(msgBytes, edPk, sigBuf)) {
       return {
         ok: true,
         signingScheme: "ed25519",
         author: authorPk.toBase58(),
-        mint: mintPk.toBase58(),
-        parentId: cleanParent,
         timestampSec: ts,
-        body: trimmedBody,
         signatureB64: sigBuf.toString("base64"),
         publicKeyB64: authorPk.toBuffer().toString("base64"),
         bump: null,
@@ -1210,7 +1192,95 @@ export function verifyCommentSignature({
     throw httpError(401, "invalid Ed25519 signature");
   }
 
-  throw httpError(401, "missing or invalid comment signature");
+  throw httpError(401, `missing or invalid ${label} signature`);
+}
+
+export function verifyCommentSignature({
+  mint,
+  parentId = 0,
+  timestampSec,
+  body,
+  author,
+  signingScheme = null,
+  typedSignature = null,
+  signature = null,
+  publicKey = null,
+  bump = null,
+  nowMs = Date.now(),
+} = {}) {
+  const mintPk = toPubkey(mint, "mint");
+  const cleanParent = Number(parentId || 0);
+  if (!Number.isSafeInteger(cleanParent) || cleanParent < 0) {
+    throw invalid("parentId must be a non-negative integer");
+  }
+  if (typeof body !== "string") throw invalid("comment body is required");
+  const trimmedBody = body.trim();
+  if (!trimmedBody.length) throw invalid("comment body cannot be empty");
+  if (
+    trimmedBody.length > MAX_COMMENT_CHARS ||
+    Buffer.byteLength(trimmedBody, "utf8") > MAX_COMMENT_BYTES
+  ) {
+    throw invalid(`comment body exceeds ${MAX_COMMENT_CHARS} chars`);
+  }
+
+  const verified = verifySignedPayload({
+    message: formatCommentMessage({
+      mint: mintPk.toBase58(),
+      parentId: cleanParent,
+      timestampSec,
+      body: trimmedBody,
+    }),
+    author,
+    timestampSec,
+    signingScheme,
+    typedSignature,
+    signature,
+    publicKey,
+    bump,
+    nowMs,
+    label: "comment",
+  });
+
+  return {
+    ...verified,
+    mint: mintPk.toBase58(),
+    parentId: cleanParent,
+    body: trimmedBody,
+  };
+}
+
+export function verifyLikeSignature({
+  commentId,
+  timestampSec,
+  liker,
+  signingScheme = null,
+  typedSignature = null,
+  signature = null,
+  publicKey = null,
+  bump = null,
+  nowMs = Date.now(),
+} = {}) {
+  const id = Number(commentId);
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    throw invalid("invalid comment id");
+  }
+  const verified = verifySignedPayload({
+    message: formatLikeMessage({ commentId: id, timestampSec }),
+    author: liker,
+    timestampSec,
+    signingScheme,
+    typedSignature,
+    signature,
+    publicKey,
+    bump,
+    nowMs,
+    label: "like",
+  });
+  return {
+    ...verified,
+    commentId: id,
+    liker: verified.author,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1294,25 +1364,69 @@ async function fetchCurveMarkets(rpc, ammProgramId, graduationTargetLamports = G
   return out;
 }
 
+function toLamportsBigInt(rawLamports, fallbackValue, { isPqsolNumber = false } = {}) {
+  if (rawLamports !== undefined && rawLamports !== null && rawLamports !== "") {
+    if (typeof rawLamports === "bigint") return rawLamports >= 0n ? rawLamports : 0n;
+    const s = String(rawLamports).trim();
+    if (/^\d+$/.test(s)) return BigInt(s);
+    const n = Number(s);
+    if (Number.isFinite(n) && n >= 0) return BigInt(Math.round(n * 1e9));
+  }
+  if (fallbackValue === undefined || fallbackValue === null || fallbackValue === "") {
+    return 0n;
+  }
+  if (typeof fallbackValue === "bigint") {
+    return fallbackValue >= 0n ? fallbackValue : 0n;
+  }
+  if (typeof fallbackValue === "number") {
+    if (!Number.isFinite(fallbackValue) || fallbackValue < 0) return 0n;
+    if (isPqsolNumber || !Number.isInteger(fallbackValue)) {
+      return BigInt(Math.round(fallbackValue * 1e9));
+    }
+    return BigInt(fallbackValue);
+  }
+  const s = String(fallbackValue).trim();
+  if (/^\d+$/.test(s)) {
+    return BigInt(s);
+  }
+  const n = Number(s);
+  if (Number.isFinite(n) && n >= 0) {
+    return BigInt(Math.round(n * 1e9));
+  }
+  return 0n;
+}
+
 function normalizeMarketEntry(m) {
-  const realEdge = BigInt(m.realEdgeReserves ?? m.realEdgeLamports ?? 0);
-  const volEdge = BigInt(m.volumeEdge ?? m.volumeLamports ?? 0);
+  // `markets.js:buildMarket` outputs PQSOL floats (`realEdgeReserves: 0.99`)
+  // alongside `poolPda`, `tokenVaultPda`, `edgeVaultPda`, `graduationProgressPct`.
+  const fromMarketsJs = typeof m.poolPda === "string" && !m.pool;
+  const realEdge = toLamportsBigInt(
+    m.realEdgeReservesLamports ?? m.realEdgeLamports,
+    m.realEdgeReserves,
+    { isPqsolNumber: fromMarketsJs },
+  );
+  const volEdge = toLamportsBigInt(
+    m.volumeEdgeLamports ?? m.volumeLamports,
+    m.volumeEdge,
+    { isPqsolNumber: fromMarketsJs },
+  );
   const graduated = Boolean(m.graduated);
   const gradTarget = GRADUATION_THRESHOLD_LAMPORTS;
+  const gradPctRaw = m.graduationPct ?? m.graduationProgressPct;
   const gradPct =
-    m.graduationPct !== undefined
-      ? Number(m.graduationPct)
+    gradPctRaw !== undefined && gradPctRaw !== null
+      ? Number(gradPctRaw)
       : Math.min(100, Math.max(0, (Number(realEdge) / Number(gradTarget)) * 100));
   const kothPct =
-    m.kothPct !== undefined
+    m.kothPct !== undefined && m.kothPct !== null
       ? Number(m.kothPct)
       : Math.min(100, Math.max(0, (Number(realEdge) / Number(KOTH_THRESHOLD_LAMPORTS)) * 100));
   return {
-    pool: m.pool || null,
+    pool: m.pool || m.poolPda || null,
     mint: m.mint,
     creator: m.creator,
-    tokenVault: m.tokenVault || null,
-    edgeVault: m.edgeVault || null,
+    tokenVault: m.tokenVault || m.tokenVaultPda || null,
+    edgeVault: m.edgeVault || m.edgeVaultPda || null,
     name: m.name || "",
     symbol: m.symbol || "",
     uri: m.uri || "",
@@ -1541,14 +1655,32 @@ export function createPumpSocialRouter({
 
   router.post(
     "/api/pump/comments/:id/like",
-    express.json({ limit: "16kb" }),
+    express.json({ limit: "64kb" }),
     wrap(async (req, res) => {
       const socialDb = requireSocialDb();
       const commentId = Number(req.params.id);
       if (!Number.isSafeInteger(commentId) || commentId <= 0) {
         throw invalid("invalid comment id");
       }
-      const liker = toPubkey(req.body?.liker, "liker").toBase58();
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const verified = verifyLikeSignature({
+        commentId,
+        timestampSec: body.timestampSec ?? body.timestamp_sec ?? body.timestamp,
+        liker: body.liker ?? body.author,
+        signingScheme: body.signingScheme ?? body.scheme ?? null,
+        typedSignature:
+          body.typedSignature ??
+          body.typedSignatureBase64 ??
+          body.typedSignatureB64 ??
+          null,
+        signature:
+          body.signature ?? body.signatureBase64 ?? body.signatureB64 ?? null,
+        publicKey:
+          body.publicKey ?? body.publicKeyBase64 ?? body.publicKeyB64 ?? null,
+        bump: body.bump ?? null,
+        nowMs: now(),
+      });
+      const liker = verified.liker;
       const comment = socialDb
         .prepare("SELECT id, likes_count FROM pump_comments WHERE id = ?")
         .get(commentId);
@@ -1586,7 +1718,13 @@ export function createPumpSocialRouter({
         .prepare("UPDATE pump_comments SET likes_count = ? WHERE id = ?")
         .run(likesCount, commentId);
 
-      res.json({ commentId, liker, liked, likesCount });
+      res.json({
+        commentId,
+        liker,
+        liked,
+        likesCount,
+        signingScheme: verified.signingScheme,
+      });
     }),
   );
 

@@ -19,9 +19,9 @@ www.{$EDGENET_DOMAIN} {
 		-Server
 	}
 
-	# WebSocket /rpc -> validator RPC websocket port (rpc-port + 1).
+	# WebSocket routes (/rpc validator WS proxy, /ws/pump callouts, /ws/explorer firehose).
 	@rpc_ws {
-		path /rpc
+		path /rpc /ws/pump /ws/explorer
 		header_regexp Upgrade ^(?i:websocket)$
 	}
 	handle @rpc_ws {
@@ -48,7 +48,7 @@ www.{$EDGENET_DOMAIN} {
 	# Clean frontend routes and static assets served by the backend.
 	@frontend {
 		method GET HEAD
-		path / /wallet /bridge /schedules /names /launchpad /markets /ecosystem /coin /coin/* /explorer /explorer/* /network /docs /docs/* /join.sh /assets/* /*.css /*.js /*.html /favicon.ico /favicon.svg /robots.txt
+		path / /wallet /stake /squads /multisig /bridge /schedules /names /launchpad /markets /ecosystem /coin /coin/* /explorer /explorer/* /network /docs /docs/* /join.sh /assets/* /*.css /*.js /*.html /favicon.ico /favicon.svg /robots.txt
 	}
 	handle @frontend {
 		reverse_proxy 127.0.0.1:3500
@@ -59,8 +59,8 @@ www.{$EDGENET_DOMAIN} {
 	}
 }
 
-# Ecosystem app subdomains (activate once DNS A records -> pqsol.xyz exist for these hosts).
-# lattice.{$EDGENET_DOMAIN}, torus.{$EDGENET_DOMAIN}, locus.{$EDGENET_DOMAIN}, basis.{$EDGENET_DOMAIN}, latch.{$EDGENET_DOMAIN}, stake.{$EDGENET_DOMAIN}, pqns.{$EDGENET_DOMAIN}, pqscan.{$EDGENET_DOMAIN}, pqnode.{$EDGENET_DOMAIN}, docs.{$EDGENET_DOMAIN} {
+# Ecosystem app subdomains (activate once DNS A records -> <YOUR_SERVER_IP> exist for these hosts).
+# lattice.{$EDGENET_DOMAIN}, torus.{$EDGENET_DOMAIN}, locus.{$EDGENET_DOMAIN}, basis.{$EDGENET_DOMAIN}, latch.{$EDGENET_DOMAIN}, stake.{$EDGENET_DOMAIN}, squads.{$EDGENET_DOMAIN}, pqns.{$EDGENET_DOMAIN}, pqscan.{$EDGENET_DOMAIN}, pqnode.{$EDGENET_DOMAIN}, docs.{$EDGENET_DOMAIN} {
 # 	encode zstd gzip
 # 	header {
 # 		Strict-Transport-Security "max-age=31536000"

@@ -1090,7 +1090,7 @@
       const emptyMsg = data.future
         ? `Slot #${fmt.slot(slotNum)} has not been produced yet${data.currentSlot != null ? ` (head is #${fmt.slot(data.currentSlot)})` : ''}.`
         : data.pruned
-          ? `Slot #${fmt.slot(slotNum)} has aged past the validator’s ~10,000-slot hot RocksDB window.`
+          ? `Slot #${fmt.slot(slotNum)} has aged past the validator’s ~4,000-slot hot RocksDB window.`
           : data.skipped
             ? `No block produced at slot #${fmt.slot(slotNum)} (leader skipped).`
             : `No transactions in block #${fmt.slot(slotNum)} (200 ms empty slot).`;

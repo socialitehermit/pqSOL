@@ -4,6 +4,7 @@
   const W = window.EdgeWallet;
   const { apiGet, apiPost, fmt, escapeHtml, copyPill, parseUnits, unitsToDecimalString, isValidAddress, addressLink, txLink, safeImageUrl } = Edge;
   const $ = (id) => document.getElementById(id);
+  const fmtPq = (h) => (h ? (String(h).endsWith('.pq') ? String(h) : `${h}.pq`) : '');
 
   const state = {
     mint: '',
@@ -558,7 +559,7 @@
       return;
     }
     host.innerHTML = rows.slice(0, 20).map((h, i) => {
-      const label = h.handle ? `${h.handle}.pq` : fmt.shortAddr(h.owner || h.address);
+      const label = h.handle ? fmtPq(h.handle) : fmt.shortAddr(h.owner || h.address);
       const targetAddr = h.owner || h.address;
       const badge = h.isBondingCurve
         ? '<span class="badge badge-violet">CURVE</span>'
@@ -620,7 +621,7 @@
       }
     }
     const renderOne = (c, isReply = false) => {
-      const author = c.handle ? `${c.handle}.pq` : fmt.shortAddr(c.author);
+      const author = c.handle ? fmtPq(c.handle) : fmt.shortAddr(c.author);
       const schemeLabel = String(c.signingScheme || '').toLowerCase() === 'ml-dsa-44' ? 'ML-DSA-44' : 'Ed25519';
       return `<article class="comment-item${isReply ? ' is-reply' : ''}" data-cid="${c.id}">
         <div class="comment-head">
@@ -720,12 +721,21 @@
     }
     btn.disabled = true;
     try {
-      const res = await apiPost(`/api/pump/comments/${commentId}/like`, { liker: active.address });
+      const ts = Math.floor(Date.now() / 1000);
+      const signed = await W.signMessage(`PQSOL_LIKE_V1:${commentId}:${ts}`);
+      const res = await apiPost(`/api/pump/comments/${commentId}/like`, {
+        liker: signed.author,
+        timestampSec: ts,
+        signingScheme: signed.signingScheme,
+        signatureBase64: signed.signatureBase64,
+        publicKeyBase64: signed.publicKeyBase64,
+        bump: signed.bump,
+      });
       const target = state.comments.find((c) => c.id === commentId);
       if (target) target.likesCount = res.likesCount;
       renderComments();
     } catch (err) {
-      errEl.textContent = err?.message || 'Failed to toggle like.';
+      errEl.textContent = err?.code === 'CANCELLED' ? 'Unlock cancelled.' : (err?.message || 'Failed to toggle like.');
       errEl.hidden = false;
     } finally {
       btn.disabled = false;
@@ -873,6 +883,9 @@
         ammProgramId: state.ammProgramId,
         poolPda: state.poolPda || undefined,
         edgeVaultPda: state.edgeVaultPda || undefined,
+        creator: latestPool?.creator || state.market?.creator || undefined,
+        creatorFeeBps: latestPool?.creatorFeeBps ?? state.market?.creatorFeeBps ?? 0,
+        feeSharingActive: Boolean(latestPool?.feeSharingActive ?? state.market?.feeSharingActive),
         tokenVaultPda: state.tokenVaultPda || undefined,
         burnSinkPda: state.burnSinkPda || undefined,
         treasuryPda: state.treasuryPda || undefined,
@@ -924,7 +937,12 @@
   $('swapMax').addEventListener('click', () => {
     if (state.side === 'buy') {
       if (state.balanceLamports === null) return;
-      const max = state.balanceLamports > 10000n ? state.balanceLamports - 10000n : 0n;
+      const TX_FEE_LAMPORTS = 100_000_000n;
+      const WALLET_RENT_FLOOR = 890_880n;
+      const ATA_RENT_LAMPORTS = 2_039_280n;
+      const needsAtaRent = state.tokenRaw === null || state.tokenRaw === 0n;
+      const reserve = TX_FEE_LAMPORTS + WALLET_RENT_FLOOR + (needsAtaRent ? ATA_RENT_LAMPORTS : 0n);
+      const max = state.balanceLamports > reserve ? state.balanceLamports - reserve : 0n;
       $('swapAmount').value = unitsToDecimalString(max, 9);
     } else {
       if (state.tokenRaw === null) return;

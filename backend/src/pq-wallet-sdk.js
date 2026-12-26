@@ -757,12 +757,21 @@ export const PQ_PROVIDER_SDK_JS = `/* PQ Phantom Browser Provider SDK (window.pq
   "use strict";
   if (root.pqsol && root.pqsol.isPQSol) return;
 
+  var defaultApiBase = "";
+  try {
+    if (typeof document !== "undefined" && document.currentScript && document.currentScript.src) {
+      defaultApiBase = new URL(document.currentScript.src).origin;
+    }
+  } catch (_err) {
+    defaultApiBase = "";
+  }
+
   var listeners = Object.create(null);
   var state = {
     connected: false,
     publicKey: null,
     accounts: [],
-    apiBase: ""
+    apiBase: defaultApiBase
   };
 
   function emit(event, payload) {

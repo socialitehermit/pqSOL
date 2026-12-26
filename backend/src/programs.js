@@ -871,6 +871,10 @@ export function decodePool(data) {
       POOL_MAX_URI_BYTES,
       "uri",
     ),
+    creatorFeeBps: buffer.readUInt16LE(386),
+    feeSharingActive: buffer[388] !== 0,
+    block0ExtraBurnBps: buffer.readUInt16LE(389),
+    block0WindowSlots: buffer[391],
   };
 }
 
@@ -1597,18 +1601,37 @@ export function formatTradeLog({
 }
 
 export function parseTradeLog(line) {
-  const match = new RegExp(
+  const clean = stripLogPrefix(line);
+  const curveMatch = new RegExp(
     `^EDGE_TRADE:(buy|sell):(${PUBKEY_RE}):(${PUBKEY_RE}):(\\d+):(\\d+):(\\d+)$`,
-  ).exec(stripLogPrefix(line));
-  if (!match) return null;
-  return {
-    side: match[1],
-    mint: match[2],
-    trader: match[3],
-    edgeAmount: BigInt(match[4]),
-    tokenAmount: BigInt(match[5]),
-    fee: BigInt(match[6]),
-  };
+  ).exec(clean);
+  if (curveMatch) {
+    return {
+      side: curveMatch[1],
+      mint: curveMatch[2],
+      trader: curveMatch[3],
+      edgeAmount: BigInt(curveMatch[4]),
+      tokenAmount: BigInt(curveMatch[5]),
+      fee: BigInt(curveMatch[6]),
+    };
+  }
+  const ammMatch = new RegExp(
+    `^PQ_AMM_SWAP:(buy|sell):(${PUBKEY_RE}):(${PUBKEY_RE}):(${PUBKEY_RE}):(\\d+):(\\d+):(\\d+)$`,
+  ).exec(clean);
+  if (ammMatch) {
+    const side = ammMatch[1];
+    return {
+      side,
+      pool: ammMatch[2],
+      mint: ammMatch[3],
+      trader: ammMatch[4],
+      edgeAmount: BigInt(side === "buy" ? ammMatch[5] : ammMatch[6]),
+      tokenAmount: BigInt(side === "buy" ? ammMatch[6] : ammMatch[5]),
+      fee: BigInt(ammMatch[7]),
+      venue: "pumpswap",
+    };
+  }
+  return null;
 }
 
 export function formatGraduateLog(mint, realEdgeReserves, realTokenReserves) {

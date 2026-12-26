@@ -17,6 +17,7 @@ pub const SEED_RESERVE: &[u8] = b"reserve";
 pub const SEED_TICKET: &[u8] = b"ticket";
 pub const SEED_VALIDATORS: &[u8] = b"validators";
 pub const SEED_VSTAKE: &[u8] = b"vstake";
+pub const SEED_TRANSIENT: &[u8] = b"transient";
 
 pub const DISC_CONFIG: &[u8; 8] = b"PQSTKP01";
 pub const DISC_TICKET: &[u8; 8] = b"PQSTKT01";
@@ -82,6 +83,9 @@ pub enum StakePoolError {
     InvalidValidatorStatus = 6625,
     BadStakeProgram = 6626,
     InvalidVoteAccount = 6627,
+    EmptyPool = 6628,
+    InvalidTransientStake = 6629,
+    StakeAlreadyDelegated = 6630,
 }
 
 impl From<StakePoolError> for ProgramError {
@@ -120,6 +124,22 @@ pub fn validator_list_pda(program_id: &Pubkey) -> (Pubkey, u8) {
 pub fn validator_stake_pda(program_id: &Pubkey, vote_account: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(
         &[SEED_PREFIX, SEED_VSTAKE, vote_account.as_ref()],
+        program_id,
+    )
+}
+
+pub fn transient_stake_pda(
+    program_id: &Pubkey,
+    vote_account: &Pubkey,
+    transient_seed: u64,
+) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[
+            SEED_PREFIX,
+            SEED_TRANSIENT,
+            vote_account.as_ref(),
+            &transient_seed.to_le_bytes(),
+        ],
         program_id,
     )
 }
@@ -226,11 +246,19 @@ pub struct StakePoolConfig {
 
 impl StakePoolConfig {
     /// Upstream `StakePool::calc_pool_tokens_for_deposit`:
-    /// if `total_lamports == 0 || pool_token_supply == 0` -> `lamports`,
-    /// else `floor(lamports * pool_token_supply / total_lamports)`.
+    /// - if `pool_token_supply == 0 && total_lamports > 0` -> `Err(EmptyPool)`
+    ///   (prevents 1-lamport deposit drain of orphaned rewards/fees)
+    /// - if `total_lamports == 0 && pool_token_supply == 0` -> `lamports` (1:1)
+    /// - else `floor(lamports * pool_token_supply / total_lamports)`.
     #[inline]
     pub fn calc_pool_tokens_for_deposit(&self, lamports: u64) -> Result<u64, StakePoolError> {
-        if self.total_lamports == 0 || self.pool_token_supply == 0 {
+        if self.pool_token_supply == 0 {
+            if self.total_lamports > 0 {
+                return Err(StakePoolError::EmptyPool);
+            }
+            return Ok(lamports);
+        }
+        if self.total_lamports == 0 {
             return Ok(lamports);
         }
         let tokens = u128::from(lamports)

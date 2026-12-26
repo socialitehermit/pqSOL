@@ -612,7 +612,7 @@ export function createExplorerService(options = {}) {
               seen.add(row.txid);
               if (archivedTime === null && typeof row.block_time === "number") archivedTime = row.block_time;
               let signer = "";
-              let feeLamports = 5000;
+              let feeLamports = 100_000_000;
               let txPrograms = [];
               let ixCount = 0;
               try {
@@ -1025,12 +1025,30 @@ export function createExplorerService(options = {}) {
       if (tokenFallback && typeof getKnownMints === "function") {
         try {
           const mints = await getKnownMints();
-          for (let i = 0; i < mints.length; i += 100) {
-            const slice = mints.slice(i, i + 100);
-            const atas = slice.map((m) =>
-              getAssociatedTokenAddressSync(new PublicKey(m), pubkey),
+          const ammPidStr = resolveAmmProgramId();
+          const ammPid = ammPidStr ? new PublicKey(ammPidStr) : null;
+          const pqTokSeed = Buffer.from("pq-creator-tok", "utf8");
+          const candidates = [];
+          for (const m of mints) {
+            const mintPk = new PublicKey(m);
+            candidates.push({
+              mint: m,
+              acct: getAssociatedTokenAddressSync(mintPk, pubkey, true),
+            });
+            if (ammPid) {
+              const [pqTok] = PublicKey.findProgramAddressSync(
+                [pqTokSeed, pubkey.toBuffer(), mintPk.toBuffer()],
+                ammPid,
+              );
+              candidates.push({ mint: m, acct: pqTok });
+            }
+          }
+          for (let i = 0; i < candidates.length; i += 100) {
+            const slice = candidates.slice(i, i + 100);
+            const infos = await conn.getMultipleAccountsInfo(
+              slice.map((c) => c.acct),
+              "confirmed",
             );
-            const infos = await conn.getMultipleAccountsInfo(atas, "confirmed");
             for (let j = 0; j < slice.length; j += 1) {
               const info = infos?.[j];
               if (!info?.data || info.data.length < 72) continue;
@@ -1039,8 +1057,8 @@ export function createExplorerService(options = {}) {
               const rawAmount = buf.readBigUInt64LE(64);
               if (rawAmount === 0n) continue;
               tokens.push({
-                mint: slice[j],
-                tokenAccount: atas[j].toBase58(),
+                mint: slice[j].mint,
+                tokenAccount: slice[j].acct.toBase58(),
                 amount: rawAmount.toString(),
                 decimals: 6,
                 uiAmount: Number(rawAmount) / 1e6,

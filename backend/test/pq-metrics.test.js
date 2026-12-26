@@ -208,7 +208,7 @@ test("analyzes mixed ML-DSA-44 + Ed25519 V2 wire tx and decodes all known PQSOL 
     new TransactionInstruction({
       programId: STAKE_POOL_PID,
       keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: true }],
-      data: Buffer.from([13]), // DepositSol
+      data: Buffer.from([1]), // DepositPqsol
     }),
     new TransactionInstruction({
       programId: TOKEN_PROGRAM_ID,
@@ -248,7 +248,7 @@ test("analyzes mixed ML-DSA-44 + Ed25519 V2 wire tx and decodes all known PQSOL 
     "pq-squads:MultisigCreate",
     "edge-escrow:CreateStream",
     "edge-names:SetRecord",
-    "pq-stake-pool:DepositSol",
+    "pq-stake-pool:DepositPqsol",
     "SPL Token:TransferChecked",
     "ATA:CreateIdempotent",
     "ComputeBudget:SetComputeUnitLimit",
@@ -747,4 +747,47 @@ test("attachPqFirehoseWs streams live finalized slot & block-metrics only on /ws
     firehose.close();
     await srv.close();
   }
+});
+
+test("M6: updated instruction tag maps decode all newly added AMM, Escrow, Names, Squads, and Stake Pool tags", () => {
+  const pqSigner = deriveMlDsa44Keypair(Buffer.alloc(32, 0x44));
+  const instructions = [
+    new TransactionInstruction({ programId: AMM_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([14]) }),
+    new TransactionInstruction({ programId: AMM_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([17]) }),
+    new TransactionInstruction({ programId: ESCROW_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([9]) }),
+    new TransactionInstruction({ programId: ESCROW_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([12]) }),
+    new TransactionInstruction({ programId: NAMES_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([11]) }),
+    new TransactionInstruction({ programId: NAMES_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([16]) }),
+    new TransactionInstruction({ programId: SQUADS_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([13]) }),
+    new TransactionInstruction({ programId: SQUADS_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([20]) }),
+    new TransactionInstruction({ programId: STAKE_POOL_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([0]) }),
+    new TransactionInstruction({ programId: STAKE_POOL_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([8]) }),
+    new TransactionInstruction({ programId: STAKE_POOL_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([10]) }),
+    new TransactionInstruction({ programId: STAKE_POOL_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([12]) }),
+  ];
+
+  const signed = buildSignedV2Transaction({
+    feePayer: pqSigner.address,
+    recentBlockhash: BLOCKHASH,
+    instructions,
+    signers: [pqSigner],
+  });
+  const m = analyzeTransactionPqMetrics(signed.wireBytes, { programIds: PROGRAM_IDS });
+  assert.deepEqual(
+    m.decodedInstructions.map((i) => `${i.program}:${i.instruction}`),
+    [
+      "edge-amm:SetCreatorFeeSharing",
+      "edge-amm:ConfigureBlock0Tax",
+      "edge-escrow:CrankWithdrawStream",
+      "edge-escrow:ClawbackAirdrop",
+      "edge-names:ListName",
+      "edge-names:AcceptOffer",
+      "pq-squads:TransactionBufferCreate",
+      "pq-squads:ProposalClose",
+      "pq-stake-pool:InitPool",
+      "pq-stake-pool:InitValidatorList",
+      "pq-stake-pool:IncreaseValidatorStake",
+      "pq-stake-pool:HarvestValidatorStake",
+    ],
+  );
 });

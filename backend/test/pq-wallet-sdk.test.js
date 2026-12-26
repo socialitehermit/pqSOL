@@ -621,6 +621,22 @@ test("GET /api/wallet/provider-sdk.js serves zero-dependency window.pqsol SDK wi
     await pqsol.disconnect();
     assert.equal(pqsol.isConnected, false);
     assert.deepEqual(seenEvents, ["PQADDR111", null]);
+
+    // M4: infers default apiBase origin from document.currentScript.src for external dApps
+    let capturedUrl = null;
+    const crossOriginWindow = {
+      document: { currentScript: { src: "https://pqsol.xyz/api/wallet/provider-sdk.js" } },
+      URL,
+      fetch: async (url) => {
+        capturedUrl = url;
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+      dispatchEvent() {},
+    };
+    crossOriginWindow.window = crossOriginWindow;
+    vm.runInNewContext(code, crossOriginWindow);
+    await crossOriginWindow.pqsol.simulatePreview({ wireBase64: "AA==" });
+    assert.equal(capturedUrl, "https://pqsol.xyz/api/wallet/simulate-preview");
   } finally {
     await srv.close();
   }

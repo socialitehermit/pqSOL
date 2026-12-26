@@ -202,6 +202,10 @@ export function registerTokenMetadata(
     description = DEFAULT_DESCRIPTION,
     imageDataUri,
     image,
+    twitter = null,
+    telegram = null,
+    website = null,
+    creatorFeeBps = null,
     apiBaseUrl = null,
     db = getDb(),
     now = () => Date.now(),
@@ -220,6 +224,26 @@ export function registerTokenMetadata(
   if (Buffer.byteLength(cleanDescription, "utf8") > 1024) {
     throw httpError(400, "description must be at most 1024 bytes");
   }
+  const cleanOptionalUrl = (v) => {
+    if (typeof v !== "string") return null;
+    const s = v.trim();
+    if (!s || s.length > 200) return null;
+    try {
+      const u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+      if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+      return u.toString();
+    } catch {
+      return null;
+    }
+  };
+  const cleanTwitter = cleanOptionalUrl(twitter);
+  const cleanTelegram = cleanOptionalUrl(telegram);
+  const cleanWebsite = cleanOptionalUrl(website);
+  const cleanCreatorFeeBps =
+    creatorFeeBps !== null && creatorFeeBps !== undefined && Number.isFinite(Number(creatorFeeBps))
+      ? Math.max(0, Math.min(100, Math.floor(Number(creatorFeeBps))))
+      : null;
+
   const artwork = parseWebpDataUri(imageDataUri ?? image);
   const base = normalizeApiBase(apiBaseUrl);
   const id = crypto.randomBytes(16).toString("hex");
@@ -236,7 +260,10 @@ export function registerTokenMetadata(
     symbol: cleanSymbol,
     description: cleanDescription,
     image: imageUrl,
-    website: PUBLIC_BASE_URL || base,
+    website: cleanWebsite || PUBLIC_BASE_URL || base,
+    ...(cleanTwitter ? { twitter: cleanTwitter } : {}),
+    ...(cleanTelegram ? { telegram: cleanTelegram } : {}),
+    ...(cleanCreatorFeeBps !== null ? { creatorFeeBps: cleanCreatorFeeBps } : {}),
     showName: true,
   };
   insertTokenMetadata(
@@ -439,10 +466,23 @@ export function createMarketsService(options = {}) {
           });
           for (const line of tx?.meta?.logMessages ?? []) {
             const match = CREATE_LOG_RE.exec(String(line));
-            if (match) recordKnownMint(match[1]);
+            if (match) {
+              const isNew = !knownMints.has(match[1]);
+              recordKnownMint(match[1]);
+              if (isNew && typeof options.onCallout === "function") {
+                try {
+                  options.onCallout({
+                    type: "NEW_LAUNCH",
+                    mint: match[1],
+                    actor: match[2] || null,
+                    payload: { symbol: match[3] || null, signature: sig },
+                  });
+                } catch {}
+              }
+            }
           }
-          // Also inspect compiled CreateMarket instructions directly (tag 1, account index 4 = mint)
-          // so markets are discovered even if logs were truncated or omitted.
+          // Also inspect compiled CreateMarket (tag 1) & CreateMarketPq (tag 7) instructions directly
+          // (account index 4 = mint in both) so markets are discovered even if logs were truncated.
           const msg = tx?.transaction?.message ?? {};
           const keys = [
             ...(msg.staticAccountKeys ?? msg.accountKeys ?? []),
@@ -453,7 +493,7 @@ export function createMarketsService(options = {}) {
             const pid = keys[ix.programIdIndex];
             if (!pid || !pid.equals?.(programKey)) continue;
             const raw = Buffer.from(ix.data ?? []);
-            if (raw.length > 0 && raw[0] === 1 && ix.accountKeyIndexes?.length > 4) {
+            if (raw.length > 0 && (raw[0] === 1 || raw[0] === 7) && ix.accountKeyIndexes?.length > 4) {
               const mintKey = keys[ix.accountKeyIndexes[4]];
               if (mintKey?.toBase58) recordKnownMint(mintKey.toBase58());
             }
@@ -620,8 +660,10 @@ export function createMarketsService(options = {}) {
       priceEdge: poolPriceEdge(pool),
       marketCapEdge: poolMarketCapEdge(pool),
       realEdgeReserves: edgeNumber(pool.realEdgeReserves),
+      realEdgeReservesLamports: pool.realEdgeReserves.toString(),
       virtualEdgeReserves: edgeNumber(pool.virtualEdgeReserves),
       realTokenReserves: tokenNumber(pool.realTokenReserves),
+      realTokenReservesRaw: pool.realTokenReserves.toString(),
       virtualTokenReserves: tokenNumber(pool.virtualTokenReserves),
       graduationEdge: edgeNumber(config.graduationEdgeLamports),
       graduationProgressPct: graduationProgressPct(
@@ -632,7 +674,12 @@ export function createMarketsService(options = {}) {
       createdSlot: Number(pool.createdSlot),
       graduatedSlot: Number(pool.graduatedSlot),
       volumeEdge: edgeNumber(pool.volumeEdge),
+      volumeEdgeLamports: pool.volumeEdge.toString(),
       tradeCount: Number(pool.tradeCount),
+      creatorFeeBps: Number(pool.creatorFeeBps || 0),
+      feeSharingActive: Boolean(pool.feeSharingActive),
+      block0ExtraBurnBps: Number(pool.block0ExtraBurnBps || 0),
+      block0WindowSlots: Number(pool.block0WindowSlots || 0),
     };
   }
 
@@ -726,7 +773,27 @@ export function createMarketsService(options = {}) {
         },
         getDbHandle(),
       );
-      if (ok) inserted += 1;
+      if (ok) {
+        inserted += 1;
+        if (typeof options.onCallout === "function") {
+          try {
+            options.onCallout({
+              type: parsed.side === "buy" ? "BUY" : "SELL",
+              mint: parsed.mint,
+              actor: parsed.trader,
+              amountLamports: parsed.edgeAmount.toString(),
+              payload: {
+                side: parsed.side,
+                tokenAmountRaw: parsed.tokenAmount.toString(),
+                feeLamports: parsed.fee.toString(),
+                signature,
+                slot,
+                venue: parsed.venue || "curve",
+              },
+            });
+          } catch {}
+        }
+      }
     });
     return inserted;
   }

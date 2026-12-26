@@ -7,8 +7,8 @@
     rpc: 'https://pqsol.xyz/rpc',
     wsPump: 'wss://pqsol.xyz/ws/pump',
     wsExplorer: 'wss://pqsol.xyz/ws/explorer',
-    genesis: 'B9Ke5rZEThwaFjaWZZpZRwgYv3XDTo8tbaguQPeL7aC5',
-    shred: '38750',
+    genesis: 'DcnmpUPf8d6RdqLjJBGfykUMGJLgXpfTjgqp2oHRfm5m',
+    shred: '27408',
     agaveCommit: 'e06f5f3c071417afe930072b3552606fe4b0cddf',
     entrypoint: 'pqsol.xyz:8201',
     knownVal: 'CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb',
@@ -377,13 +377,14 @@ const splRaw   = lamports / 1000n; // Return amounts must be divisible by 1,000
               body: `
                 <h2>Deposit flow (Solana Mainnet to PQSOL)</h2>
                 <pre data-lang="javascript">// 1. Ask the backend to build an unsigned Mainnet SPL deposit + memo transaction
+// Canonical fields: edgenetRecipient, amountEdge (aliases pqsolRecipient &amp; amountPqsol are also accepted)
 const prep = await fetch('https://pqsol.xyz/api/bridge/prepare-deposit', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
     mainnetSender: '&lt;YOUR_MAINNET_WALLET&gt;',
-    pqsolRecipient: '&lt;YOUR_PQSOL_ADDRESS&gt;',
-    amountPqsol: '100',
+    edgenetRecipient: '&lt;YOUR_PQSOL_ADDRESS&gt;',
+    amountEdge: '100',
   }),
 }).then((r) => r.json());
 
@@ -393,13 +394,13 @@ const prep = await fetch('https://pqsol.xyz/api/bridge/prepare-deposit', {
 const result = await fetch('https://pqsol.xyz/api/bridge/redeem', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ lockTxSig, pqsolRecipient }),
+  body: JSON.stringify({ lockTxSig, edgenetRecipient }),
 }).then((r) => r.json());</pre>
 
                 <h2>Return flow (PQSOL to Solana Mainnet)</h2>
                 <pre data-lang="javascript">import { buildReturnToMainnetInstruction } from '@pqsol/sdk';
 
-// 1. Build and send ReturnToMainnet on PQSOL L1 (min 10 PQSOL, divisible by 1,000 lamports)
+// 1. Build and send ReturnToMainnet on PQSOL L1 (min 1 PQSOL, divisible by 1,000 lamports)
 const ix = buildReturnToMainnetInstruction({
   user: keypair.addressBase58,
   amountLamports: 100_000_000_000n,
@@ -442,7 +443,7 @@ const unlock = await fetch('https://pqsol.xyz/api/bridge/return', {
       title: 'PQ Squads v4',
       kicker: 'MULTISIG & TREASURY',
       desc: 'Post-quantum M-of-N multisig, vaults, buffers, batches & spending limits.',
-      appHref: null,
+      appHref: '/squads',
       groups: [
         {
           label: 'Multisig Guide & Specs',

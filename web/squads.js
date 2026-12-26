@@ -18,9 +18,13 @@
     fmt,
     escapeHtml,
     shortAddr,
+    shortSig,
     copyText,
     toast,
     txLink,
+    addressLink,
+    loadSolanaWeb3,
+    pdaWithSdk,
   } = Edge;
 
   const $ = (id) => document.getElementById(id);
@@ -52,6 +56,7 @@
   const state = {
     address: '',
     spec: null,
+    programId: '',
     myMultisigs: [],
     pendingProposals: [],
     selectedAddress: '',
@@ -125,8 +130,9 @@
   }
 
   function resultSigHtml(label, sig) {
-    const link = txLink ? txLink(sig) : `<a href="/explorer/tx/${encodeURIComponent(sig)}" target="_blank" rel="noopener">${escapeHtml(shortAddr(sig, 8, 8))}</a>`;
-    return `${escapeHtml(label)} · Tx: ${link}`;
+    const href = txLink(sig);
+    const short = shortSig ? shortSig(sig) : shortAddr(sig, 8, 8);
+    return `${escapeHtml(label)} · Tx: <a href="${escapeHtml(href)}" target="_blank" rel="noopener">${escapeHtml(short)} ↗</a>`;
   }
 
   function requireWallet() {
@@ -260,6 +266,70 @@
       add(ix.programId, false);
     }
     return order.map((k) => map.get(k));
+  }
+
+  async function deriveConfigTxRemainingAccounts(actions, multisigAddress, multisigState) {
+    const list = Array.isArray(actions) ? actions : [];
+    const needsPda = list.some((a) => Number(a.kind) === 5 || a.type === 'AddSpendingLimit' || Number(a.kind) === 6 || a.type === 'RemoveSpendingLimit');
+    if (!needsPda) return [];
+
+    const programId = state.programId || state.spec?.programId;
+    if (!programId) {
+      throw new Error('pq-squads program ID unavailable; cannot derive spending limit PDA.');
+    }
+    const sdk = await loadSolanaWeb3();
+    const msBytes = base58Decode(multisigAddress);
+    if (!msBytes || msBytes.length !== 32) {
+      throw new Error(`Invalid multisig address: ${multisigAddress}`);
+    }
+    const rentRecipient = (multisigState?.rentCollector && multisigState.rentCollector !== DEFAULT_PUBKEY)
+      ? multisigState.rentCollector
+      : multisigState?.creator;
+
+    const remainingAccounts = [];
+    for (const action of list) {
+      const kind = Number(action.kind);
+      if (kind === 5 || action.type === 'AddSpendingLimit') {
+        const seedBytes = base58Decode(action.seed);
+        if (!seedBytes || seedBytes.length !== 32) {
+          throw new Error('Invalid spending limit seed in AddSpendingLimit action.');
+        }
+        const { address: spendingLimitPda } = pdaWithSdk(sdk, programId, [
+          'pq-squads',
+          'spending_limit',
+          msBytes,
+          seedBytes,
+        ]);
+        remainingAccounts.push(
+          { pubkey: spendingLimitPda, isSigner: false, isWritable: true },
+          { pubkey: SYSTEM_PROGRAM, isSigner: false, isWritable: false },
+        );
+      } else if (kind === 6 || action.type === 'RemoveSpendingLimit') {
+        let spendingLimitPda = action.spendingLimit;
+        if (!spendingLimitPda && action.seed) {
+          const seedBytes = base58Decode(action.seed);
+          if (seedBytes && seedBytes.length === 32) {
+            spendingLimitPda = pdaWithSdk(sdk, programId, [
+              'pq-squads',
+              'spending_limit',
+              msBytes,
+              seedBytes,
+            ]).address;
+          }
+        }
+        if (!spendingLimitPda) {
+          throw new Error('Missing spendingLimit address in RemoveSpendingLimit action.');
+        }
+        if (!rentRecipient) {
+          throw new Error('Unable to resolve rent recipient for RemoveSpendingLimit action.');
+        }
+        remainingAccounts.push(
+          { pubkey: spendingLimitPda, isSigner: false, isWritable: true },
+          { pubkey: rentRecipient, isSigner: false, isWritable: true },
+        );
+      }
+    }
+    return remainingAccounts;
   }
 
   function describeStoredInstructions(instructions) {
@@ -582,6 +652,7 @@
         apiGet(`/api/squads/multisig/${encodeURIComponent(addr)}/spending-limits`, { timeout: 12000 }),
       ]);
       state.multisig = msRes.multisig;
+      state.programId = msRes.programId || state.spec?.programId || '';
       state.defaultVault = msRes.defaultVault;
       state.proposals = Array.isArray(propsRes?.proposals) ? propsRes.proposals : [];
       state.batches = Array.isArray(batchesRes?.batches) ? batchesRes.batches : [];
@@ -615,11 +686,11 @@
     $('wsAddress').title = msRes.address;
     $('wsThresholdBadge').textContent = `${ms.threshold} of ${members.length}`;
     $('wsSubMeta').textContent = `Program ${shortAddr(msRes.programId, 6, 6)} · Salt ${ms.salt}`;
-    $('wsExplorerLink').href = `/explorer/account/${encodeURIComponent(msRes.address)}`;
+    $('wsExplorerLink').href = addressLink(msRes.address);
 
     $('wsVaultAddress').textContent = vault.address || '—';
     $('wsVaultBalance').textContent = formatLamports(vault.lamports ?? 0);
-    $('vaultExplorerLink').href = vault.address ? `/explorer/account/${encodeURIComponent(vault.address)}` : '/explorer';
+    $('vaultExplorerLink').href = vault.address ? addressLink(vault.address) : '/explorer';
 
     $('wsKpiThreshold').textContent = `${ms.threshold}/${members.length}`;
     $('wsKpiTimeLock').textContent = formatDuration(ms.timeLock);
@@ -725,7 +796,7 @@
             ${canExecVault ? `<button type="button" class="sq-btn sm primary" data-prop-action="execute" data-tx-index="${escapeHtml(idx)}">Execute Vault Tx</button>` : ''}
             ${canExecConfig ? `<button type="button" class="sq-btn sm primary" data-prop-action="config-tx-execute" data-tx-index="${escapeHtml(idx)}">Execute Config Tx</button>` : ''}
             ${canClose ? `<button type="button" class="sq-btn sm ghost" data-prop-action="proposal-close" data-tx-index="${escapeHtml(idx)}">Close &amp; Reclaim Rent</button>` : ''}
-            <a class="sq-btn sm ghost" href="/explorer/account/${encodeURIComponent(entry.transactionAddress)}" target="_blank" rel="noopener">Account ↗</a>
+            <a class="sq-btn sm ghost" href="${escapeHtml(addressLink(entry.transactionAddress))}" target="_blank" rel="noopener">Account ↗</a>
           </div>
         </article>`;
     }).join('');
@@ -759,11 +830,17 @@
           remainingAccounts,
         };
       } else if (action === 'config-tx-execute') {
+        const entry = state.proposals.find((e) => String(e.index) === String(txIndex));
+        const remainingAccounts = await deriveConfigTxRemainingAccounts(
+          entry?.transaction?.actions || [],
+          multisig,
+          state.multisig,
+        );
         body = {
           member,
           multisig,
           txIndex: String(txIndex),
-          remainingAccounts: [],
+          remainingAccounts,
         };
       } else {
         body = {

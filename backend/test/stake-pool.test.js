@@ -54,6 +54,7 @@ import {
   deriveReserveVaultPda,
   deriveStPqsolMintPda,
   deriveStakePoolConfigPda,
+  deriveTransientStakePda,
   deriveUnstakeTicketPda,
   deriveValidatorListPda,
   deriveValidatorStakePda,
@@ -224,6 +225,22 @@ test("math matches Rust SPL Stake Pool u128 rounding and ceiling fee byte-for-by
 
   // Deposit fee capped at 500 bps
   assert.throws(() => applyFeeBpsCeil(1000n, 501), /feeBps/);
+
+  // C1: EmptyPool guard & final withdraw fee waiver
+  assert.throws(
+    () => calcPoolTokensForDeposit(1n, 999_999n, 0n),
+    /EmptyPool/,
+  );
+  const wFinal = quoteWithdraw({
+    poolTokensIn: 1_000_000_000n,
+    totalLamports: 1_500_000_000n,
+    poolTokenSupply: 1_000_000_000n,
+    withdrawalFeeBps: 500,
+    applyFee: true,
+  });
+  assert.equal(wFinal.feeLamports, 0n);
+  assert.equal(wFinal.netLamports, 1_500_000_000n);
+  assert.equal(wFinal.withdrawalFeeBps, 0);
 });
 
 test("state decoders round-trip StakePoolConfig (240 B) and DelayedUnstakeTicket (105 B)", () => {
@@ -331,6 +348,13 @@ test("instruction builders & decoders round-trip Tags 0..=7", () => {
     ticketId: 9n,
     poolTokensIn: 1_000_000_000n,
   });
+  // H2: reserveVault must sit at index 3 to escrow lamports into ticket PDA
+  assert.equal(orderIx.keys.length, 8);
+  assert.equal(
+    orderIx.keys[3].pubkey.toBase58(),
+    deriveReserveVaultPda(programId)[0].toBase58(),
+  );
+  assert.equal(orderIx.keys[3].isWritable, true);
   assert.deepEqual(decodeStakePoolInstruction(orderIx.data), {
     tag: TAG_ORDER_UNSTAKE,
     name: "OrderUnstake",
@@ -623,6 +647,25 @@ test("multi-validator PDAs, ValidatorList decoder, Tags 8..=12 round-trip, and w
     ),
     { tag: TAG_INCREASE_VALIDATOR_STAKE, name: "IncreaseValidatorStake", lamports: 5_000_000_000n },
   );
+  // H1: transient incremental delegation (17-byte payload + 13th transient PDA account)
+  const incTransientIx = buildIncreaseValidatorStakeIx({
+    programId,
+    manager: manager.address,
+    voteAccount: vote1,
+    lamports: 3_000_000_000n,
+    transientSeed: 42n,
+  });
+  assert.equal(incTransientIx.keys.length, 13);
+  assert.equal(
+    incTransientIx.keys[12].pubkey.toBase58(),
+    deriveTransientStakePda(programId, vote1, 42n)[0].toBase58(),
+  );
+  assert.deepEqual(decodeStakePoolInstruction(incTransientIx.data), {
+    tag: TAG_INCREASE_VALIDATOR_STAKE,
+    name: "IncreaseValidatorStake",
+    lamports: 3_000_000_000n,
+    transientSeed: 42n,
+  });
   assert.deepEqual(
     decodeStakePoolInstruction(
       buildDecreaseValidatorStakeIx({ programId, manager: manager.address, voteAccount: vote1 }).data,
@@ -652,9 +695,9 @@ test("multi-validator PDAs, ValidatorList decoder, Tags 8..=12 round-trip, and w
     /default pubkey/,
   );
 
-  // All 13 instructions (Tags 0..=12) fit in 1-signer V2 <= 4,928 B
+  // All 14 instruction variants (Tags 0..=12 + transient Tag 10) fit in 1-signer V2 <= 4,928 B
   const bench = measureStakePoolWireSizes({ programId, signer: manager, newManager: vote1 });
-  assert.equal(Object.keys(bench.instructions).length, 13);
+  assert.equal(Object.keys(bench.instructions).length, 14);
   assert.equal(bench.allWithinLimit, true);
 });
 

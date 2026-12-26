@@ -30,6 +30,7 @@ export const SEED_RESERVE = Buffer.from("reserve", "utf8");
 export const SEED_TICKET = Buffer.from("ticket", "utf8");
 export const SEED_VALIDATORS = Buffer.from("validators", "utf8");
 export const SEED_VSTAKE = Buffer.from("vstake", "utf8");
+export const SEED_TRANSIENT = Buffer.from("transient", "utf8");
 
 export const DISC_CONFIG = Buffer.from("PQSTKP01", "ascii");
 export const DISC_TICKET = Buffer.from("PQSTKT01", "ascii");
@@ -239,6 +240,20 @@ export function deriveValidatorStakePda(programId, voteAccount) {
   );
 }
 
+export function deriveTransientStakePda(programId, voteAccount, transientSeed) {
+  const pid = toPublicKey(programId, "programId");
+  const voteKey = toPublicKey(voteAccount, "voteAccount");
+  return PublicKey.findProgramAddressSync(
+    [
+      SEED_PREFIX,
+      SEED_TRANSIENT,
+      voteKey.toBuffer(),
+      u64Le(transientSeed, "transientSeed"),
+    ],
+    pid,
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Exact SPL Stake Pool BigInt Math (byte-for-byte parity with Rust)   */
 /* ------------------------------------------------------------------ */
@@ -269,7 +284,13 @@ export function calcPoolTokensForDeposit(lamportsIn, totalLamports, poolTokenSup
   const amt = parseU64(lamportsIn, "lamportsIn");
   const total = parseU64(totalLamports, "totalLamports");
   const supply = parseU64(poolTokenSupply, "poolTokenSupply");
-  if (total === 0n || supply === 0n) return amt;
+  if (supply === 0n) {
+    if (total > 0n) {
+      throw httpError(400, "pool has zero token supply with non-zero lamports (EmptyPool)");
+    }
+    return amt;
+  }
+  if (total === 0n) return amt;
   const out = (amt * supply) / total;
   if (out > U64_MAX) {
     throw httpError(400, "deposit arithmetic overflow");
@@ -321,18 +342,22 @@ export function quoteWithdraw({
   applyFee = true,
 }) {
   const tokens = parseU64(poolTokensIn, "poolTokensIn");
-  const grossLamports = calcLamportsWithdrawAmount(tokens, totalLamports, poolTokenSupply);
-  const feeLamports = applyFee ? applyFeeBpsCeil(grossLamports, withdrawalFeeBps) : 0n;
+  const supply = parseU64(poolTokenSupply, "poolTokenSupply");
+  const grossLamports = calcLamportsWithdrawAmount(tokens, totalLamports, supply);
+  // Waive withdrawal fee on the final burn so supply == 0 strictly implies totalLamports == 0.
+  const isFinalWithdraw = supply > 0n && tokens === supply;
+  const chargeFee = Boolean(applyFee) && !isFinalWithdraw;
+  const feeLamports = chargeFee ? applyFeeBpsCeil(grossLamports, withdrawalFeeBps) : 0n;
   const netLamports = grossLamports - feeLamports;
-  const rate = exchangeRateE9(totalLamports, poolTokenSupply);
+  const rate = exchangeRateE9(totalLamports, supply);
   return {
     side: "withdraw",
     poolTokensIn: tokens,
     grossLamports,
     feeLamports,
     netLamports,
-    withdrawalFeeBps: applyFee ? Number(withdrawalFeeBps) : 0,
-    applyFee: Boolean(applyFee),
+    withdrawalFeeBps: chargeFee ? Number(withdrawalFeeBps) : 0,
+    applyFee: chargeFee,
     exchangeRateE9: rate,
     exchangeRateDisplay: formatUnits(rate, STPQSOL_DECIMALS),
   };
@@ -569,6 +594,7 @@ export function buildOrderUnstakeIx({
 
   const [configPda] = deriveStakePoolConfigPda(pid);
   const [mintPda] = deriveStPqsolMintPda(pid);
+  const [reservePda] = deriveReserveVaultPda(pid);
   const [ticketPda] = deriveUnstakeTicketPda(pid, ownerKey, tid);
   const ataKey = ownerTokenAccount
     ? toPublicKey(ownerTokenAccount, "ownerTokenAccount")
@@ -585,6 +611,7 @@ export function buildOrderUnstakeIx({
       { pubkey: ownerKey, isSigner: true, isWritable: true },
       { pubkey: configPda, isSigner: false, isWritable: true },
       { pubkey: mintPda, isSigner: false, isWritable: true },
+      { pubkey: reservePda, isSigner: false, isWritable: true },
       { pubkey: ticketPda, isSigner: false, isWritable: true },
       { pubkey: ataKey, isSigner: false, isWritable: true },
       { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
@@ -765,6 +792,7 @@ export function buildIncreaseValidatorStakeIx({
   manager,
   voteAccount,
   lamports,
+  transientSeed = null,
 }) {
   const pid = toPublicKey(programId, "programId");
   const managerKey = toPublicKey(manager, "manager");
@@ -775,26 +803,36 @@ export function buildIncreaseValidatorStakeIx({
   const [reservePda] = deriveReserveVaultPda(pid);
   const [validatorStakePda] = deriveValidatorStakePda(pid, voteKey);
 
-  const data = Buffer.alloc(9);
+  const hasTransient = transientSeed !== null && transientSeed !== undefined;
+  const data = Buffer.alloc(hasTransient ? 17 : 9);
   data[0] = TAG_INCREASE_VALIDATOR_STAKE;
   data.writeBigUInt64LE(amt, 1);
 
+  const keys = [
+    { pubkey: managerKey, isSigner: true, isWritable: true },
+    { pubkey: configPda, isSigner: false, isWritable: false },
+    { pubkey: validatorListPda, isSigner: false, isWritable: true },
+    { pubkey: reservePda, isSigner: false, isWritable: true },
+    { pubkey: voteKey, isSigner: false, isWritable: false },
+    { pubkey: validatorStakePda, isSigner: false, isWritable: true },
+    { pubkey: SYSVAR_RENT_ID, isSigner: false, isWritable: false },
+    { pubkey: SYSVAR_CLOCK_ID, isSigner: false, isWritable: false },
+    { pubkey: SYSVAR_STAKE_HISTORY_ID, isSigner: false, isWritable: false },
+    { pubkey: STAKE_CONFIG_ID, isSigner: false, isWritable: false },
+    { pubkey: STAKE_PROGRAM_ID, isSigner: false, isWritable: false },
+    { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+  ];
+
+  if (hasTransient) {
+    const tSeed = parseU64(transientSeed, "transientSeed");
+    data.writeBigUInt64LE(tSeed, 9);
+    const [transientPda] = deriveTransientStakePda(pid, voteKey, tSeed);
+    keys.push({ pubkey: transientPda, isSigner: false, isWritable: true });
+  }
+
   return new TransactionInstruction({
     programId: pid,
-    keys: [
-      { pubkey: managerKey, isSigner: true, isWritable: true },
-      { pubkey: configPda, isSigner: false, isWritable: false },
-      { pubkey: validatorListPda, isSigner: false, isWritable: true },
-      { pubkey: reservePda, isSigner: false, isWritable: true },
-      { pubkey: voteKey, isSigner: false, isWritable: false },
-      { pubkey: validatorStakePda, isSigner: false, isWritable: true },
-      { pubkey: SYSVAR_RENT_ID, isSigner: false, isWritable: false },
-      { pubkey: SYSVAR_CLOCK_ID, isSigner: false, isWritable: false },
-      { pubkey: SYSVAR_STAKE_HISTORY_ID, isSigner: false, isWritable: false },
-      { pubkey: STAKE_CONFIG_ID, isSigner: false, isWritable: false },
-      { pubkey: STAKE_PROGRAM_ID, isSigner: false, isWritable: false },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-    ],
+    keys,
     data,
   });
 }
@@ -948,12 +986,22 @@ export function decodeStakePoolInstruction(raw) {
         name: "AddValidatorToPool",
       };
     case TAG_INCREASE_VALIDATOR_STAKE:
-      if (buf.length !== 9) throw httpError(400, "IncreaseValidatorStake must be 9 bytes");
-      return {
-        tag,
-        name: "IncreaseValidatorStake",
-        lamports: buf.readBigUInt64LE(1),
-      };
+      if (buf.length === 9) {
+        return {
+          tag,
+          name: "IncreaseValidatorStake",
+          lamports: buf.readBigUInt64LE(1),
+        };
+      }
+      if (buf.length === 17) {
+        return {
+          tag,
+          name: "IncreaseValidatorStake",
+          lamports: buf.readBigUInt64LE(1),
+          transientSeed: buf.readBigUInt64LE(9),
+        };
+      }
+      throw httpError(400, "IncreaseValidatorStake must be 9 or 17 bytes");
     case TAG_DECREASE_VALIDATOR_STAKE:
       if (buf.length !== 1) throw httpError(400, "DecreaseValidatorStake must be 1 byte");
       return {
@@ -1055,6 +1103,13 @@ export function measureStakePoolWireSizes({
       manager: owner,
       voteAccount: nextMgr,
       lamports: 1_000_000_000n,
+    }),
+    increaseValidatorStakeTransient: buildIncreaseValidatorStakeIx({
+      programId: pid,
+      manager: owner,
+      voteAccount: nextMgr,
+      lamports: 1_000_000_000n,
+      transientSeed: 1n,
     }),
     decreaseValidatorStake: buildDecreaseValidatorStakeIx({
       programId: pid,
@@ -1471,6 +1526,10 @@ export function createStakePoolRouter({ rpc = null, programId = null } = {}) {
           const lamports = parseU64(body.lamports ?? body.amount, "lamports", {
             allowZero: false,
           });
+          const transientSeed =
+            body.transientSeed !== undefined && body.transientSeed !== null && body.transientSeed !== ""
+              ? parseU64(body.transientSeed, "transientSeed")
+              : null;
           const [validatorListPda] = deriveValidatorListPda(pid);
           const [validatorStakePda] = deriveValidatorStakePda(pid, voteAccount);
           ix = buildIncreaseValidatorStakeIx({
@@ -1478,9 +1537,14 @@ export function createStakePoolRouter({ rpc = null, programId = null } = {}) {
             manager,
             voteAccount,
             lamports,
+            transientSeed,
           });
           extra.validatorList = validatorListPda.toBase58();
           extra.validatorStake = validatorStakePda.toBase58();
+          if (transientSeed !== null) {
+            const [transientPda] = deriveTransientStakePda(pid, voteAccount, transientSeed);
+            extra.transientStake = transientPda.toBase58();
+          }
           break;
         }
         case "decrease-stake": {

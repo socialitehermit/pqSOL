@@ -39,6 +39,7 @@ import {
   ensurePumpSocialSchema,
   estimateSocialIxWireBytes,
   formatCommentMessage,
+  formatLikeMessage,
   splitFeeShares,
 } from "../src/pump-social.js";
 import {
@@ -482,11 +483,51 @@ test("ML-DSA-44 & Ed25519 authenticated comments, forged rejection, expiry, repl
     });
     assert.equal(resExpired.status, 400);
 
-    // 7. Likes toggle
+    // 7. Likes auth & toggle (unsigned -> 401, forged -> 401, expired -> 400, signed Ed25519 + ML-DSA-44 -> 200)
+    const unsignedLike = await fetch(`${baseUrl}/api/pump/comments/${comment1Id}/like`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ liker: edUser.address.toBase58(), timestampSec: nowSec }),
+    });
+    assert.equal(unsignedLike.status, 401);
+
+    const likeMsg = Buffer.from(
+      formatLikeMessage({ commentId: comment1Id, timestampSec: nowSec }),
+      "utf8",
+    );
+    const edLikeSig = edUser.sign(likeMsg);
+    const badLikeSig = Buffer.from(edLikeSig);
+    badLikeSig[0] ^= 0xff;
+    const forgedLike = await fetch(`${baseUrl}/api/pump/comments/${comment1Id}/like`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        liker: edUser.address.toBase58(),
+        timestampSec: nowSec,
+        signature: badLikeSig.toString("base64"),
+      }),
+    });
+    assert.equal(forgedLike.status, 401);
+
+    const expiredLike = await fetch(`${baseUrl}/api/pump/comments/${comment1Id}/like`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        liker: edUser.address.toBase58(),
+        timestampSec: nowSec - 301,
+        signature: Buffer.from(edLikeSig).toString("base64"),
+      }),
+    });
+    assert.equal(expiredLike.status, 400);
+
     const likeRes1 = await fetch(`${baseUrl}/api/pump/comments/${comment1Id}/like`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ liker: edUser.address.toBase58() }),
+      body: JSON.stringify({
+        liker: edUser.address.toBase58(),
+        timestampSec: nowSec,
+        signature: Buffer.from(edLikeSig).toString("base64"),
+      }),
     });
     assert.equal(likeRes1.status, 200);
     assert.deepEqual(await likeRes1.json(), {
@@ -494,20 +535,39 @@ test("ML-DSA-44 & Ed25519 authenticated comments, forged rejection, expiry, repl
       liker: edUser.address.toBase58(),
       liked: true,
       likesCount: 1,
+      signingScheme: "ed25519",
     });
     const likeRes2 = await fetch(`${baseUrl}/api/pump/comments/${comment1Id}/like`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ liker: edUser.address.toBase58() }),
+      body: JSON.stringify({
+        liker: edUser.address.toBase58(),
+        timestampSec: nowSec,
+        signature: Buffer.from(edLikeSig).toString("base64"),
+      }),
     });
     assert.equal(likeRes2.status, 200);
     assert.equal((await likeRes2.json()).liked, false);
 
-    // Add 1 like back so profile test can verify likesReceived
-    await fetch(`${baseUrl}/api/pump/comments/${comment1Id}/like`, {
+    // Add ML-DSA-44 signed like back
+    const mlLikeSig = signMlDsa44(likeMsg, mlUser);
+    const mlLikeTyped = encodeMlDsa44TypedSignature(mlUser, mlLikeSig);
+    const likeResMl = await fetch(`${baseUrl}/api/pump/comments/${comment1Id}/like`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ liker: edUser.address.toBase58() }),
+      body: JSON.stringify({
+        liker: mlUser.addressBase58,
+        timestampSec: nowSec,
+        typedSignature: Buffer.from(mlLikeTyped).toString("base64"),
+      }),
+    });
+    assert.equal(likeResMl.status, 200);
+    assert.deepEqual(await likeResMl.json(), {
+      commentId: comment1Id,
+      liker: mlUser.addressBase58,
+      liked: true,
+      likesCount: 1,
+      signingScheme: "ml-dsa-44",
     });
 
     // 8. GET comments list
@@ -706,6 +766,8 @@ test("KOTH, trending tabs, holders/dev%, creator profiles & build endpoints", as
     ).json();
     assert.equal(b14.tag, 14);
     assert.equal(b14.keys[0].isSigner, true);
+    assert.equal(b14.keys[1].isWritable, true); // pool writable for fee_sharing_active flag
+    assert.equal(b14.keys.length, 5); // includes pool_creator_vault for rent seeding
 
     const b15 = await (
       await fetch(`${baseUrl}/api/pump/build/distribute-fee-sharing`, {
@@ -743,6 +805,7 @@ test("KOTH, trending tabs, holders/dev%, creator profiles & build endpoints", as
       })
     ).json();
     assert.equal(b17.tag, 17);
+    assert.equal(b17.keys[1].isWritable, true); // pool writable for block0 tax storage
     assert.equal(b17.dataLength, 4);
   } finally {
     await close();
@@ -843,6 +906,72 @@ test("Real-time callouts push to SSE + WS /ws/pump, trigger WHALE_ALERT, and lea
     await reader.cancel().catch(() => {});
   } finally {
     hub.closeAllClients();
+    await close();
+    db.close();
+  }
+});
+
+test("C4 repro: normalizeMarketEntry handles markets.js:buildMarket float PQSOL shape without RangeError", async () => {
+  const db = new DatabaseSync(":memory:");
+  ensurePumpSocialSchema(db);
+  const creator = Keypair.generate().publicKey.toBase58();
+  const mintFloat = Keypair.generate().publicKey.toBase58();
+  const poolPda = Keypair.generate().publicKey.toBase58();
+  const edgeVaultPda = Keypair.generate().publicKey.toBase58();
+  const tokenVaultPda = Keypair.generate().publicKey.toBase58();
+
+  const router = createPumpSocialRouter({
+    db,
+    ammProgramId: AMM_PROGRAM,
+    listMarkets: async () => [
+      {
+        mint: mintFloat,
+        poolPda,
+        edgeVaultPda,
+        tokenVaultPda,
+        creator,
+        name: "Float Token",
+        symbol: "FLT",
+        uri: "https://pqsol.fun/flt.json",
+        realEdgeReserves: 0.99,
+        volumeEdge: 12.345,
+        graduationProgressPct: 0.198,
+        graduated: false,
+        createdSlot: 42,
+        graduatedSlot: 0,
+        tradeCount: 7,
+      },
+    ],
+  });
+
+  const { baseUrl, close } = await startTestServer(router);
+  try {
+    const kothRes = await fetch(`${baseUrl}/api/pump/koth`);
+    assert.equal(kothRes.status, 200);
+    const koth = (await kothRes.json()).koth;
+    assert.equal(koth.mint, mintFloat);
+    assert.equal(koth.pool, poolPda);
+    assert.equal(koth.edgeVault, edgeVaultPda);
+    assert.equal(koth.tokenVault, tokenVaultPda);
+    assert.equal(koth.realEdgeReserves, "990000000");
+    assert.equal(koth.realEdgePqsol, 0.99);
+    assert.equal(koth.volumeEdge, "12345000000");
+    assert.equal(koth.volumePqsol, 12.345);
+    assert.equal(koth.graduationPct, 0.198);
+
+    const trendRes = await fetch(`${baseUrl}/api/pump/trending?tab=trending`);
+    assert.equal(trendRes.status, 200);
+    const trend = await trendRes.json();
+    assert.equal(trend.markets[0].realEdgePqsol, 0.99);
+    assert.equal(trend.markets[0].volumePqsol, 12.345);
+
+    const profRes = await fetch(`${baseUrl}/api/pump/profile/${creator}`);
+    assert.equal(profRes.status, 200);
+    const prof = await profRes.json();
+    assert.equal(prof.coinsCreatedCount, 1);
+    assert.equal(prof.coinsCreated[0].realEdgeReserves, "990000000");
+    assert.equal(prof.coinsCreated[0].pool, poolPda);
+  } finally {
     await close();
     db.close();
   }

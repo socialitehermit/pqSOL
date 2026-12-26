@@ -600,7 +600,7 @@
                   <input id="subLookupParent" autocomplete="off" spellcheck="false" placeholder="Parent domain (e.g. alice.pq)" />
                   <button type="button" class="button btn-sm" id="loadSubdomainsBtn">List subdomains</button>
                 </div>
-                <small class="hint" style="display:block;margin-top:6px">Lists on-chain <code>PQSUB001</code> accounts directly via RPC <code>getProgramAccounts</code> for the parent PDA (<code>/api/sns/subdomains/:name</code> is not mounted on the backend).</small>
+                <small class="hint" style="display:block;margin-top:6px">Queries indexed on-chain <code>PQSUB001</code> subdomain records for the parent domain.</small>
                 <p class="error-text" id="subListError" role="alert" hidden></p>
                 <div id="subUpdateResult" class="result-box mt" hidden></div>
                 <div id="subdomainsListHost" class="stack mt">
@@ -633,7 +633,7 @@
               <div id="recordsGridHost" class="pqns-record-grid mt">
                 <p class="hint">Load a <code>.pq</code> domain above to view or edit its 12 on-chain SNS-IP-1 records.</p>
               </div>
-              <p class="hint mt">Supported on-chain record types (<code>edge-names</code> IDs 0–11): <code>PQSOL</code>, <code>SOL</code>, <code>URL</code>, <code>IPFS</code>, <code>X</code> (Twitter), <code>GitHub</code>, <code>Discord</code>, <code>Telegram</code>, <code>Avatar</code>, <code>Bio</code>, <code>Email</code>, <code>ContentHash</code>. Note: <code>BTC</code> and <code>ETH</code> record types are not implemented in <code>sns-pq.js</code>.</p>
+              <p class="hint mt">Supported on-chain record types (<code>edge-names</code> IDs 0–11): <code>PQSOL</code>, <code>SOL</code>, <code>URL</code>, <code>IPFS</code>, <code>X</code> (Twitter), <code>GitHub</code>, <code>Discord</code>, <code>Telegram</code>, <code>Avatar</code>, <code>Bio</code>, <code>Email</code>, <code>ContentHash</code>.</p>
             </section>
           </section>
         </div>
