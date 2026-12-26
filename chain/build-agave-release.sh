@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Build pinned Agave 5 binaries for PQSOL from source.
+# Build pinned Agave 5 binaries for Edgenet L1 from the unmodified archive source.
 #
-# Source: /opt/agave-src
+# Source: /var/lib/edgenet-archive/agave-4a6dd2f873daba301e5e67733742a0cde7295a42
 # Builds: solana-genesis, agave-validator (native Linux io_uring intact), solana-keygen
-# Installs into: /var/lib/pqsol/bin/
+# Installs into: /var/lib/edgenet-l1/bin/
 set -euo pipefail
 
-AGAVE_SRC="${AGAVE_SRC_DIR:-/opt/agave-src}"
-WARM_CARGO_HOME="${PQSOL_CARGO_HOME:-${HOME}/.cargo}"
-BASE_DIR="${PQSOL_HOME:-/var/lib/pqsol}"
+AGAVE_SRC="${AGAVE_SRC_DIR:-/var/lib/edgenet-archive/agave-4a6dd2f873daba301e5e67733742a0cde7295a42}"
+WARM_CARGO_HOME="${EDGENET_CARGO_HOME:-/var/lib/edgenet-archive/restore-build/work/cargo}"
+BASE_DIR="${EDGENET_L1_HOME:-/var/lib/edgenet-l1}"
 BIN_DIR="$BASE_DIR/bin"
 TARGET_DIR="${CARGO_TARGET_DIR:-$BASE_DIR/target}"
 

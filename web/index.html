@@ -32,21 +32,7 @@
             <div class="hero-copy">
               <h1 id="hero-title">Post-quantum Solana.</h1>
               <p class="hero-lede">A live Agave 5 L1 testing native FIPS-204 ML-DSA-44 transactions (SIMD-0759) at 200ms slots. Bridge $PQSOL 1:1 from Solana Mainnet to launch, trade, or schedule conditional payments.</p>
-              <div class="slot-pulse" id="slotPulse">
-                <div class="pulse-row">
-                  <span class="pulse-label"><span class="pulse-dot"></span>Live from the PQSOL validator</span>
-                  <span class="pulse-label">Avg slot <b class="mono" id="pulseMs">—</b></span>
-                </div>
-                <div class="pulse-row">
-                  <span class="pulse-slot" id="pulseSlot">—</span>
-                </div>
-                <div class="pulse-cells" id="pulseCells" aria-hidden="true"></div>
-                <div class="pulse-meta">
-                  <span>Finalized <b id="pulseRoot">—</b></span>
-                  <span>Latest blockhash <b id="pulseHash">—</b></span>
-                  <span><a href="/explorer">Open explorer</a></span>
-                </div>
-              </div>
+              <div id="homeBlockStrip"></div>
               <div id="mintStrip" class="mint-line"></div>
             </div>
             <div class="hero-actions">
@@ -56,7 +42,6 @@
             </div>
           </div>
         </section>
-
 
         <section class="wrap fee-flow" aria-labelledby="fee-title">
           <div class="fee-source">
@@ -89,26 +74,220 @@
             <h2 id="why-pq-title">Why native Transaction V2 matters</h2>
             <a href="/docs#consensus">Read the V2 spec <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
           </div>
-          <div class="pq-why">
-            <article>
-              <span class="pq-why-tag">SOLANA MAINNET TODAY</span>
-              <h3>Fast Ed25519 at scale</h3>
-              <p>Ed25519 keeps Mainnet transactions compact and fast today. Getting the Solana ecosystem ready for post-quantum keys means running the new signature format on live infrastructure first.</p>
-              <div class="pq-why-spec">64 B sig · 32 B pubkey · Legacy / V0</div>
-            </article>
-            <article>
-              <span class="pq-why-tag">APP-LAYER WORKAROUNDS</span>
-              <h3>Smart-contract vaults</h3>
-              <p>Hash-based vaults can protect specific balances inside custom escrow programs, but they add contract overhead and can’t sign ordinary transfers, swaps, or launches directly.</p>
-              <div class="pq-why-spec">Custom escrow · Extra CU · Vault-only</div>
-            </article>
-            <article class="is-pq">
-              <span class="pq-why-tag">PQSOL · AGAVE 5 PROVING GROUND</span>
-              <h3>Protocol-level ML-DSA-44</h3>
-              <p>Activates SIMD-0759 Transaction V2 and Alpenglow/Votor from slot 0. Every transfer, swap, token launch, and scheduled escrow verifies FIPS-204 signatures natively in consensus.</p>
-              <div class="pq-why-spec">2,420 B sig · 1,312 B key · 200ms · 5,000 lamports</div>
-            </article>
+          <div class="cmp-wrap" id="pqCompare" aria-label="Architecture comparison across Solana Mainnet, smart-contract vaults, and PQSOL Agave 5 V2">
+            <div class="cmp-mobile-tabs" role="tablist" aria-label="Compare PQSOL against">
+              <button class="cmp-mobile-tab" type="button" role="tab" data-cmp-select="solana" aria-selected="true">Solana Mainnet</button>
+              <button class="cmp-mobile-tab" type="button" role="tab" data-cmp-select="vaults" aria-selected="false">Contract vaults</button>
+            </div>
+            <div class="cmp-table">
+              <div class="cmp-head" aria-hidden="true">
+                <div>Property</div>
+                <div data-cmp-col="solana" class="is-active-col">Solana Mainnet today</div>
+                <div data-cmp-col="vaults">Smart-contract vaults</div>
+                <div class="is-pq">PQSOL · Agave 5 V2</div>
+              </div>
+              <div class="cmp-row" tabindex="0" role="button" aria-expanded="false" data-cmp-row>
+                <div class="cmp-feat"><span>Signature scheme</span><span class="cmp-chev" aria-hidden="true">›</span></div>
+                <div class="cmp-col is-active-col" data-cmp-col="solana">
+                  <span class="cmp-short">Ed25519 (64 B)</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Battle-tested elliptic-curve signatures keep Mainnet compact and ultra-fast today while SIMD-0759 is developed and tested.</p></div></div>
+                </div>
+                <div class="cmp-col" data-cmp-col="vaults">
+                  <span class="cmp-short">Hash-based in SBPF</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Winternitz or Merkle signatures verified inside a custom program instruction, still wrapped inside a classical Ed25519 fee-payer tx.</p></div></div>
+                </div>
+                <div class="cmp-col is-pq">
+                  <span class="cmp-short">Native ML-DSA-44 (2,420 B)</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>FIPS-204 lattice signatures verified natively in Agave 5 consensus sigverify under SIMD-0759 Transaction V2 from slot 0.</p></div></div>
+                </div>
+              </div>
+              <div class="cmp-row" tabindex="0" role="button" aria-expanded="false" data-cmp-row>
+                <div class="cmp-feat"><span>Address &amp; pubkey exposure</span><span class="cmp-chev" aria-hidden="true">›</span></div>
+                <div class="cmp-col is-active-col" data-cmp-col="solana">
+                  <span class="cmp-short">Address is the 32 B pubkey</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Every standard Ed25519 account address directly exposes the 32-byte public key on-chain before the wallet ever spends.</p></div></div>
+                </div>
+                <div class="cmp-col" data-cmp-col="vaults">
+                  <span class="cmp-short">Vault PDA hides key</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Hides the signing key inside a vault PDA until withdrawal, but requires one-time key rotation and custom vault accounts.</p></div></div>
+                </div>
+                <div class="cmp-col is-pq">
+                  <span class="cmp-short">32 B PDA from 1,312 B key</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Each ML-DSA-44 wallet derives a standard 32-byte Solana address PDA from its 1,312-byte lattice public key, compatible with every SPL token and program.</p></div></div>
+                </div>
+              </div>
+              <div class="cmp-row" tabindex="0" role="button" aria-expanded="false" data-cmp-row>
+                <div class="cmp-feat"><span>Wire format &amp; fees</span><span class="cmp-chev" aria-hidden="true">›</span></div>
+                <div class="cmp-col is-active-col" data-cmp-col="solana">
+                  <span class="cmp-short">215 B Legacy / V0 · 5,000 lamports</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Fits in a single 1,232-byte UDP shred with minimal validator verification cost across thousands of nodes.</p></div></div>
+                </div>
+                <div class="cmp-col" data-cmp-col="vaults">
+                  <span class="cmp-short">Extra CU + rent per vault</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Consumes tens of thousands of compute units to hash-verify inside the VM and requires extra vault state accounts.</p></div></div>
+                </div>
+                <div class="cmp-col is-pq">
+                  <span class="cmp-short">3,898 B 0x82 V2 · 5,000 lamports</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Carries the full 1,312 B pubkey and 2,420 B signature inside a single 0x82 V2 frame across 4 shreds at standard base fee and 200 ms Alpenglow slots.</p></div></div>
+                </div>
+              </div>
+              <div class="cmp-row" tabindex="0" role="button" aria-expanded="false" data-cmp-row>
+                <div class="cmp-feat"><span>Wallet &amp; app UX</span><span class="cmp-chev" aria-hidden="true">›</span></div>
+                <div class="cmp-col is-active-col" data-cmp-col="solana">
+                  <span class="cmp-short">Universal across all apps</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Supported by every Wallet Standard extension, DEX, RPC node, and hardware signer in the Solana ecosystem.</p></div></div>
+                </div>
+                <div class="cmp-col" data-cmp-col="vaults">
+                  <span class="cmp-short">Cold storage &amp; withdrawals only</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Great for protecting long-term cold reserves, but cannot directly sign arbitrary swaps, launches, or DeFi calls.</p></div></div>
+                </div>
+                <div class="cmp-col is-pq">
+                  <span class="cmp-short">First-class for every app</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Native ML-DSA-44 wallets sign transfers, bonding-curve swaps, token launches, .pq names, and Cadence escrows directly without wrappers.</p></div></div>
+                </div>
+              </div>
+              <div class="cmp-row" tabindex="0" role="button" aria-expanded="false" data-cmp-row>
+                <div class="cmp-feat"><span>Role in Solana’s roadmap</span><span class="cmp-chev" aria-hidden="true">›</span></div>
+                <div class="cmp-col is-active-col" data-cmp-col="solana">
+                  <span class="cmp-short">Production global L1</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Anchors global liquidity, state, and the canonical SPL $PQSOL supply bridged 1:1 into PQSOL.</p></div></div>
+                </div>
+                <div class="cmp-col" data-cmp-col="vaults">
+                  <span class="cmp-short">Immediate opt-in shield</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Gives Mainnet holders a practical smart-contract defense while protocol-level V2 matures.</p></div></div>
+                </div>
+                <div class="cmp-col is-pq">
+                  <span class="cmp-short">Live Agave 5 proving ground</span>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Runs real 3,898 B V2 traffic, Alpenglow 200 ms finality, and live RPC tooling in production so the Solana ecosystem gets real telemetry before Mainnet activation.</p></div></div>
+                </div>
+              </div>
+            </div>
+            <p class="cmp-hint">Click any row to expand technical details.</p>
           </div>
+        </section>
+
+        <section class="wrap home-section" id="v2-pipeline" aria-labelledby="v2-pipe-title">
+          <div class="section-head">
+            <h2 id="v2-pipe-title">Inside a 3,898-byte V2 transaction</h2>
+            <a href="/explorer">Inspect live V2 proofs <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+          </div>
+          <div class="v2-pipe-grid">
+            <div class="v2-pipe-stage" id="v2PipeStage">
+              <svg class="v2-pipe-svg" viewBox="0 0 520 400" role="img" aria-label="Four-layer isometric diagram of a PQSOL Agave 5 Transaction V2 pipeline">
+                <defs>
+                  <linearGradient id="v2SlabBlue" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#0044ff" />
+                    <stop offset="100%" stop-color="#002aa7" />
+                  </linearGradient>
+                </defs>
+                <!-- Signal buses connecting the 4 isometric layers -->
+                <path class="v2-wire" d="M260 54 L260 342" />
+                <path class="v2-wire" d="M150 76 L150 320" />
+                <path class="v2-wire" d="M370 76 L370 320" />
+                <path class="v2-pulse" d="M260 54 L260 342" />
+                <path class="v2-pulse v2-pulse-2" d="M150 76 L150 320" />
+                <path class="v2-pulse v2-pulse-3" d="M370 76 L370 320" />
+
+                <!-- Layer 3 (Bottom): Alpenglow Finality -->
+                <g class="v2-iso-layer" data-v2-layer="3" tabindex="0" role="button" aria-label="Layer 04: Alpenglow Finality">
+                  <polygon class="v2-slab-side" points="70,324 260,368 450,324 450,338 260,382 70,338" fill="#000000" stroke="#000000" stroke-width="1.2" />
+                  <polygon class="v2-slab-top" points="260,280 450,324 260,368 70,324" fill="#ffffff" stroke="#000000" stroke-width="1.5" />
+                  <text x="260" y="321" text-anchor="middle" fill="#000000" font-family="var(--mono)" font-size="11.5" font-weight="600">04 · ALPENGLOW FINALITY</text>
+                  <text x="260" y="337" text-anchor="middle" fill="#5a5a5a" font-family="var(--mono)" font-size="10">~200 ms slots · Zero inflation</text>
+                </g>
+
+                <!-- Layer 2: Agave 5 Sigverify -->
+                <g class="v2-iso-layer" data-v2-layer="2" tabindex="0" role="button" aria-label="Layer 03: Agave 5 Sigverify">
+                  <polygon class="v2-slab-side" points="70,236 260,280 450,236 450,250 260,294 70,250" fill="#000000" stroke="#000000" stroke-width="1.2" />
+                  <polygon class="v2-slab-top" points="260,192 450,236 260,280 70,236" fill="#ffffff" stroke="#000000" stroke-width="1.5" />
+                  <text x="260" y="233" text-anchor="middle" fill="#000000" font-family="var(--mono)" font-size="11.5" font-weight="600">03 · AGAVE 5 SIGVERIFY</text>
+                  <text x="260" y="249" text-anchor="middle" fill="#5a5a5a" font-family="var(--mono)" font-size="10">Native SIMD-0759 · 5,000 lamports</text>
+                </g>
+
+                <!-- Layer 1: 0x82 V2 Message -->
+                <g class="v2-iso-layer" data-v2-layer="1" tabindex="0" role="button" aria-label="Layer 02: 0x82 V2 Message">
+                  <polygon class="v2-slab-side" points="70,148 260,192 450,148 450,162 260,206 70,162" fill="#000000" stroke="#000000" stroke-width="1.2" />
+                  <polygon class="v2-slab-top" points="260,104 450,148 260,192 70,148" fill="#ffffff" stroke="#000000" stroke-width="1.5" />
+                  <text x="260" y="145" text-anchor="middle" fill="#000000" font-family="var(--mono)" font-size="11.5" font-weight="600">02 · 0x82 V2 MESSAGE</text>
+                  <text x="260" y="161" text-anchor="middle" fill="#5a5a5a" font-family="var(--mono)" font-size="10">3,898 B wire · BLAKE3 tx ID</text>
+                </g>
+
+                <!-- Layer 0 (Top): ML-DSA-44 Key -->
+                <g class="v2-iso-layer is-active" data-v2-layer="0" tabindex="0" role="button" aria-label="Layer 01: ML-DSA-44 Key">
+                  <polygon class="v2-slab-side" points="70,60 260,104 450,60 450,74 260,118 70,74" fill="#000000" stroke="#000000" stroke-width="1.2" />
+                  <polygon class="v2-slab-top" points="260,16 450,60 260,104 70,60" fill="#ffffff" stroke="#000000" stroke-width="1.5" />
+                  <text x="260" y="57" text-anchor="middle" fill="#000000" font-family="var(--mono)" font-size="11.5" font-weight="600">01 · ML-DSA-44 KEY</text>
+                  <text x="260" y="73" text-anchor="middle" fill="#5a5a5a" font-family="var(--mono)" font-size="10">1,312 B pubkey · 2,420 B sig</text>
+                </g>
+              </svg>
+              <div class="v2-pipe-controls">
+                <span class="mono" style="font-size:11.5px;color:var(--muted)">Click any layer to inspect the wire path</span>
+                <div style="display:flex;gap:6px">
+                  <button type="button" class="btn-mini" id="v2PipePause" aria-pressed="false">Pause</button>
+                  <button type="button" class="btn-mini" id="v2PipeReplay">Replay</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="v2-pipe-info">
+              <div class="v2-layer-list" role="tablist" aria-label="V2 transaction layers">
+                <button type="button" class="v2-layer-btn is-active" data-v2-layer="0" aria-selected="true"><span class="v2-layer-num">01</span><b>ML-DSA-44 Key</b><span class="v2-layer-size">1,312 B + 2,420 B</span></button>
+                <button type="button" class="v2-layer-btn" data-v2-layer="1" aria-selected="false"><span class="v2-layer-num">02</span><b>0x82 V2 Message</b><span class="v2-layer-size">3,898 B wire</span></button>
+                <button type="button" class="v2-layer-btn" data-v2-layer="2" aria-selected="false"><span class="v2-layer-num">03</span><b>Agave 5 Sigverify</b><span class="v2-layer-size">SIMD-0759</span></button>
+                <button type="button" class="v2-layer-btn" data-v2-layer="3" aria-selected="false"><span class="v2-layer-num">04</span><b>Alpenglow Finality</b><span class="v2-layer-size">~200 ms</span></button>
+              </div>
+              <div class="v2-layer-detail" id="v2LayerDetail" aria-live="polite">
+                <h3>01 · FIPS-204 ML-DSA-44 lattice key</h3>
+                <p>Self-custody PQSOL wallets generate a 1,312-byte public key locally and derive a standard 32-byte Solana address PDA. Every transaction carries a 2,420-byte ML-DSA-44 signature produced in the browser.</p>
+                <code>scheme=0x01 · bump=1 B · pubkey=1,312 B · sig=2,420 B</code>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="wrap home-section" id="qday-numbers" aria-labelledby="qday-title">
+          <div class="section-head">
+            <h2 id="qday-title">The quantum timeline in numbers</h2>
+            <a href="/network">Live L1 telemetry <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+          </div>
+          <dl class="qday-deck">
+            <div class="qday-tile">
+              <dd class="qday-val">&lt;500<small>k</small></dd>
+              <dt class="qday-title">Qubits to break a 256-bit curve key</dt>
+              <p class="qday-copy">Updated resource estimates cut the physical qubits needed to break elliptic-curve wallet keys by roughly 20x.</p>
+              <p class="qday-src"><a href="https://research.google/blog/safeguarding-cryptocurrency-by-disclosing-quantum-vulnerabilities-responsibly/" target="_blank" rel="noopener">Google Quantum AI, March 2026</a></p>
+            </div>
+            <div class="qday-tile">
+              <dd class="qday-val">28–49<small>%</small></dd>
+              <dt class="qday-title">Odds of Q-day within ten years</dt>
+              <p class="qday-copy">Averaged forecast across 26 quantum hardware researchers. Over a fifteen-year horizon the estimate rises to 51–70%.</p>
+              <p class="qday-src"><a href="https://globalriskinstitute.org/publication/quantum-threat-timeline-report-2025b" target="_blank" rel="noopener">Global Risk Institute, March 2026</a></p>
+            </div>
+            <div class="qday-tile">
+              <dd class="qday-val">2029</dd>
+              <dt class="qday-title">Internet post-quantum deadlines</dt>
+              <p class="qday-copy">Google targets 2029 to complete its internal post-quantum transition; Cloudflare pulled its own migration date forward to 2027.</p>
+              <p class="qday-src"><a href="https://blog.google/innovation-and-ai/technology/safety-security/cryptography-migration-timeline/" target="_blank" rel="noopener">Google</a> · <a href="https://blog.cloudflare.com/project-quantum-leap/" target="_blank" rel="noopener">Cloudflare</a></p>
+            </div>
+            <div class="qday-tile">
+              <dd class="qday-val">2030</dd>
+              <dt class="qday-title">NIST classical signature deprecation</dt>
+              <p class="qday-copy">NIST IR 8547 deprecates classical elliptic-curve signatures after 2030 and disallows them for federal systems after 2035.</p>
+              <p class="qday-src"><a href="https://csrc.nist.gov/pubs/ir/8547/final" target="_blank" rel="noopener">NIST IR 8547</a></p>
+            </div>
+            <div class="qday-tile">
+              <dd class="qday-val">32<small> B</small></dd>
+              <dt class="qday-title">Address PDA without exposed curve key</dt>
+              <p class="qday-copy">Classical L1 addresses display the raw elliptic-curve pubkey directly. PQSOL hashes ML-DSA-44 keys into a standard 32-byte PDA.</p>
+              <p class="qday-src">Compatible with SPL tokens &amp; PDAs</p>
+            </div>
+            <div class="qday-tile is-pq">
+              <dd class="qday-val">200<small> ms</small></dd>
+              <dt class="qday-title">Native ML-DSA-44 live on PQSOL</dt>
+              <p class="qday-copy">Real 3,898-byte SIMD-0759 V2 transactions finalizing on Agave 5 today so Solana builders can benchmark post-quantum consensus live.</p>
+              <p class="qday-src"><a href="/explorer">Verify a finalized V2 tx →</a></p>
+            </div>
+          </dl>
         </section>
 
         <section class="wrap home-section" aria-labelledby="markets-title">

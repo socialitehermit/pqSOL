@@ -26,6 +26,8 @@ const {
   listKnownStakesByOwner,
   insertEpochDistribution,
   listEpochDistributions,
+  insertEpochPayoutBatch,
+  listEpochPayoutBatches,
   closeDb,
 } = await import("../src/db.js");
 const {
@@ -36,7 +38,14 @@ const {
   createStakingService,
   lamportsToEdge,
 } = await import("../src/staking.js");
+const { createExplorerService } = await import("../src/explorer.js");
 const { createApp } = await import("../src/server.js");
+const {
+  parseArgs: parseDistributorArgs,
+  sendTransferBatches,
+  sweepTreasury,
+  TREASURY_SWEEP_RESERVE_LAMPORTS,
+} = await import("../../chain/distribute-staking-epoch.mjs");
 
 const STAKE_PROGRAM_ID = "Stake11111111111111111111111111111111111111";
 const BOOTSTRAP_STAKE = "GARkdxhaeFwwFdx6bYM1LLGSkB4ydbrN7YSK9Fwvf9F9";
@@ -574,4 +583,327 @@ test("HTTP routes /api/staking, /api/staking/accounts/:address and /api/staking/
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("epoch_payout_batches helpers and sendTransferBatches provide 100% idempotent partial-timeout recovery", async () => {
+  const db = openDatabase(":memory:");
+  try {
+    // Verify direct DB helpers first.
+    const direct = insertEpochPayoutBatch(
+      {
+        epoch: 99,
+        batchIndex: 0,
+        recipients: [{ recipient: WALLET, lamports: "1000" }],
+        totalLamports: "1000",
+        txId: "aa".repeat(32),
+        sentAt: 5555,
+      },
+      db,
+    );
+    assert.equal(direct.epoch, 99);
+    assert.equal(direct.batchIndex, 0);
+    assert.equal(direct.txId, "aa".repeat(32));
+    assert.equal(direct.totalLamports, "1000");
+    assert.deepEqual(direct.recipients, [{ recipient: WALLET, lamports: "1000" }]);
+    assert.equal(listEpochPayoutBatches(99, db).length, 1);
+
+    // Simulate a 3-batch epoch payout (batch size 2, 5 recipients) where batch 1 times out on run 1.
+    const transfers = [
+      { recipient: WALLET, lamports: "100000" },
+      { recipient: WALLET_2, lamports: "200000" },
+      { recipient: NODE_A, lamports: "300000" },
+      { recipient: NODE_B, lamports: "400000" },
+      { recipient: VOTE_A, lamports: "500000" },
+    ];
+    const sentRun1 = [];
+    await assert.rejects(
+      () =>
+        sendTransferBatches({
+          rpcUrl: "http://127.0.0.1:1",
+          keypair: null,
+          transfers,
+          label: "epoch-42",
+          epoch: 42,
+          db,
+          maxTransfersPerTx: 2,
+          sendBatchImpl: async ({ batchIndex }) => {
+            sentRun1.push(batchIndex);
+            if (batchIndex === 1) throw new Error("simulated RPC timeout on batch 1");
+            return { txid: `${String(batchIndex).repeat(64)}`, wireBytes: 3900 };
+          },
+        }),
+      /simulated RPC timeout on batch 1/,
+    );
+    // Batch 0 was persisted immediately upon confirmation; batch 1 was not.
+    assert.deepEqual(sentRun1, [0, 1]);
+    const afterRun1 = listEpochPayoutBatches(42, db);
+    assert.equal(afterRun1.length, 1);
+    assert.equal(afterRun1[0].batchIndex, 0);
+    assert.equal(afterRun1[0].totalLamports, "300000");
+    assert.equal(afterRun1[0].txId, "0".repeat(64));
+
+    // Re-run for epoch 42: batch 0 MUST be skipped (zero double-pay), batches 1 & 2 execute.
+    const sentRun2 = [];
+    const results2 = await sendTransferBatches({
+      rpcUrl: "http://127.0.0.1:1",
+      keypair: null,
+      transfers,
+      label: "epoch-42",
+      epoch: 42,
+      db,
+      maxTransfersPerTx: 2,
+      sendBatchImpl: async ({ batchIndex }) => {
+        sentRun2.push(batchIndex);
+        return { txid: `${String(batchIndex).repeat(64)}`, wireBytes: 3900 };
+      },
+    });
+    assert.deepEqual(sentRun2, [1, 2]);
+    assert.equal(results2.length, 3);
+    assert.equal(results2[0].skipped, true);
+    assert.equal(results2[0].txid, "0".repeat(64));
+    assert.equal(results2[1].skipped, false);
+    assert.equal(results2[1].txid, "1".repeat(64));
+    assert.equal(results2[2].skipped, false);
+    assert.equal(results2[2].txid, "2".repeat(64));
+
+    const afterRun2 = listEpochPayoutBatches(42, db);
+    assert.equal(afterRun2.length, 3);
+    assert.deepEqual(
+      afterRun2.map((r) => [r.batchIndex, r.totalLamports, r.txId]),
+      [
+        [0, "300000", "0".repeat(64)],
+        [1, "700000", "1".repeat(64)],
+        [2, "500000", "2".repeat(64)],
+      ],
+    );
+
+    // Third run: all 3 batches skipped, zero RPC calls made.
+    const sentRun3 = [];
+    const results3 = await sendTransferBatches({
+      rpcUrl: "http://127.0.0.1:1",
+      keypair: null,
+      transfers,
+      label: "epoch-42",
+      epoch: 42,
+      db,
+      maxTransfersPerTx: 2,
+      sendBatchImpl: async ({ batchIndex }) => {
+        sentRun3.push(batchIndex);
+        return { txid: "ff".repeat(32) };
+      },
+    });
+    assert.deepEqual(sentRun3, []);
+    assert.equal(results3.every((r) => r.skipped), true);
+  } finally {
+    db.close();
+  }
+});
+
+test("distribute-staking-epoch --sweep-treasury parses flags and computes dry-run 70/27/3 split", async () => {
+  const parsed = parseDistributorArgs(["--sweep-treasury", "--dry-run"]);
+  assert.equal(parsed.sweepTreasury, true);
+  assert.equal(parsed.dryRun, true);
+  assert.equal(parsed.execute, false);
+
+  const wallets = {
+    stakingRewardsPool: WALLET,
+    grantsBountiesWallet: WALLET_2,
+    foundationWallet: VOTE_B,
+    wallets: {
+      stakingRewardsPool: { shareBps: 7000 },
+      grantsBountiesWallet: { shareBps: 2700 },
+      foundationWallet: { shareBps: 300 },
+    },
+  };
+
+  // Below threshold (<= 1 PQSOL): no excess to sweep.
+  const lowReport = await sweepTreasury({
+    args: parsed,
+    rpcUrl: "http://127.0.0.1:1",
+    deploy: {
+      ammProgramId: "6KVLS1MCAWVFaVvEKWT7YePB93QcFiP4aRnJCNMAp35K",
+      ammConfigPda: "HvSGaFCBCnzctLKRQq5EMqB9x7PkHYk1CPAqT262apji",
+      treasuryPda: "F5rGNALvz9aSLXTts11Sw7sbhLMBb6sHP12Vqupjg8yh",
+    },
+    wallets,
+    service: { async getBalance() { return TREASURY_SWEEP_RESERVE_LAMPORTS; } },
+  });
+  assert.equal(lowReport.eligible, false);
+  assert.equal(lowReport.excessLamports, "0");
+  assert.equal(lowReport.swept, false);
+
+  // Above threshold (11 PQSOL total => 10 PQSOL excess => 7 / 2.7 / 0.3 PQSOL split).
+  const highReport = await sweepTreasury({
+    args: parsed,
+    rpcUrl: "http://127.0.0.1:1",
+    deploy: {
+      ammProgramId: "6KVLS1MCAWVFaVvEKWT7YePB93QcFiP4aRnJCNMAp35K",
+      ammConfigPda: "HvSGaFCBCnzctLKRQq5EMqB9x7PkHYk1CPAqT262apji",
+      treasuryPda: "F5rGNALvz9aSLXTts11Sw7sbhLMBb6sHP12Vqupjg8yh",
+    },
+    wallets,
+    service: { async getBalance() { return 11_000_000_000n; } },
+  });
+  assert.equal(highReport.eligible, true);
+  assert.equal(highReport.excessLamports, "10000000000");
+  assert.equal(highReport.split.stakingPoolLamports, "7000000000");
+  assert.equal(highReport.split.grantsLamports, "2700000000");
+  assert.equal(highReport.split.foundationLamports, "300000000");
+  assert.equal(highReport.swept, false);
+});
+
+test("indexStakeCandidates safely indexes Stake111... accounts and skips non-stake/invalid pubkeys", async () => {
+  const db = openDatabase(":memory:");
+  try {
+    const NON_STAKE = new PublicKey(Buffer.from("dd".repeat(32), "hex")).toBase58();
+    const { fetchImpl } = fakeRpcFetch({
+      getAccountInfo: (params) => {
+        const pk = params[0];
+        if (pk === NON_STAKE) {
+          return { value: { owner: "11111111111111111111111111111111", lamports: 1, data: {} } };
+        }
+        if (pk === STAKE_1) {
+          return {
+            value: {
+              owner: STAKE_PROGRAM_ID,
+              lamports: 1_000_000_000,
+              data: {
+                parsed: {
+                  type: "delegated",
+                  info: {
+                    meta: {
+                      authorized: { staker: WALLET, withdrawer: WALLET_2 },
+                      rentExemptReserve: "2282880",
+                    },
+                    stake: {
+                      delegation: {
+                        activationEpoch: "10",
+                        deactivationEpoch: "18446744073709551615",
+                        stake: "500000000",
+                        voter: VOTE_A,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          };
+        }
+        return { value: null };
+      },
+    });
+    const service = createStakingService({
+      rpcUrl: "http://127.0.0.1:8899",
+      db,
+      rpcTimeoutMs: 500,
+      fetchImpl,
+      deployInfo: {
+        ecosystemFeeLoop: {
+          stakingRewardsPool: WALLET,
+          grantsBountiesWallet: WALLET_2,
+          foundationWallet: VOTE_B,
+          bootstrapVoteAccount: VOTE_A,
+          bootstrapStakeAccount: BOOTSTRAP_STAKE,
+        },
+      },
+    });
+
+    const result = await service.indexStakeCandidates([
+      STAKE_PROGRAM_ID,
+      "11111111111111111111111111111111",
+      "not-a-valid-pubkey!!!",
+      NON_STAKE, // valid pubkey, owned by SystemProgram (non-stake)
+      STAKE_1,
+      STAKE_1, // duplicate should only be checked once
+      NODE_A, // valid pubkey, missing on-chain -> null
+    ]);
+    assert.equal(result.checked, 3);
+    assert.equal(result.indexed.length, 1);
+    assert.equal(result.indexed[0].stakeAccount, STAKE_1);
+    assert.equal(result.indexed[0].staker, WALLET);
+    assert.equal(result.indexed[0].withdrawer, WALLET_2);
+
+    const rows = listKnownStakes({ db });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].stakeAccount, STAKE_1);
+  } finally {
+    db.close();
+  }
+});
+
+test("explorer onTransactionArchived callback auto-indexes CLI Stake111... accounts", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const db = openDatabase(":memory:");
+  const { fetchImpl: stakeFetch } = fakeRpcFetch();
+  const stakeSig = "7".repeat(88);
+
+  globalThis.fetch = async (_url, init) => {
+    const req = JSON.parse(Buffer.from(init.body).toString("utf8"));
+    let result = null;
+    if (req.method === "getTransaction") {
+      result = {
+        version: "legacy",
+        slot: 1234,
+        blockTime: 1798178000,
+        meta: {
+          err: null,
+          fee: 5000,
+          preBalances: [10_000_000, 1_000_000_000, 1],
+          postBalances: [9_995_000, 1_000_000_000, 1],
+          logMessages: [],
+          loadedAddresses: { writable: [], readonly: [] },
+        },
+        transaction: {
+          message: {
+            header: {
+              numRequiredSignatures: 1,
+              numReadonlySignedAccounts: 0,
+              numReadonlyUnsignedAccounts: 1,
+            },
+            staticAccountKeys: [WALLET, STAKE_1, STAKE_PROGRAM_ID],
+            compiledInstructions: [],
+          },
+        },
+      };
+    } else if (req.method === "getSignatureStatuses") {
+      result = { value: [{ confirmationStatus: "finalized", err: null }] };
+    }
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    db.close();
+  });
+
+  const staking = createStakingService({
+    rpcUrl: "http://127.0.0.1:8899",
+    db,
+    rpcTimeoutMs: 500,
+    fetchImpl: stakeFetch,
+  });
+
+  let hookPromise = null;
+  const explorer = createExplorerService({
+    rpcUrl: "http://mock.invalid/",
+    db,
+    onTransactionArchived: (summary) => {
+      if (!summary || summary.err) return;
+      if (Array.isArray(summary.accounts) && summary.accounts.includes(STAKE_PROGRAM_ID)) {
+        hookPromise = staking.indexStakeCandidates(summary.accounts);
+        return hookPromise;
+      }
+    },
+  });
+
+  const tx = await explorer.getTransaction(stakeSig);
+  assert.equal(tx.status, "success");
+  assert.ok(hookPromise, "onTransactionArchived should have triggered indexStakeCandidates");
+  const indexedRes = await hookPromise;
+  assert.equal(indexedRes.indexed.length, 1);
+  assert.equal(indexedRes.indexed[0].stakeAccount, STAKE_1);
+  assert.equal(listKnownStakes({ db }).length, 1);
+  assert.equal(listKnownStakes({ db })[0].stakeAccount, STAKE_1);
 });

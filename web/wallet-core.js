@@ -9,6 +9,7 @@
   const KEY_ACTIVE = 'edgenet:active:v1';
   const KEY_EXTERNAL = 'edgenet:external:v1';
   const KEY_MAINNET = 'edgenet:mainnet:v1';
+  const KEY_SESSION = 'edgenet:self:session:v1';
   const PBKDF2_ITERATIONS = 600000;
   const PBKDF2_MIN_ITERATIONS = 100000;
   const PBKDF2_MAX_ITERATIONS = 5000000;
@@ -47,6 +48,103 @@
       if (value === null || value === undefined) localStorage.removeItem(key);
       else localStorage.setItem(key, JSON.stringify(value));
     } catch {}
+  }
+  function readSession() {
+    try {
+      if (typeof sessionStorage === 'undefined') return null;
+      const raw = sessionStorage.getItem(KEY_SESSION);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  function writeSession(value) {
+    try {
+      if (typeof sessionStorage === 'undefined') return;
+      if (value === null || value === undefined) sessionStorage.removeItem(KEY_SESSION);
+      else sessionStorage.setItem(KEY_SESSION, JSON.stringify(value));
+    } catch {}
+  }
+  function clearSession() {
+    writeSession(null);
+  }
+  function persistUnlockedSession() {
+    if (!record) {
+      clearSession();
+      return;
+    }
+    if (isPqRecord(record) && unlockedPqKeypair) {
+      const seed = Edge.toUint8Array(unlockedPqKeypair.seed);
+      if (seed && seed.length === 32) {
+        writeSession({
+          address: record.address,
+          scheme: PQ_SCHEME,
+          secretB64: Edge.bytesToBase64(seed),
+        });
+        return;
+      }
+    } else if (!isPqRecord(record) && unlockedSecretKey && unlockedSecretKey.length === 64) {
+      writeSession({
+        address: record.address,
+        scheme: 'ed25519',
+        secretB64: Edge.bytesToBase64(unlockedSecretKey),
+      });
+      return;
+    }
+    clearSession();
+  }
+  function restoreUnlockedSession() {
+    const sess = readSession();
+    if (!sess) return;
+    if (!record || sess.address !== record.address || typeof sess.secretB64 !== 'string' || !sess.secretB64) {
+      clearSession();
+      return;
+    }
+    const expectedScheme = recordScheme(record);
+    if (sess.scheme !== expectedScheme) {
+      clearSession();
+      return;
+    }
+    let secretBytes;
+    try {
+      secretBytes = Edge.base64ToBytes(sess.secretB64);
+    } catch {
+      clearSession();
+      return;
+    }
+    if (expectedScheme === PQ_SCHEME) {
+      if (secretBytes.length !== 32) {
+        clearSession();
+        return;
+      }
+      const pq = root.EdgePQ;
+      if (!pq || typeof pq.deriveMlDsa44Keypair !== 'function') return;
+      try {
+        const kp = pq.deriveMlDsa44Keypair(secretBytes);
+        if (!kp || kp.addressBase58 !== record.address) {
+          clearSession();
+          return;
+        }
+        unlockedPqKeypair = kp;
+        unlockedSecretKey = null;
+      } catch {
+        clearSession();
+      }
+      return;
+    }
+    if (secretBytes.length !== 64) {
+      clearSession();
+      return;
+    }
+    const derivedAddr = Edge.base58Encode(secretBytes.subarray(32, 64));
+    if (derivedAddr !== record.address) {
+      clearSession();
+      return;
+    }
+    unlockedSecretKey = secretBytes.slice();
+    unlockedPqKeypair = null;
   }
   function recordScheme(r) {
     if (!r) return null;
@@ -108,6 +206,12 @@
     return validRecord(r) ? r : null;
   }
   function saveActive(kind) {
+    if (kind !== 'self' && activeKind === 'self') {
+      unlockGeneration += 1;
+      unlockedSecretKey = null;
+      unlockedPqKeypair = null;
+      clearSession();
+    }
     activeKind = kind;
     writeJSON(KEY_ACTIVE, kind ? { kind } : null);
   }
@@ -286,10 +390,12 @@
       throw errorWith('Invalid ML-DSA-44 seed.', 'BAD_SECRET');
     }
     const rec = await encryptPqSeed(seed, passphrase, kp.addressBase58);
+    clearSession();
     record = rec;
     unlockedSecretKey = null;
     unlockedPqKeypair = kp;
     writeJSON(KEY_SELF, rec);
+    persistUnlockedSession();
     saveActive('self');
     notify();
     return pqBackupPayload(seed, kp.addressBase58, kp);
@@ -302,10 +408,12 @@
       const kp = pq.generateMlDsa44Keypair();
       const seed = Edge.toUint8Array(kp.seed).slice();
       const rec = await encryptPqSeed(seed, passphrase, kp.addressBase58);
+      clearSession();
       record = rec;
       unlockedSecretKey = null;
       unlockedPqKeypair = kp;
       writeJSON(KEY_SELF, rec);
+      persistUnlockedSession();
       saveActive('self');
       notify();
       return pqBackupPayload(seed, kp.addressBase58, kp);
@@ -315,10 +423,12 @@
     const secretKey = Edge.toUint8Array(kp.secretKey);
     const address = kp.publicKey.toBase58();
     const rec = await encryptSecret(secretKey, passphrase, address);
+    clearSession();
     record = rec;
     unlockedSecretKey = secretKey.slice();
     unlockedPqKeypair = null;
     writeJSON(KEY_SELF, rec);
+    persistUnlockedSession();
     saveActive('self');
     notify();
     return backupPayload(secretKey, address, sdk);
@@ -374,10 +484,12 @@
         // Decrypt and verify obj.address matches the derived key BEFORE
         // overwriting the stored record or localStorage.
         const decrypted = await decryptVerifiedRecord(obj, passphrase);
+        clearSession();
         record = obj;
         unlockedSecretKey = decrypted.secretKey;
         unlockedPqKeypair = decrypted.pqKeypair;
         writeJSON(KEY_SELF, obj);
+        persistUnlockedSession();
         saveActive('self');
         notify();
         if (isPqRecord(obj)) {
@@ -404,10 +516,12 @@
     const parsed = parseSecretBytes(text, sdk);
     const address = parsed.keypair.publicKey.toBase58();
     const rec = await encryptSecret(parsed.secretKey, passphrase, address);
+    clearSession();
     record = rec;
     unlockedSecretKey = parsed.secretKey.slice();
     unlockedPqKeypair = null;
     writeJSON(KEY_SELF, rec);
+    persistUnlockedSession();
     saveActive('self');
     notify();
     return backupPayload(parsed.secretKey, address, sdk);
@@ -466,6 +580,7 @@
     if (typeof shouldCommit === 'function' && !shouldCommit()) return null;
     unlockedSecretKey = decrypted.secretKey;
     unlockedPqKeypair = decrypted.pqKeypair;
+    persistUnlockedSession();
     notify();
     return decrypted.address;
   }
@@ -473,6 +588,7 @@
     unlockGeneration += 1;
     unlockedSecretKey = null;
     unlockedPqKeypair = null;
+    clearSession();
     notify();
   }
   function useSelf() {
@@ -482,9 +598,11 @@
     return record.address;
   }
   function deleteSelf() {
+    unlockGeneration += 1;
     record = null;
     unlockedSecretKey = null;
     unlockedPqKeypair = null;
+    clearSession();
     writeJSON(KEY_SELF, null);
     if (activeKind === 'self') saveActive(external ? 'external' : null);
     notify();
@@ -927,6 +1045,8 @@
     record = loadRecord();
     const storedActive = readJSON(KEY_ACTIVE);
     activeKind = storedActive && (storedActive.kind === 'self' || storedActive.kind === 'external') ? storedActive.kind : record ? 'self' : null;
+    if (activeKind === 'self') restoreUnlockedSession();
+    else clearSession();
     initWalletStandard();
     refreshDiscovery();
     initPromise = restoreStored().catch(() => notify());
@@ -1017,6 +1137,7 @@
           // Cancelled while PBKDF2 was in flight: never leave keys unlocked.
           unlockedSecretKey = null;
           unlockedPqKeypair = null;
+          clearSession();
           notify();
           return;
         }
@@ -1564,6 +1685,7 @@
     lockSelf,
     useSelf,
     deleteSelf,
+    forgetSelf: deleteSelf,
     exportEncrypted,
     exportRaw,
     downloadEncryptedBackup,

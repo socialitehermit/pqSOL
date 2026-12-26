@@ -687,11 +687,82 @@ export function createStakingService({
     };
   }
 
+  async function indexStakeCandidates(accounts) {
+    if (!accounts || typeof accounts[Symbol.iterator] !== "function") {
+      return { checked: 0, indexed: [] };
+    }
+    const skipBuiltins = new Set([
+      STAKE_PROGRAM_ID,
+      "11111111111111111111111111111111",
+      "Vote111111111111111111111111111111111111111",
+      "SysvarC1ock11111111111111111111111111111111",
+      "SysvarRent111111111111111111111111111111111",
+      "SysvarStakeHistory1111111111111111111111111",
+      "StakeConfig11111111111111111111111111111111",
+    ]);
+    const unique = [];
+    const seen = new Set();
+    for (const raw of accounts) {
+      let pubkeyText;
+      try {
+        pubkeyText =
+          raw instanceof PublicKey
+            ? raw.toBase58()
+            : typeof raw === "string" && raw.trim()
+              ? new PublicKey(raw.trim()).toBase58()
+              : null;
+      } catch {
+        pubkeyText = null;
+      }
+      if (!pubkeyText || seen.has(pubkeyText) || skipBuiltins.has(pubkeyText)) {
+        continue;
+      }
+      seen.add(pubkeyText);
+      unique.push(pubkeyText);
+    }
+    if (!unique.length) return { checked: 0, indexed: [] };
+
+    const epochInfo = await getEpochInfoSafe();
+    const currentEpoch = epochInfo?.epoch ?? null;
+    const indexed = [];
+    for (const stakeAccount of unique) {
+      let info;
+      try {
+        info = await getAccountInfoJsonParsed(stakeAccount);
+      } catch {
+        continue;
+      }
+      if (!info || info.owner !== STAKE_PROGRAM_ID) continue;
+      const parsed = parseStakeAccountInfo(stakeAccount, info, currentEpoch);
+      if (!parsed || !parsed.staker) continue;
+      try {
+        const saved = rememberStake(
+          {
+            stakeAccount,
+            staker: parsed.staker,
+            withdrawer: parsed.withdrawer,
+            voter: parsed.voter,
+            firstSeen: now(),
+          },
+          getDbHandle(),
+        );
+        indexed.push({
+          ...stakeToApi(parsed, currentEpoch),
+          firstSeen: saved?.firstSeen ?? null,
+        });
+      } catch {
+        /* best effort db write */
+      }
+    }
+    return { checked: unique.length, indexed };
+  }
+
   return {
     ecosystemFeeLoop: ecosystem,
     getOverview,
     listStakesForWallet,
     indexStakeAccount,
+    indexStakeCandidates,
     getAllActiveStakes,
     getEpochInfo: getEpochInfoSafe,
     getVoteAccounts: getVoteAccountsSafe,

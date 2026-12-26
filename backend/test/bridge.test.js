@@ -17,13 +17,17 @@ process.env.SIMULATE_MAINNET = "true";
 process.env.COSIGNER_SHARED_SECRET = "";
 
 const {
+  MIN_BRIDGE_LAMPORTS,
   buildReleaseToEdgenetInstruction,
   buildReturnToMainnetInstruction,
   deriveBridgeConfigPda,
   deriveBridgeVaultPda,
   depositIdForSignature,
+  encodeBridgeConfig,
 } = await import("../src/programs.js");
 const {
+  MIN_BRIDGE_SPL_RAW,
+  bridgeProgramsInfo,
   formatEdge,
   lamportsToSplRaw,
   parseBridgeAmountEdge,
@@ -67,15 +71,20 @@ test("6 <-> 9 decimal conversion is exact and divisibility is enforced", () => {
   assert.throws(() => lamportsToSplRaw(999n), /divisible by 1000/);
   assert.throws(() => splRawToLamports(U64_MAX_OVER()), /u64/);
 
-  assert.equal(parseBridgeAmountEdge("10"), 10_000_000_000n);
+  assert.equal(MIN_BRIDGE_LAMPORTS, 1_000_000_000n);
+  assert.equal(MIN_BRIDGE_SPL_RAW, 1_000_000n);
+  assert.equal(bridgeProgramsInfo().bridge.minBridgeEdge, "1");
+  assert.equal(bridgeProgramsInfo().bridge.minBridgeLamports, "1000000000");
+
+  assert.equal(parseBridgeAmountEdge("1"), 1_000_000_000n);
   assert.equal(parseBridgeAmountEdge("12.5"), 12_500_000_000n);
-  assert.equal(parseBridgeAmountEdge(10.25), 10_250_000_000n);
-  assert.throws(() => parseBridgeAmountEdge("9.999"), /minimum/);
+  assert.equal(parseBridgeAmountEdge(1.25), 1_250_000_000n);
+  assert.throws(() => parseBridgeAmountEdge("0.999"), /minimum/);
   assert.throws(() => parseBridgeAmountEdge("0.0000001"), /minimum|decimal places|divisible/);
-  assert.throws(() => parseBridgeAmountEdge("10.0000001"), /decimal places|divisible/);
-  assert.equal(validateBridgeLamports(10_000_000_000n), 10_000_000_000n);
-  assert.throws(() => validateBridgeLamports(10_000_000_001n), /divisible/);
-  assert.throws(() => validateBridgeLamports(500_000n), /minimum/);
+  assert.throws(() => parseBridgeAmountEdge("1.0000001"), /decimal places|divisible/);
+  assert.equal(validateBridgeLamports(1_000_000_000n), 1_000_000_000n);
+  assert.throws(() => validateBridgeLamports(1_000_000_001n), /divisible/);
+  assert.throws(() => validateBridgeLamports(500_000_000n), /minimum/);
   assert.equal(formatEdge(1_500_000_000n), "1.5");
   assert.equal(formatEdge(1_000_000n), "0.001");
   assert.equal(depositMemo(RECIPIENT), `edge:1:${RECIPIENT.toBase58()}`);
@@ -371,6 +380,232 @@ test("bridge status reports contract fields in simulated mode even when RPC is o
     "mainnetMultisig",
   ]) {
     assert.ok(key in status, key);
+  }
+});
+
+test("prepareDeposit and redeemDeposit accept pqsolRecipient and amountPqsol aliases and 1 PQSOL min", async () => {
+  const { connection } = makeMockEdgenet({
+    returnTxSig: base58Encode(Buffer.alloc(64, 8)),
+    returnUser: USER,
+    amountLamports: 1_000_000_000n,
+    returnRecipient: MAINNET_RECIPIENT,
+  });
+  const cosigner = makeCosignerClient();
+  const service = createBridgeService({
+    simulateMainnet: true,
+    edgenetConnection: connection,
+    cosignerClient: cosigner.client,
+    authorityKeypair: AUTHORITY,
+    cosignerPubkey: COSIGNER.publicKey,
+    bridgeProgramId: PROGRAM,
+    mainnetMint: MINT,
+    mainnetMultisig: COSIGNER.publicKey,
+    confirmTimeoutMs: 1000,
+    rpcTimeoutMs: 1000,
+  });
+
+  const prepared = await service.prepareDeposit({
+    mainnetSender: USER.toBase58(),
+    pqsolRecipient: RECIPIENT.toBase58(),
+    amountPqsol: "1",
+  });
+  assert.equal(prepared.amountEdge, "1");
+  assert.equal(prepared.amountLamports, "1000000000");
+  assert.equal(prepared.amountSplRaw, "1000000");
+  assert.equal(prepared.memo, `edge:1:${RECIPIENT.toBase58()}`);
+
+  const redeemed = await service.redeemDeposit({
+    lockTxSig: prepared.simLockTxSig,
+    pqsolRecipient: RECIPIENT.toBase58(),
+  });
+  assert.equal(redeemed.status, "completed");
+  assert.equal(redeemed.transfer.edgenetRecipient, RECIPIENT.toBase58());
+  assert.equal(redeemed.transfer.amountLamports, "1000000000");
+
+  const directSig = base58Encode(Buffer.alloc(64, 7));
+  const redeemedAlias = await service.redeemDeposit({
+    lockTxSig: directSig,
+    pqsolRecipient: RECIPIENT.toBase58(),
+    amountPqsol: "2.5",
+  });
+  assert.equal(redeemedAlias.status, "completed");
+  assert.equal(redeemedAlias.transfer.amountLamports, "2500000000");
+});
+
+test("bridgeStatus caches for 12s, deduplicates in-flight reads, supports force, and invalidates on completion", async () => {
+  let now = 1_000_000;
+  let accountInfoCalls = 0;
+  let balanceCalls = 0;
+  const configData = encodeBridgeConfig({
+    authority: AUTHORITY.publicKey,
+    cosigner: COSIGNER.publicKey,
+    mainnetMint: MINT,
+    maxReleaseLamports: 1_000_000_000_000n,
+    maxReturnLamports: 1_000_000_000_000n,
+    totalReleased: 0n,
+    totalReturned: 0n,
+    releaseCount: 0n,
+    paused: 0,
+  });
+  const baseMock = makeMockEdgenet({
+    returnTxSig: base58Encode(Buffer.alloc(64, 6)),
+    returnUser: USER,
+    amountLamports: 1_000_000_000n,
+    returnRecipient: MAINNET_RECIPIENT,
+  });
+  const connection = {
+    ...baseMock.connection,
+    async getAccountInfo() {
+      accountInfoCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return { data: configData };
+    },
+    async getBalance() {
+      balanceCalls += 1;
+      return 500_000_000_000;
+    },
+  };
+  const cosigner = makeCosignerClient();
+  const service = createBridgeService({
+    simulateMainnet: true,
+    edgenetConnection: connection,
+    cosignerClient: cosigner.client,
+    authorityKeypair: AUTHORITY,
+    cosignerPubkey: COSIGNER.publicKey,
+    bridgeProgramId: PROGRAM,
+    mainnetMint: MINT,
+    mainnetMultisig: COSIGNER.publicKey,
+    now: () => now,
+    confirmTimeoutMs: 1000,
+    rpcTimeoutMs: 1000,
+  });
+
+  // Concurrent calls deduplicate into a single RPC round-trip.
+  const [s1, s2] = await Promise.all([service.bridgeStatus(), service.bridgeStatus()]);
+  assert.equal(accountInfoCalls, 1);
+  assert.equal(balanceCalls, 1);
+  assert.equal(s1.state, "active");
+  assert.equal(s2.state, "active");
+
+  // Cached within 12 seconds.
+  now += 11_999;
+  await service.bridgeStatus();
+  assert.equal(accountInfoCalls, 1);
+
+  // Force bypasses cache.
+  await service.bridgeStatus({ force: true });
+  assert.equal(accountInfoCalls, 2);
+
+  // Expires after 12 seconds.
+  now += 12_001;
+  await service.bridgeStatus();
+  assert.equal(accountInfoCalls, 3);
+
+  // Completing a deposit invalidates the cache immediately.
+  const prepared = await service.prepareDeposit({
+    mainnetSender: USER.toBase58(),
+    edgenetRecipient: RECIPIENT.toBase58(),
+    amountEdge: "1",
+  });
+  await service.redeemDeposit({
+    lockTxSig: prepared.simLockTxSig,
+    edgenetRecipient: RECIPIENT.toBase58(),
+  });
+  await service.bridgeStatus();
+  assert.equal(accountInfoCalls, 4);
+});
+
+test("live redeemDeposit throws HTTP 425 PENDING_FINALITY when tx is processed or confirmed but not yet finalized", async () => {
+  const sig = base58Encode(Buffer.alloc(64, 4));
+  let statusReturn = { confirmationStatus: "confirmed", err: null, slot: 123 };
+  const mainnetConnection = {
+    async getTransaction() {
+      return null;
+    },
+    async getSignatureStatuses() {
+      return { value: [statusReturn] };
+    },
+  };
+  const service = createBridgeService({
+    simulateMainnet: false,
+    mainnetConnection,
+    bridgeProgramId: PROGRAM,
+    mainnetMint: MINT,
+    mainnetMultisig: COSIGNER.publicKey,
+    rpcTimeoutMs: 200,
+  });
+
+  await assert.rejects(
+    () =>
+      service.redeemDeposit({
+        lockTxSig: sig,
+        pqsolRecipient: RECIPIENT.toBase58(),
+      }),
+    (err) =>
+      err.status === 425 &&
+      err.code === "PENDING_FINALITY" &&
+      /awaiting finality/i.test(err.message),
+  );
+
+  statusReturn = { confirmationStatus: "processed", err: null, slot: 124 };
+  await assert.rejects(
+    () =>
+      service.redeemDeposit({
+        lockTxSig: sig,
+        edgenetRecipient: RECIPIENT.toBase58(),
+      }),
+    (err) => err.status === 425 && err.code === "PENDING_FINALITY",
+  );
+
+  // If the tx failed on chain (err !== null) or is missing, return 400 not 425.
+  statusReturn = { confirmationStatus: "confirmed", err: { InstructionError: [0, "Custom"] }, slot: 125 };
+  await assert.rejects(
+    () =>
+      service.redeemDeposit({
+        lockTxSig: sig,
+        edgenetRecipient: RECIPIENT.toBase58(),
+      }),
+    (err) => err.status === 400,
+  );
+});
+
+test("EDGENET_COSIGNER_PUBKEY resolves without reading cosignerKeyPath", async () => {
+  const prevEnv = process.env.EDGENET_COSIGNER_PUBKEY;
+  process.env.EDGENET_COSIGNER_PUBKEY = COSIGNER.publicKey.toBase58();
+  try {
+    const { connection } = makeMockEdgenet({
+      returnTxSig: base58Encode(Buffer.alloc(64, 3)),
+      returnUser: USER,
+      amountLamports: 1_000_000_000n,
+      returnRecipient: MAINNET_RECIPIENT,
+    });
+    const cosigner = makeCosignerClient();
+    const service = createBridgeService({
+      simulateMainnet: true,
+      edgenetConnection: connection,
+      cosignerClient: cosigner.client,
+      authorityKeypair: AUTHORITY,
+      cosignerKeyPath: path.join(TMP, "nonexistent-cosigner.json"),
+      bridgeProgramId: PROGRAM,
+      mainnetMint: MINT,
+      mainnetMultisig: COSIGNER.publicKey,
+      confirmTimeoutMs: 1000,
+      rpcTimeoutMs: 1000,
+    });
+    const prepared = await service.prepareDeposit({
+      mainnetSender: USER.toBase58(),
+      edgenetRecipient: RECIPIENT.toBase58(),
+      amountEdge: "1",
+    });
+    const redeemed = await service.redeemDeposit({
+      lockTxSig: prepared.simLockTxSig,
+      edgenetRecipient: RECIPIENT.toBase58(),
+    });
+    assert.equal(redeemed.status, "completed");
+    assert.equal(bridgeProgramsInfo().quorum.cosigner, COSIGNER.publicKey.toBase58());
+  } finally {
+    if (prevEnv === undefined) delete process.env.EDGENET_COSIGNER_PUBKEY;
+    else process.env.EDGENET_COSIGNER_PUBKEY = prevEnv;
   }
 });
 

@@ -122,7 +122,7 @@ function requireAmountLamports(body, simulate) {
     }
   }
   if (lamports < MIN_BRIDGE_LAMPORTS) {
-    throw httpError(400, "minimum bridge amount is 10 PQSOL");
+    throw httpError(400, "minimum bridge amount is 1 PQSOL");
   }
   if (lamports % LAMPORTS_PER_SPL_RAW !== 0n) {
     throw httpError(400, "amountLamports must be divisible by 1000");

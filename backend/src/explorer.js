@@ -155,6 +155,10 @@ export function createExplorerService(options = {}) {
   const ttl = options.cacheTtlMs ?? EXPLORER_CACHE_TTL_MS;
   const now = options.now ?? (() => Date.now());
   const getKnownMints = options.getKnownMints ?? null;
+  const onTransactionArchived =
+    typeof options.onTransactionArchived === "function"
+      ? options.onTransactionArchived
+      : null;
   let connection = options.connection ?? null;
   const cache = new Map();
   const inFlight = new Map();
@@ -374,6 +378,364 @@ export function createExplorerService(options = {}) {
     }, Math.min(ttl, 3000));
   }
 
+  let epochScheduleCache = null;
+  async function getSlotsPerEpoch() {
+    if (epochScheduleCache) return epochScheduleCache;
+    try {
+      const sched = await rpcRaw("getEpochSchedule", []);
+      if (sched && Number.isSafeInteger(Number(sched.slotsPerEpoch)) && Number(sched.slotsPerEpoch) > 0) {
+        epochScheduleCache = {
+          slotsPerEpoch: Number(sched.slotsPerEpoch),
+          firstNormalEpoch: Number(sched.firstNormalEpoch || 0),
+          firstNormalSlot: Number(sched.firstNormalSlot || 0),
+        };
+        return epochScheduleCache;
+      }
+    } catch {}
+    return { slotsPerEpoch: 8192, firstNormalEpoch: 0, firstNormalSlot: 0 };
+  }
+
+  async function lookupSlotLeader(slot, rewards) {
+    if (Array.isArray(rewards)) {
+      const feeReward = rewards.find((r) => r && r.pubkey && String(r.rewardType || "").toLowerCase() === "fee");
+      if (feeReward?.pubkey) return String(feeReward.pubkey);
+    }
+    try {
+      const leaders = await rpcRaw("getSlotLeaders", [slot, 1]);
+      if (Array.isArray(leaders) && typeof leaders[0] === "string" && leaders[0]) {
+        return leaders[0];
+      }
+    } catch {}
+    return null;
+  }
+
+  function recentActiveSlots(limit = 4, excludeSlot = null) {
+    const out = [];
+    const seen = new Set(excludeSlot != null ? [Number(excludeSlot)] : []);
+    try {
+      const d = getDb();
+      if (!d) return out;
+      const pq = d
+        .prepare("SELECT slot, COUNT(*) AS cnt FROM pq_tx_archive GROUP BY slot ORDER BY slot DESC LIMIT ?")
+        .all(limit);
+      for (const r of pq) {
+        const s = Number(r.slot);
+        if (!Number.isSafeInteger(s) || seen.has(s)) continue;
+        seen.add(s);
+        out.push({ slot: s, count: Number(r.cnt) || 1, v2: true });
+      }
+      if (out.length < limit) {
+        const rows = d
+          .prepare("SELECT slot, COUNT(*) AS cnt, MAX(is_post_quantum) AS has_pq FROM tx_archive GROUP BY slot ORDER BY slot DESC LIMIT ?")
+          .all(limit * 2);
+        for (const r of rows) {
+          if (out.length >= limit) break;
+          const s = Number(r.slot);
+          if (!Number.isSafeInteger(s) || seen.has(s)) continue;
+          seen.add(s);
+          out.push({ slot: s, count: Number(r.cnt) || 1, v2: Boolean(r.has_pq) });
+        }
+      }
+    } catch {}
+    return out;
+  }
+
+  async function getBlock(slotInput) {
+    const raw = String(slotInput ?? "").trim();
+    if (!/^\d{1,12}$/.test(raw)) {
+      throw httpError(400, "Invalid slot number.");
+    }
+    const slot = Number(raw);
+    if (!Number.isSafeInteger(slot) || slot < 0) {
+      throw httpError(400, "Invalid slot number.");
+    }
+    return cached(
+      `block:${slot}`,
+      async () => {
+        const sched = await getSlotsPerEpoch();
+        const epoch =
+          slot >= sched.firstNormalSlot
+            ? sched.firstNormalEpoch + Math.floor((slot - sched.firstNormalSlot) / sched.slotsPerEpoch)
+            : 0;
+        const slotInEpoch =
+          slot >= sched.firstNormalSlot
+            ? (slot - sched.firstNormalSlot) % sched.slotsPerEpoch
+            : slot;
+
+        let block = null;
+        let rpcErr = null;
+        try {
+          block = await rpcRaw("getBlock", [
+            slot,
+            {
+              encoding: "json",
+              commitment: "confirmed",
+              transactionDetails: "full",
+              rewards: true,
+              maxSupportedTransactionVersion: MAX_SUPPORTED_TX_VERSION,
+            },
+          ]);
+        } catch (err) {
+          rpcErr = err;
+          block = null;
+        }
+        if (block) {
+          const rawTxs = Array.isArray(block.transactions) ? block.transactions : [];
+          const rawRewards = Array.isArray(block.rewards) ? block.rewards : [];
+          const transactions = [];
+          const programCounts = new Map();
+          let v2Count = 0;
+          let successCount = 0;
+          let failedCount = 0;
+          let totalFeeLamports = 0n;
+          let totalComputeUnits = 0n;
+
+          for (const item of rawTxs) {
+            const sig =
+              item?.transaction?.signatures?.[0] ??
+              item?.signature ??
+              "";
+            if (!sig) continue;
+            const version = item?.version ?? "legacy";
+            const isPostQuantum = version === 2 || TX_HEX_ID_PATTERN.test(sig);
+            if (isPostQuantum) v2Count += 1;
+            const failed = Boolean(item?.meta?.err);
+            if (failed) failedCount += 1;
+            else successCount += 1;
+            const fee = item?.meta?.fee !== undefined && item?.meta?.fee !== null ? BigInt(item.meta.fee) : 0n;
+            totalFeeLamports += fee;
+            const cu = item?.meta?.computeUnitsConsumed !== undefined && item?.meta?.computeUnitsConsumed !== null
+              ? BigInt(item.meta.computeUnitsConsumed)
+              : null;
+            if (cu !== null) totalComputeUnits += cu;
+
+            const msg = item?.transaction?.message ?? {};
+            const staticKeys = msg.accountKeys ?? msg.staticAccountKeys ?? [];
+            const loaded = item?.meta?.loadedAddresses ?? {};
+            const allKeys = [
+              ...staticKeys,
+              ...(Array.isArray(loaded.writable) ? loaded.writable : []),
+              ...(Array.isArray(loaded.readonly) ? loaded.readonly : []),
+            ].map(keyToBase58);
+            const signer = allKeys[0] || "";
+            const ixs = msg.instructions ?? msg.compiledInstructions ?? [];
+            const txPrograms = [];
+            for (const ix of ixs) {
+              const pIdx = ix?.programIdIndex;
+              const prog = typeof pIdx === "number" && allKeys[pIdx] ? allKeys[pIdx] : "";
+              if (prog) {
+                if (!txPrograms.includes(prog)) txPrograms.push(prog);
+                programCounts.set(prog, (programCounts.get(prog) || 0) + 1);
+              }
+            }
+
+            transactions.push({
+              signature: sig,
+              version,
+              isPostQuantum,
+              status: failed ? "failed" : "success",
+              err: item?.meta?.err ?? null,
+              feeLamports: item?.meta?.fee !== undefined ? safeIntegerJSON(item.meta.fee) : null,
+              computeUnits: cu !== null ? safeIntegerJSON(cu) : null,
+              instructionCount: ixs.length,
+              programs: txPrograms,
+              signer,
+            });
+          }
+
+          let totalRewardLamports = 0n;
+          const rewards = rawRewards.map((r) => {
+            const lamports = r?.lamports !== undefined && r?.lamports !== null ? BigInt(r.lamports) : 0n;
+            totalRewardLamports += lamports;
+            return {
+              pubkey: String(r?.pubkey || ""),
+              lamports: safeIntegerJSON(lamports),
+              postBalance: r?.postBalance !== undefined && r?.postBalance !== null ? safeIntegerJSON(r.postBalance) : null,
+              rewardType: r?.rewardType || "Fee",
+              commission: r?.commission ?? null,
+            };
+          });
+
+          const leader = await lookupSlotLeader(slot, rawRewards);
+          const programs = [...programCounts.entries()]
+            .map(([programId, invocations]) => ({ programId, invocations }))
+            .sort((a, b) => b.invocations - a.invocations);
+          const activeSlots = transactions.length === 0 ? recentActiveSlots(4, slot) : [];
+
+          return {
+            slot,
+            epoch,
+            slotInEpoch,
+            slotsPerEpoch: sched.slotsPerEpoch,
+            leader,
+            blockHeight:
+              block.blockHeight !== undefined && block.blockHeight !== null
+                ? safeIntegerJSON(block.blockHeight)
+                : null,
+            blockhash: block.blockhash ?? null,
+            previousBlockhash: block.previousBlockhash ?? null,
+            parentSlot:
+              block.parentSlot !== undefined && block.parentSlot !== null
+                ? safeIntegerJSON(block.parentSlot)
+                : null,
+            blockTime: typeof block.blockTime === "number" ? block.blockTime : null,
+            transactionCount: transactions.length,
+            successCount,
+            failedCount,
+            v2Count,
+            totalFeeLamports: safeIntegerJSON(totalFeeLamports),
+            totalRewardLamports: safeIntegerJSON(totalRewardLamports),
+            totalComputeUnits: safeIntegerJSON(totalComputeUnits),
+            rewards,
+            programs,
+            transactions,
+            activeSlots,
+            pruned: false,
+            skipped: false,
+          };
+        }
+
+        // Fallback to SQLite tx_archive + pq_tx_archive for pruned historical slots (e.g. slot 165).
+        const archived = [];
+        const seen = new Set();
+        const programCounts = new Map();
+        let archivedTime = null;
+        let totalFeeLamports = 0n;
+        try {
+          const d = getDb();
+          if (d) {
+            const pqRows = d
+              .prepare("SELECT txid, block_time, wire_bytes, summary_json FROM pq_tx_archive WHERE slot = ? ORDER BY txid")
+              .all(slot);
+            for (const row of pqRows) {
+              if (!row?.txid || seen.has(row.txid)) continue;
+              seen.add(row.txid);
+              if (archivedTime === null && typeof row.block_time === "number") archivedTime = row.block_time;
+              let signer = "";
+              let feeLamports = 5000;
+              let txPrograms = [];
+              let ixCount = 0;
+              try {
+                const parsed = row.summary_json ? JSON.parse(row.summary_json) : null;
+                signer = parsed?.signers?.[0] || parsed?.accountKeys?.[0] || "";
+                if (parsed?.fee !== undefined) feeLamports = safeIntegerJSON(parsed.fee);
+                const ixs = Array.isArray(parsed?.instructions) ? parsed.instructions : [];
+                ixCount = ixs.length;
+                for (const ix of ixs) {
+                  const prog = ix?.programId ? String(ix.programId) : "";
+                  if (prog) {
+                    if (!txPrograms.includes(prog)) txPrograms.push(prog);
+                    programCounts.set(prog, (programCounts.get(prog) || 0) + 1);
+                  }
+                }
+              } catch {}
+              totalFeeLamports += BigInt(feeLamports || 0);
+              archived.push({
+                signature: row.txid,
+                version: 2,
+                isPostQuantum: true,
+                status: "success",
+                err: null,
+                feeLamports,
+                computeUnits: null,
+                instructionCount: ixCount,
+                programs: txPrograms,
+                signer,
+                wireBytes: row.wire_bytes ?? null,
+                archived: true,
+              });
+            }
+            const txRows = d
+              .prepare("SELECT signature, block_time, version, is_post_quantum, status, fee, summary_json FROM tx_archive WHERE slot = ? ORDER BY signature")
+              .all(slot);
+            for (const row of txRows) {
+              if (!row?.signature || seen.has(row.signature)) continue;
+              seen.add(row.signature);
+              if (archivedTime === null && typeof row.block_time === "number") archivedTime = row.block_time;
+              const isPq = Boolean(row.is_post_quantum) || TX_HEX_ID_PATTERN.test(row.signature);
+              let signer = "";
+              let txPrograms = [];
+              let ixCount = 0;
+              try {
+                const parsed = row.summary_json ? JSON.parse(row.summary_json) : null;
+                signer = parsed?.signers?.[0] || parsed?.accountKeys?.[0] || "";
+                const ixs = Array.isArray(parsed?.instructions) ? parsed.instructions : [];
+                ixCount = ixs.length;
+                for (const ix of ixs) {
+                  const prog = ix?.programId ? String(ix.programId) : "";
+                  if (prog) {
+                    if (!txPrograms.includes(prog)) txPrograms.push(prog);
+                    programCounts.set(prog, (programCounts.get(prog) || 0) + 1);
+                  }
+                }
+              } catch {}
+              const feeVal = row.fee != null ? Number(row.fee) : 0;
+              totalFeeLamports += BigInt(Math.max(0, Math.trunc(feeVal)));
+              archived.push({
+                signature: row.signature,
+                version: isPq ? 2 : row.version || "legacy",
+                isPostQuantum: isPq,
+                status: row.status === "failed" ? "failed" : "success",
+                err: row.status === "failed" ? true : null,
+                feeLamports: row.fee != null ? safeIntegerJSON(row.fee) : null,
+                computeUnits: null,
+                instructionCount: ixCount,
+                programs: txPrograms,
+                signer,
+                archived: true,
+              });
+            }
+          }
+        } catch {}
+
+        let currentSlot = null;
+        try {
+          const s = await getConnection().getSlot("confirmed");
+          if (Number.isSafeInteger(s)) currentSlot = s;
+        } catch {}
+
+        const msg = String(rpcErr?.message || "");
+        const skipped = /skipped|missing in long-term storage/i.test(msg) && archived.length === 0;
+        const future = currentSlot !== null && slot > currentSlot;
+        const pruned = !future && (archived.length > 0 || /cleaned up|pruned|not available/i.test(msg) || (currentSlot !== null && currentSlot - slot > 500));
+        const successCount = archived.filter((t) => t.status !== "failed").length;
+        const failedCount = archived.length - successCount;
+        const programs = [...programCounts.entries()]
+          .map(([programId, invocations]) => ({ programId, invocations }))
+          .sort((a, b) => b.invocations - a.invocations);
+
+        return {
+          slot,
+          epoch,
+          slotInEpoch,
+          slotsPerEpoch: sched.slotsPerEpoch,
+          leader: null,
+          blockHeight: null,
+          blockhash: null,
+          previousBlockhash: null,
+          parentSlot: slot > 0 ? slot - 1 : null,
+          blockTime: archivedTime,
+          transactionCount: archived.length,
+          successCount,
+          failedCount,
+          v2Count: archived.filter((t) => t.isPostQuantum).length,
+          totalFeeLamports: safeIntegerJSON(totalFeeLamports),
+          totalRewardLamports: 0,
+          totalComputeUnits: 0,
+          rewards: [],
+          programs,
+          transactions: archived,
+          activeSlots: archived.length === 0 ? recentActiveSlots(4, slot) : [],
+          pruned,
+          skipped: skipped && !pruned,
+          future,
+          currentSlot,
+        };
+      },
+      10_000,
+    );
+  }
+
   async function getTransaction(sig) {
     if (!isValidTxLookup(sig)) {
       throw httpError(400, "invalid transaction signature");
@@ -554,11 +916,12 @@ export function createExplorerService(options = {}) {
         }
       }
 
+      let archivedToDb = false;
       try {
         const archivedSummary = { ...summary };
         delete archivedSummary.wireBase64;
         delete archivedSummary.archived;
-        upsertTxArchive(
+        archivedToDb = upsertTxArchive(
           {
             signature: lookup,
             slot: summary.slot ?? 0,
@@ -574,6 +937,17 @@ export function createExplorerService(options = {}) {
         );
       } catch {
         /* best effort archival */
+      }
+
+      if (archivedToDb && onTransactionArchived) {
+        try {
+          const maybePromise = onTransactionArchived(summary);
+          if (maybePromise && typeof maybePromise.catch === "function") {
+            maybePromise.catch(() => {});
+          }
+        } catch {
+          /* best effort hook */
+        }
       }
 
       return summary;
@@ -944,6 +1318,7 @@ export function createExplorerService(options = {}) {
 
   return {
     getRecent,
+    getBlock,
     getTransaction,
     getAddress,
     listArchivedPqTransactions,

@@ -1,6 +1,6 @@
 /* The header and network overview use the same network and vault snapshot. */
 (() => {
-  const { apiGet, fmt, copyPill, escapeHtml, coinLink, shortAddr, addressLink, isValidAddress, tokenImageHtml, rpcUrl, rpcCall } = window.Edge;
+  const { apiGet, fmt, copyPill, escapeHtml, coinLink, shortAddr, addressLink, isValidAddress, tokenImageHtml } = window.Edge;
   const $ = (id) => document.getElementById(id);
   const amount = (value) => value == null ? '—' : `${fmt.edge(value)} PQSOL`;
   let config = {};
@@ -70,18 +70,17 @@
   function renderBlocks(data) {
     const host = $('homeBlocks');
     const blocks = data?.recentBlocks;
-    const latestHash = blocks?.[0]?.blockhash;
-    if ($('pulseHash')) $('pulseHash').textContent = latestHash ? shortAddr(latestHash, 6, 6) : '—';
     $('chainSummary').textContent = data?.blockHeight == null ? '' : `Block height ${fmt.slot(data.blockHeight)}`;
     if (!blocks?.length) {
       host.textContent = data ? 'Waiting for the next block…' : 'Block data unavailable. Retrying in 10 seconds.';
       return;
     }
-    host.innerHTML = blocks.slice(0, 4).map((block) => {
+    host.innerHTML = blocks.slice(0, 5).map((block) => {
       const slot = block.slot ?? block.blockHeight;
       const count = block.transactionCount ?? block.txCount ?? block.signatures?.length ?? 0;
       const hash = block.blockhash || block.hash;
-      return `<a class="block-row" href="/explorer">
+      const href = slot != null ? `/explorer/block/${encodeURIComponent(slot)}` : '/explorer';
+      return `<a class="block-row" href="${href}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10"/></svg>
         <span>Slot ${fmt.slot(slot)}</span>
         <span>${fmt.num(count)} ${count === 1 ? 'tx' : 'txs'}</span>
@@ -97,101 +96,136 @@
     apiGet('/api/explorer/recent').then(renderBlocks, () => renderBlocks(null));
   }
 
-  /* Live slot pulse. slotSubscribe pushes every produced slot (~200ms) with the current root
-     (finalized slot). If the websocket is unavailable, poll getSlot once a second instead. */
-  function initPulse() {
-    const box = $('slotPulse');
-    if (!box) return;
-    const CELLS = 48;
-    const cellsHost = $('pulseCells');
-    cellsHost.innerHTML = '<i class="is-empty"></i>'.repeat(CELLS);
-    const cells = [...cellsHost.children];
-    const dot = box.querySelector('.pulse-dot');
-    const samples = [];
-    let latest = null;
-    let root = null;
-    let lastMessageAt = 0;
-    let pollTimer = null;
-
-    function paint() {
-      $('pulseSlot').textContent = fmt.slot(latest);
-      $('pulseRoot').textContent = root == null ? '—' : fmt.slot(root);
-      if (samples.length > 1) {
-        const first = samples[0];
-        const last = samples[samples.length - 1];
-        const slots = last.slot - first.slot;
-        if (slots > 0) $('pulseMs').textContent = `${Math.round((last.t - first.t) / slots)} ms`;
-      }
-      cells.forEach((cell, i) => {
-        const slot = latest - (CELLS - 1 - i);
-        cell.className = slot < 0 ? 'is-empty' : slot === latest ? 'is-new' : root != null && slot > root ? 'is-pending' : '';
-      });
-      box.classList.add('is-live');
-      dot.classList.toggle('is-beat');
+  /* #1 Live mempool-style FLIP block strip inside hero */
+  function initBlockStrip() {
+    const host = $('homeBlockStrip');
+    if (host && typeof window.Edge.mountBlockStrip === 'function') {
+      window.Edge.mountBlockStrip(host, { title: 'Live Agave 5 blocks', keep: 8, hero: true });
     }
-
-    function onSlot(slot, nextRoot) {
-      if (!Number.isFinite(slot) || (latest != null && slot <= latest)) return;
-      latest = slot;
-      if (Number.isFinite(nextRoot)) root = nextRoot;
-      lastMessageAt = Date.now();
-      samples.push({ t: performance.now(), slot });
-      if (samples.length > 25) samples.shift();
-      paint();
-    }
-
-    async function poll() {
-      if (document.hidden) return;
-      try {
-        const [processed, finalized] = await Promise.all([
-          rpcCall('getSlot', [{ commitment: 'processed' }]),
-          rpcCall('getSlot', [{ commitment: 'finalized' }]),
-        ]);
-        onSlot(Number(processed), Number(finalized));
-      } catch {}
-    }
-
-    function startPolling() {
-      if (!pollTimer) pollTimer = setInterval(poll, 1000);
-    }
-
-    function stopPolling() {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-
-    function connect() {
-      let ws;
-      try {
-        const url = new URL(rpcUrl(), location.href);
-        url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-        ws = new WebSocket(url.href);
-      } catch {
-        startPolling();
-        return;
-      }
-      ws.onopen = () => ws.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'slotSubscribe' }));
-      ws.onmessage = (event) => {
-        let msg;
-        try { msg = JSON.parse(event.data); } catch { return; }
-        if (msg.method !== 'slotNotification') return;
-        stopPolling();
-        onSlot(Number(msg.params?.result?.slot), Number(msg.params?.result?.root));
-      };
-      ws.onclose = () => {
-        startPolling();
-        setTimeout(connect, 5000);
-      };
-    }
-
-    // Throttled background tabs skew the average; start the window over on return.
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) samples.length = 0; });
-    setInterval(() => { if (!document.hidden && Date.now() - lastMessageAt > 3000) startPolling(); }, 3000);
-    poll();
-    connect();
   }
 
-  initPulse();
+  /* #6 Interactive isometric V2 pipeline diagram */
+  function initV2Pipeline() {
+    const stage = $('v2PipeStage');
+    const detail = $('v2LayerDetail');
+    const pauseBtn = $('v2PipePause');
+    const replayBtn = $('v2PipeReplay');
+    if (!stage || !detail) return;
+    const layers = [
+      {
+        title: '01 · FIPS-204 ML-DSA-44 lattice key',
+        copy: 'Self-custody PQSOL wallets generate a 1,312-byte public key locally and derive a standard 32-byte Solana address PDA. Every transaction carries a 2,420-byte ML-DSA-44 signature produced in the browser.',
+        spec: 'scheme=0x01 · bump=1 B · pubkey=1,312 B · sig=2,420 B',
+      },
+      {
+        title: '02 · 0x82 Transaction V2 wire frame',
+        copy: 'Prefix byte 0x82 opens a SIMD-0759 V2 message with a compact configMask bitfield, account keys, blockhash, and instructions. Its 64-char hex transaction ID is the BLAKE3 hash of the message and signature payload.',
+        spec: 'prefix=0x82 · configMask popcount · wire=3,898 B · txid=BLAKE3(32 B)',
+      },
+      {
+        title: '03 · Native Agave 5 sigverify',
+        copy: 'Validators verify ML-DSA-44 signatures natively inside consensus sigverify before execution instead of burning SBPF compute units inside an escrow contract. Base fee stays 5,000 lamports.',
+        spec: 'agave=5.0.0-alpha.2 · feature=enable_tx_v2 · base_fee=5,000 lamports',
+      },
+      {
+        title: '04 · Alpenglow / Votor 200 ms finality',
+        copy: 'Once sigverify passes, the 4-shred V2 transaction commits in a ~200 ms Alpenglow slot with zero inflation and is immediately queryable via getTransaction(maxSupportedTransactionVersion: 2).',
+        spec: 'target_slot=200 ms · shreds=4 × 1,232 B · inflation=0%',
+      },
+    ];
+    let userPaused = false;
+    let inView = true;
+
+    function syncPause() {
+      stage.classList.toggle('is-paused', userPaused || !inView);
+      if (pauseBtn) {
+        pauseBtn.textContent = userPaused ? 'Resume' : 'Pause';
+        pauseBtn.setAttribute('aria-pressed', String(userPaused));
+      }
+    }
+
+    function selectLayer(idx) {
+      const i = Math.max(0, Math.min(layers.length - 1, Number(idx) || 0));
+      document.querySelectorAll('[data-v2-layer]').forEach((el) => {
+        const active = Number(el.dataset.v2Layer) === i;
+        el.classList.toggle('is-active', active);
+        if (el.tagName === 'BUTTON') el.setAttribute('aria-selected', String(active));
+      });
+      const item = layers[i];
+      detail.innerHTML = `<h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.copy)}</p><code>${escapeHtml(item.spec)}</code>`;
+    }
+
+    document.querySelectorAll('[data-v2-layer]').forEach((el) => {
+      el.addEventListener('click', () => selectLayer(el.dataset.v2Layer));
+      if (el.tagName !== 'BUTTON') {
+        el.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            selectLayer(el.dataset.v2Layer);
+          }
+        });
+      }
+    });
+
+    if (pauseBtn) {
+      pauseBtn.addEventListener('click', () => {
+        userPaused = !userPaused;
+        syncPause();
+      });
+    }
+    if (replayBtn) {
+      replayBtn.addEventListener('click', () => {
+        userPaused = false;
+        syncPause();
+        stage.querySelectorAll('.v2-pulse').forEach((p) => {
+          p.style.animation = 'none';
+          void p.getBoundingClientRect();
+          p.style.animation = '';
+        });
+      });
+    }
+    if (typeof IntersectionObserver !== 'undefined') {
+      const io = new IntersectionObserver((entries) => {
+        inView = Boolean(entries[0]?.isIntersecting);
+        syncPause();
+      }, { threshold: 0.05 });
+      io.observe(stage);
+    }
+    selectLayer(0);
+  }
+
+  /* #7 Expandable comparison matrix + mobile column tabs */
+  function initCompare() {
+    const root = $('pqCompare');
+    if (!root) return;
+    root.querySelectorAll('[data-cmp-row]').forEach((row) => {
+      const toggle = () => {
+        const next = row.getAttribute('aria-expanded') !== 'true';
+        row.setAttribute('aria-expanded', String(next));
+      };
+      row.addEventListener('click', toggle);
+      row.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          toggle();
+        }
+      });
+    });
+    const tabs = [...root.querySelectorAll('[data-cmp-select]')];
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const target = tab.dataset.cmpSelect;
+        tabs.forEach((b) => b.setAttribute('aria-selected', String(b === tab)));
+        root.querySelectorAll('[data-cmp-col]').forEach((cell) => {
+          cell.classList.toggle('is-active-col', cell.dataset.cmpCol === target);
+        });
+      });
+    });
+  }
+
+  initBlockStrip();
+  initV2Pipeline();
+  initCompare();
   refresh();
   setInterval(refresh, 10000);
 })();

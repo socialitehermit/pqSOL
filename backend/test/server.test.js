@@ -104,7 +104,8 @@ test("GET /bridge-programs.json exposes transparency data and PDAs", async () =>
   assert.match(json.bridgeConfigPda, /^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
   assert.match(json.bridgeVaultPda, /^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
   assert.equal(json.bridge.rate, "1:1");
-  assert.equal(json.bridge.minBridgeLamports, "10000000000");
+  assert.equal(json.bridge.minBridgeLamports, "1000000000");
+  assert.equal(json.bridge.minBridgeEdge, "1");
 });
 
 test("GET /api/network gracefully reports offline validator shape", async () => {
@@ -253,6 +254,7 @@ test("clean HTML routes map to web/*.html and assets are served", async () => {
     ["/markets", "MARKETS_MARKER"],
     [`/coin/${MINT}`, "COIN_MARKER"],
     ["/explorer", "EXPLORER_MARKER"],
+    ["/explorer/block/165", "EXPLORER_MARKER"],
     [`/explorer/tx/${"1".repeat(64)}`, "EXPLORER_MARKER"],
     [`/explorer/address/${MULTISIG}`, "EXPLORER_MARKER"],
     ["/network", "NETWORK_MARKER"],
@@ -279,6 +281,22 @@ test("clean HTML routes map to web/*.html and assets are served", async () => {
   assert.match(css.headers.get("content-type") || "", /text\/css/);
   const missing = await fetch(`${base}/does-not-exist`);
   assert.equal(missing.status, 404);
+
+  const badBlockRoute = await fetch(`${base}/explorer/block/not-a-slot`);
+  assert.equal(badBlockRoute.status, 404);
+
+  const blockApi = await fetch(`${base}/api/explorer/block/165`);
+  assert.equal(blockApi.status, 200);
+  const blockJson = await blockApi.json();
+  assert.equal(blockJson.slot, 165);
+  assert.equal(blockJson.epoch, 0);
+  assert.ok(Array.isArray(blockJson.transactions));
+  assert.ok(Array.isArray(blockJson.rewards));
+  assert.ok(Array.isArray(blockJson.programs));
+  assert.equal(typeof blockJson.totalFeeLamports, "number");
+
+  const badBlockApi = await fetch(`${base}/api/explorer/block/not-a-slot`);
+  assert.equal(badBlockApi.status, 400);
 });
 
 test("GET /api/names returns offline overview shape and resolve validates names", async () => {
@@ -401,4 +419,75 @@ test("pq_tx_archive persists V2 transactions past ledger pruning and serves /api
   assert.equal(txJson.archived, true);
   assert.equal(txJson.wireBytes, 3898);
   assert.equal(txJson.wireBase64, wireBase64);
+});
+
+test("POST /api/bridge/prepare-deposit accepts pqsolRecipient & amountPqsol and enforces 1 PQSOL minimum", async () => {
+  const sender = Keypair.generate().publicKey.toBase58();
+  const recipient = Keypair.generate().publicKey.toBase58();
+  const okRes = await fetch(`${base}/api/bridge/prepare-deposit`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      mainnetSender: sender,
+      pqsolRecipient: recipient,
+      amountPqsol: "1",
+    }),
+  });
+  assert.equal(okRes.status, 200);
+  const okJson = await okRes.json();
+  assert.equal(okJson.amountEdge, "1");
+  assert.equal(okJson.amountLamports, "1000000000");
+  assert.equal(okJson.memo, `edge:1:${recipient}`);
+
+  const lowRes = await fetch(`${base}/api/bridge/prepare-deposit`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      mainnetSender: sender,
+      pqsolRecipient: recipient,
+      amountPqsol: "0.5",
+    }),
+  });
+  assert.equal(lowRes.status, 400);
+  const lowJson = await lowRes.json();
+  assert.match(lowJson.error, /1 PQSOL/);
+});
+
+test("POST /api/bridge/redeem surfaces HTTP 425 when Mainnet lock is awaiting finality", async () => {
+  const { createBridgeService } = await import("../src/bridge.js");
+  const { base58Encode } = await import("../src/util.js");
+  const liveBridge = createBridgeService({
+    simulateMainnet: false,
+    mainnetConnection: {
+      async getTransaction() {
+        return null;
+      },
+      async getSignatureStatuses() {
+        return { value: [{ confirmationStatus: "confirmed", err: null, slot: 999 }] };
+      },
+    },
+    bridgeProgramId: BRIDGE_PROGRAM,
+    mainnetMint: MINT,
+    mainnetMultisig: MULTISIG,
+    rpcTimeoutMs: 200,
+  });
+  const liveApp = createApp({ initDb: false, simulateMainnet: false, bridgeService: liveBridge });
+  const liveServer = await new Promise((resolve) => {
+    const s = liveApp.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  try {
+    const res = await fetch(`http://127.0.0.1:${liveServer.address().port}/api/bridge/redeem`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        lockTxSig: base58Encode(Buffer.alloc(64, 2)),
+        pqsolRecipient: Keypair.generate().publicKey.toBase58(),
+      }),
+    });
+    assert.equal(res.status, 425);
+    const json = await res.json();
+    assert.match(json.error, /awaiting finality/i);
+  } finally {
+    await new Promise((resolve) => liveServer.close(resolve));
+  }
 });

@@ -6,8 +6,8 @@
 set -euo pipefail
 
 RPC_URL="${EDGENET_RPC_URL:-http://127.0.0.1:8899}"
-LEDGER_DIR="${EDGENET_LEDGER_DIR:-/var/lib/pqsol/ledger}"
-VALIDATOR_BIN="${AGAVE_VALIDATOR_BIN:-/var/lib/pqsol/bin/agave-validator}"
+LEDGER_DIR="${EDGENET_LEDGER_DIR:-/var/lib/edgenet-l1/ledger}"
+VALIDATOR_BIN="${AGAVE_VALIDATOR_BIN:-/var/lib/edgenet-l1/bin/agave-validator}"
 KEEP_SLOTS="${KEEP_SLOTS:-5000}"
 
 if [[ ! -S "$LEDGER_DIR/admin.rpc" ]]; then

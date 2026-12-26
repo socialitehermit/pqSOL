@@ -1,17 +1,17 @@
 [Unit]
-Description=PQSOL Slot-0 Agave 5 validator
+Description=Solana Edge L1 Slot-0 Agave validator
 Wants=network-online.target time-sync.target
 After=network-online.target time-sync.target
 
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/var/lib/pqsol
-ExecStartPre=/bin/sh -c 'test -x /var/lib/pqsol/bin/agave-validator && test -s /var/lib/pqsol/ledger/genesis.bin && test -s /var/lib/pqsol/keys/identity.json && test -s /var/lib/pqsol/keys/vote.json'
-ExecStart=/var/lib/pqsol/bin/agave-validator \
-    --identity /var/lib/pqsol/keys/identity.json \
-    --vote-account /var/lib/pqsol/keys/vote.json \
-    --ledger /var/lib/pqsol/ledger \
+WorkingDirectory=/var/lib/edgenet-l1
+ExecStartPre=/bin/sh -c 'test -x /var/lib/edgenet-l1/bin/agave-validator && test -s /var/lib/edgenet-l1/ledger/genesis.bin && test -s /var/lib/edgenet-l1/keys/identity.json && test -s /var/lib/edgenet-l1/keys/vote.json'
+ExecStart=/var/lib/edgenet-l1/bin/agave-validator \
+    --identity /var/lib/edgenet-l1/keys/identity.json \
+    --vote-account /var/lib/edgenet-l1/keys/vote.json \
+    --ledger /var/lib/edgenet-l1/ledger \
     --log - \
     --bind-address 0.0.0.0 \
     --rpc-bind-address 127.0.0.1 \

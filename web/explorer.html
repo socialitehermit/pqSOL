@@ -16,11 +16,11 @@
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css" />
-    <script defer src="/shared.js"></script>
+    <link rel="stylesheet" href="/style.css?v=20261226b" />
+    <script defer src="/shared.js?v=20261226b"></script>
     <script defer src="/pq-bundle.js"></script>
     <script defer src="/wallet-core.js"></script>
-    <script defer src="/explorer.js"></script>
+    <script defer src="/explorer.js?v=20261226b"></script>
   </head>
   <body class="page-explorer">
     <div class="site">
@@ -28,20 +28,30 @@
       <div id="mintStrip" class="solc-strip"></div>
       <main class="page">
         <div class="wrap inner">
-          <div class="page-head">
+          <div class="page-head" id="explorerPageHead">
             <div>
               <h1>Explorer</h1>
               <p class="lead">Follow 200ms slots, check an address for $PQSOL and SPL balances, or inspect a transaction’s instructions and logs. Transaction V2 IDs (ML-DSA-44 · SIMD-0759) are 64-character hex hashes.</p>
             </div>
+            <div class="head-actions" aria-label="Protocol quick links">
+              <a class="button btn-sm" href="/network#reserves">Bridge vault</a>
+              <a class="button btn-sm" href="/network#fees">Burn sink</a>
+              <a class="button btn-sm" href="/network#programs">Program registry</a>
+            </div>
           </div>
 
-          <form id="explorerSearchForm" class="search-bar" role="search" style="margin-bottom:24px">
-            <input id="explorerSearchInput" autocomplete="off" spellcheck="false" placeholder="Search signature, ML-DSA-44 tx ID or address" aria-label="Search transaction signature, ML-DSA-44 transaction ID or address" />
-            <button type="submit" class="button button-primary">Search</button>
-          </form>
+          <div class="explorer-detail-bar" id="explorerDetailBar" hidden>
+            <div class="explorer-detail-left">
+              <a class="explorer-crumb" href="/explorer">Explorer</a>
+              <span class="explorer-crumb-sep" aria-hidden="true">/</span>
+              <strong id="explorerDetailCrumb">Block Details</strong>
+            </div>
+            <form id="explorerSearchForm" class="search-bar" role="search">
+              <input id="explorerSearchInput" autocomplete="off" spellcheck="false" placeholder="Search signature, ML-DSA-44 tx ID, address, or slot" aria-label="Search transaction signature, ML-DSA-44 transaction ID, address, or slot" />
+              <button type="submit" class="button button-primary">Search</button>
+            </form>
+          </div>
           <p class="error-text" id="explorerSearchError" role="alert" hidden></p>
-
-          <p>Inspect the <a href="/network#reserves">bridge vault</a>, <a href="/network#fees">burn sink</a> or <a href="/network#programs">program registry</a>.</p>
 
           <div id="explorerContent">
             <div class="panel-card"><div class="loading">Loading latest blocks and transactions…</div></div>

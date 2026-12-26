@@ -88,7 +88,7 @@ export const NATIVE_DECIMALS = 9;
 export const MAINNET_DECIMALS = 6;
 export const TOTAL_SUPPLY_SPL_RAW = 1_000_000_000_000_000n;
 export const GENESIS_RESERVE_LAMPORTS = 1_000_000_000_000_000_000n;
-export const MIN_BRIDGE_SPL_RAW = 10_000_000n;
+export const MIN_BRIDGE_SPL_RAW = 1_000_000n;
 export const DEPOSIT_MEMO_PREFIX = "edge:1:";
 export const MEMO_PROGRAM_ID = new PublicKey(
   "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
@@ -116,7 +116,7 @@ export function lamportsToSplRaw(lamports) {
 export function validateBridgeLamports(value, field = "amountLamports") {
   const lamports = parseU64(value, field, { allowZero: false });
   if (lamports < MIN_BRIDGE_LAMPORTS) {
-    throw httpError(400, "minimum bridge amount is 10 PQSOL (10_000_000_000 lamports)");
+    throw httpError(400, "minimum bridge amount is 1 PQSOL (1_000_000_000 lamports)");
   }
   lamportsToSplRaw(lamports);
   return lamports;
@@ -126,7 +126,7 @@ export function parseBridgeAmountEdge(amountEdge) {
   const lamports = parseDecimalToRaw(amountEdge, 9, "amountEdge");
   if (lamports <= 0n) throw httpError(400, "amountEdge must be positive");
   if (lamports < MIN_BRIDGE_LAMPORTS) {
-    throw httpError(400, "minimum bridge amount is 10 PQSOL");
+    throw httpError(400, "minimum bridge amount is 1 PQSOL");
   }
   lamportsToSplRaw(lamports);
   return lamports;
@@ -418,6 +418,16 @@ function publicKeyFromKeyFile(keyPath) {
   return null;
 }
 
+function resolveConfiguredCosignerPubkey() {
+  const envPubkey = (
+    process.env.EDGENET_COSIGNER_PUBKEY ||
+    process.env.EDGE_COSIGNER_PUBKEY ||
+    ""
+  ).trim();
+  if (envPubkey) return envPubkey;
+  return resolveCosignerPubkey() || "";
+}
+
 export function simulatedMainnetMint() {
   return new PublicKey(sha256("edgenet-l1:simulated:mainnet-mint"));
 }
@@ -523,12 +533,19 @@ export function createBridgeService(options = {}) {
     confirmTimeoutMs: options.confirmTimeoutMs ?? BRIDGE_CONFIRM_TIMEOUT_MS,
     db: options.db ?? null,
     now: options.now ?? (() => Date.now()),
+    statusCacheTtlMs: options.statusCacheTtlMs ?? 12_000,
   };
   let edgenetConnection = cfg.edgenetConnection;
   let mainnetConnection = cfg.mainnetConnection;
   const redeemInFlight = new Set();
   const returnInFlight = new Set();
   let unlockMutex = Promise.resolve();
+  let statusCache = { value: null, expiresAt: 0 };
+  let statusInFlight = null;
+
+  function invalidateStatusCache() {
+    statusCache = { value: null, expiresAt: 0 };
+  }
 
   /** Serializes live Mainnet unlocks so vault balance checks cannot race. */
   function withUnlockMutex(fn) {
@@ -579,7 +596,7 @@ export function createBridgeService(options = {}) {
   }
   async function getCosignerPubkey() {
     if (cfg.cosignerPubkey) return cfg.cosignerPubkey;
-    const configured = resolveCosignerPubkey();
+    const configured = resolveConfiguredCosignerPubkey();
     if (configured) return toPublicKey(configured, "EDGENET_COSIGNER_PUBKEY");
     const fromFile = publicKeyFromKeyFile(cfg.cosignerKeyPath);
     if (fromFile) return fromFile;
@@ -700,14 +717,18 @@ export function createBridgeService(options = {}) {
   async function prepareDeposit({
     mainnetSender,
     edgenetRecipient,
+    pqsolRecipient,
     amountEdge,
+    amountPqsol,
     amountLamports = null,
   } = {}) {
     const sender = toPublicKey(mainnetSender, "mainnetSender");
-    const recipient = toPublicKey(edgenetRecipient, "edgenetRecipient");
+    const recipientInput = edgenetRecipient ?? pqsolRecipient;
+    const recipient = toPublicKey(recipientInput, "edgenetRecipient");
+    const edgeInput = amountEdge ?? amountPqsol;
     const lamports =
-      amountEdge !== undefined && amountEdge !== null
-        ? parseBridgeAmountEdge(amountEdge)
+      edgeInput !== undefined && edgeInput !== null
+        ? parseBridgeAmountEdge(edgeInput)
         : validateBridgeLamports(amountLamports, "amountLamports");
     const splRaw = lamportsToSplRaw(lamports);
     const params = resolveMainnetParams(cfg);
@@ -785,7 +806,9 @@ export function createBridgeService(options = {}) {
   async function redeemDeposit({
     lockTxSig,
     edgenetRecipient,
+    pqsolRecipient,
     amountEdge,
+    amountPqsol,
     amountLamports,
     amountSplRaw,
     mainnetSender,
@@ -794,8 +817,10 @@ export function createBridgeService(options = {}) {
       throw httpError(400, "lockTxSig is required");
     }
     const lockSig = lockTxSig.trim();
-    const recipient = toPublicKey(edgenetRecipient, "edgenetRecipient");
+    const recipientInput = edgenetRecipient ?? pqsolRecipient;
+    const recipient = toPublicKey(recipientInput, "edgenetRecipient");
     const recipientText = recipient.toBase58();
+    const edgeInput = amountEdge ?? amountPqsol;
     const db = getDbHandle();
     let lamports;
     let splRaw;
@@ -814,8 +839,8 @@ export function createBridgeService(options = {}) {
       mainnetMintText = refs.mainnetMint;
       senderText = refs.mainnetSender ?? null;
     } else if (cfg.simulateMainnet) {
-      if (amountEdge !== undefined && amountEdge !== null) {
-        lamports = parseBridgeAmountEdge(amountEdge);
+      if (edgeInput !== undefined && edgeInput !== null) {
+        lamports = parseBridgeAmountEdge(edgeInput);
       } else if (amountLamports !== undefined && amountLamports !== null) {
         lamports = validateBridgeLamports(amountLamports);
       } else if (amountSplRaw !== undefined && amountSplRaw !== null) {
@@ -837,10 +862,11 @@ export function createBridgeService(options = {}) {
         throw httpError(400, "lockTxSig must be a base58 transaction signature");
       }
       const params = resolveMainnetParams(cfg);
+      const mainnetConn = getMainnetConnection();
       let tx = null;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
-          tx = await getMainnetConnection().getTransaction(lockSig, {
+          tx = await mainnetConn.getTransaction(lockSig, {
             commitment: "finalized",
             maxSupportedTransactionVersion: 0,
           });
@@ -848,9 +874,40 @@ export function createBridgeService(options = {}) {
           throw httpError(502, `Mainnet RPC unavailable: ${err?.message || "error"}`);
         }
         if (tx) break;
-        if (attempt < 2) await sleep(250);
+        if (typeof mainnetConn.getSignatureStatuses === "function") {
+          let sigStatus = null;
+          try {
+            const statuses = await mainnetConn.getSignatureStatuses([lockSig], {
+              searchTransactionHistory: true,
+            });
+            sigStatus = statuses?.value?.[0] ?? null;
+          } catch {
+            sigStatus = null;
+          }
+          if (
+            sigStatus &&
+            sigStatus.err === null &&
+            (sigStatus.confirmationStatus === "processed" ||
+              sigStatus.confirmationStatus === "confirmed")
+          ) {
+            const pendingErr = httpError(
+              425,
+              "Mainnet lock transaction is confirmed and awaiting finality (~15s); retrying automatically",
+            );
+            pendingErr.code = "PENDING_FINALITY";
+            throw pendingErr;
+          }
+          if (sigStatus && sigStatus.err) {
+            throw httpError(400, "mainnet lock transaction failed on chain");
+          }
+        }
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
       }
-      if (!tx) throw httpError(400, `mainnet lock transaction ${lockSig} was not found on chain`);
+      if (!tx) {
+        throw httpError(400, `mainnet lock transaction ${lockSig} was not found on chain`);
+      }
       const lock = inspectMainnetLockTransaction(tx, {
         mainnetMint: params.mint,
         vaultOwner: params.owner,
@@ -1001,6 +1058,7 @@ export function createBridgeService(options = {}) {
         { status: "completed", error: null, updatedAt: cfg.now() },
         db,
       );
+      invalidateStatusCache();
       return { status: "completed", transfer };
     } catch (err) {
       updateBridgeTransfer(
@@ -1134,6 +1192,7 @@ export function createBridgeService(options = {}) {
           },
           db,
         );
+        invalidateStatusCache();
         return { status: "completed", transfer };
       }
 
@@ -1267,6 +1326,7 @@ export function createBridgeService(options = {}) {
         { status: "completed", error: null, updatedAt: cfg.now() },
         db,
       );
+      invalidateStatusCache();
       return { status: "completed", transfer };
       });
     } catch (err) {
@@ -1286,7 +1346,7 @@ export function createBridgeService(options = {}) {
     }
   }
 
-  async function bridgeStatus() {
+  async function computeBridgeStatus() {
     const simulate = cfg.simulateMainnet;
     let params = null;
     try {
@@ -1374,6 +1434,29 @@ export function createBridgeService(options = {}) {
     };
   }
 
+  async function bridgeStatus({ force = false } = {}) {
+    const now = cfg.now();
+    if (!force && statusCache.value && now < statusCache.expiresAt) {
+      return statusCache.value;
+    }
+    if (!force && statusInFlight) {
+      return statusInFlight;
+    }
+    const run = computeBridgeStatus()
+      .then((result) => {
+        statusCache = {
+          value: result,
+          expiresAt: cfg.now() + cfg.statusCacheTtlMs,
+        };
+        return result;
+      })
+      .finally(() => {
+        if (statusInFlight === run) statusInFlight = null;
+      });
+    if (!force) statusInFlight = run;
+    return run;
+  }
+
   function history({ address = null, limit = 50 } = {}) {
     const rows = listBridgeTransfers({
       address: address || null,
@@ -1438,7 +1521,7 @@ export function bridgeProgramsInfo() {
     publicKeyFromKeyFile(AUTHORITY_KEY_PATH)?.toBase58() ||
     null;
   const cosignerPubkey =
-    resolveCosignerPubkey() ||
+    resolveConfiguredCosignerPubkey() ||
     publicKeyFromKeyFile(COSIGNER_KEY_PATH)?.toBase58() ||
     null;
   const edgenet = {
@@ -1495,7 +1578,7 @@ export function bridgeProgramsInfo() {
       rate: "1:1",
       conversion: "lamports = spl_raw * 1000",
       minBridgeLamports: MIN_BRIDGE_LAMPORTS.toString(),
-      minBridgeEdge: "10",
+      minBridgeEdge: formatEdge(MIN_BRIDGE_LAMPORTS),
       mainnetDecimals: MAINNET_DECIMALS,
       nativeDecimals: NATIVE_DECIMALS,
     },

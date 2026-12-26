@@ -1,9 +1,9 @@
 {
-  "name": "pqsol-backend",
+  "name": "edgenet-l1-backend",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "PQSOL ($PQSOL) backend API, public RPC proxy, ML-DSA-44 V2 codec, 2-of-2 bridge relayer & co-signer, AMM/escrow/names indexers, explorer",
+  "description": "Edgenet L1 ($EDGE) backend API, public RPC proxy, native bridge relayer, 2-of-2 co-signer, AMM/markets indexer, explorer",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",

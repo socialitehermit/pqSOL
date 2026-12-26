@@ -1,0 +1,10 @@
+[Unit]
+Description=Prune old Solana Edge blockstore slots online
+After=edgenet-validator.service
+Requires=edgenet-validator.service
+
+[Service]
+Type=oneshot
+User=root
+Environment=KEEP_SLOTS=4000
+ExecStart=/opt/pqsol/chain/prune-ledger.sh

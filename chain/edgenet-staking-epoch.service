@@ -1,0 +1,17 @@
+[Unit]
+Description=PQSOL L1 continuous 70/27/3 treasury sweep and epoch staking distributor
+Wants=network-online.target edgenet-validator.service
+After=network-online.target edgenet-validator.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/pqsol
+Environment=EDGENET_RPC_URL=http://127.0.0.1:8899
+Environment=DATA_DIR=/var/lib/edgenet-l1/web-data
+Environment=DB_PATH=/var/lib/edgenet-l1/web-data/edgenet.db
+Environment=AUTHORITY_KEY_PATH=/var/lib/edgenet-l1/keys/authority.json
+ExecStart=/usr/local/bin/node /opt/pqsol/chain/distribute-staking-epoch.mjs --sweep-treasury --execute
+ExecStartPost=/bin/chown -R pqsol-web:pqsol-web /var/lib/edgenet-l1/web-data
+StandardOutput=journal
+StandardError=journal

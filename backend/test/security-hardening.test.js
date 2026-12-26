@@ -252,8 +252,8 @@ test("/api/bridge/mainnet-rpc rejects dust, extra instructions, and unconfigured
       }),
     });
 
-  // Dust: 5 PQSOL (5_000_000 raw) < 10 PQSOL minimum.
-  const dust = await postSend(makeTx(5_000_000n));
+  // Dust: 0.5 PQSOL (500_000 raw) < 1 PQSOL minimum.
+  const dust = await postSend(makeTx(500_000n));
   assert.equal(dust.status, 403);
   assert.equal(upstreamRequests, 0);
 

@@ -754,7 +754,7 @@
             : '—';
         const lamports = Edge.toBigIntInteger(a.lamports) ?? 0n;
         const canDeactivate = status.kind === 'active' || status.kind === 'activating';
-        const canWithdraw = status.kind === 'inactive' || status.kind === 'deactivating';
+        const canWithdraw = status.kind === 'inactive';
         const actions = [
           canDeactivate ? `<button type="button" class="button btn-sm" data-stake-deactivate="${escapeHtml(stakeAccount)}">Deactivate</button>` : '',
           canWithdraw ? `<button type="button" class="button btn-sm" data-stake-withdraw="${escapeHtml(stakeAccount)}" data-stake-lamports="${escapeHtml(lamports.toString())}">Withdraw</button>` : '',

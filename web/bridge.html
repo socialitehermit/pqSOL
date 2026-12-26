@@ -40,6 +40,20 @@
               <p><strong>Return.</strong> Native $PQSOL goes back into the vault. Both signers then unlock your SPL $PQSOL on Mainnet. The bridge converts between 6 and 9 decimals using integers: one raw SPL unit equals exactly 1,000 native lamports.</p>
               <p><a href="/markets">Trade native $PQSOL</a> or <a href="/launchpad">launch a token</a> on PQSOL. <a href="/docs#bridge">Bridge security and transparency</a>.</p>
 
+              <section class="hop-map" id="bridgeHopMap" aria-label="Interactive settlement route">
+                <div class="hop-map-head">
+                  <strong>Settlement route</strong>
+                  <span id="bridgeHopMode">Deposit · 4 hops</span>
+                </div>
+                <div class="hop-nodes" id="bridgeHopNodes" role="group" aria-label="Bridge settlement hops">
+                  <button type="button" class="hop-node is-active" data-hop="0" aria-pressed="true"><span class="hop-node-step">01</span><b>Solana Mainnet</b><small>SPL $PQSOL · 6 dec</small></button>
+                  <button type="button" class="hop-node" data-hop="1" aria-pressed="false"><span class="hop-node-step">02</span><b>2-of-2 Multisig</b><small>Escrow lock</small></button>
+                  <button type="button" class="hop-node" data-hop="2" aria-pressed="false"><span class="hop-node-step">03</span><b>edge-bridge PDA</b><small>ProcessedDeposit</small></button>
+                  <button type="button" class="hop-node" data-hop="3" aria-pressed="false"><span class="hop-node-step">04</span><b>PQSOL Wallet</b><small>Native · 9 dec</small></button>
+                </div>
+                <div class="hop-detail" id="bridgeHopDetail" aria-live="polite">Select any hop above to inspect the live on-chain account and verification rule.</div>
+              </section>
+
               <section class="bridge-history" aria-labelledby="historyTitle">
                 <div class="between">
                   <h2 id="historyTitle">Recent transfers</h2>
@@ -77,7 +91,7 @@
                   <input id="bridgeAmount" inputmode="decimal" autocomplete="off" placeholder="0" required />
                   <strong>PQSOL</strong>
                 </div>
-                <p class="hint" id="amountHint">Minimum 10 $PQSOL. Enter up to 6 decimal places.</p>
+                <p class="hint" id="amountHint">Minimum 1 $PQSOL. Enter up to 6 decimal places.</p>
 
                 <div id="depositFields" class="bridge-fields">
                   <div class="bridge-signer">
@@ -115,6 +129,13 @@
                   <div><span>Rate</span><strong>1 SPL $PQSOL = 1 native $PQSOL</strong></div>
                 </div>
 
+                <ol class="settle-rail" id="bridgeSettleRail" aria-label="Transfer progress">
+                  <li class="settle-step" data-step="0"><div class="settle-step-top"><i class="settle-dot"></i><span>01</span></div><b>Prepare</b><small>Waiting</small></li>
+                  <li class="settle-step" data-step="1"><div class="settle-step-top"><i class="settle-dot"></i><span>02</span></div><b>Sign</b><small>Wallet approval</small></li>
+                  <li class="settle-step" data-step="2"><div class="settle-step-top"><i class="settle-dot"></i><span>03</span></div><b>Finalize</b><small>Source chain</small></li>
+                  <li class="settle-step" data-step="3"><div class="settle-step-top"><i class="settle-dot"></i><span>04</span></div><b>Settle</b><small>1:1 release</small></li>
+                </ol>
+
                 <p class="error-text" id="bridgeError" role="alert" hidden></p>
                 <div id="bridgeResult" class="result-box" hidden></div>
 
@@ -123,6 +144,22 @@
                   <button type="button" class="button full" id="bridgeReset" hidden>Start new transfer</button>
                 </div>
               </form>
+
+              <details class="panel bridge-claim" id="claimDetails">
+                <summary>Already sent a Mainnet deposit? Claim by tx signature</summary>
+                <form id="claimForm" class="stack" style="margin-top:12px" novalidate>
+                  <p class="hint" style="margin:0">Paste your Solana Mainnet lock tx signature and PQSOL recipient address to poll finality and trigger the 2-of-2 native $PQSOL release.</p>
+                  <label class="field">Mainnet tx signature
+                    <input id="claimLockSig" autocomplete="off" spellcheck="false" required placeholder="Base58 Solana Mainnet transaction signature" />
+                  </label>
+                  <label class="field">PQSOL recipient
+                    <input id="claimRecipient" autocomplete="off" spellcheck="false" required placeholder="Base58 PQSOL address" />
+                  </label>
+                  <p class="error-text" id="claimError" role="alert" hidden></p>
+                  <div id="claimResult" class="result-box" hidden></div>
+                  <button type="submit" class="button button-primary full" id="claimSubmit">Claim deposit on PQSOL</button>
+                </form>
+              </details>
 
               <section class="bridge-mint" aria-labelledby="reserveTitle">
                 <div class="between">

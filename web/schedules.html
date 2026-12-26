@@ -17,8 +17,8 @@
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/fonts.css" />
     <link rel="stylesheet" href="/style.css" />
-    <script defer src="/pq-bundle.js"></script>
     <script defer src="/shared.js"></script>
+    <script defer src="/pq-bundle.js"></script>
     <script defer src="/wallet-core.js"></script>
     <script defer src="/schedules.js"></script>
   </head>
@@ -136,6 +136,13 @@
                   <p class="hint">The escrow PDA is derived from your wallet, the schedule ID, and the <span class="mono">edge-escrow</span> program. Rent (~0.0022 $PQSOL) is paid by the sender when the escrow account is created.</p>
                 </div>
 
+                <ol class="settle-rail" id="schedSettleRail" aria-label="Schedule creation progress">
+                  <li class="settle-step" data-step="0"><div class="settle-step-top"><i class="settle-dot"></i><span>01</span></div><b>Build V2 tx</b><small>Derive PDAs</small></li>
+                  <li class="settle-step" data-step="1"><div class="settle-step-top"><i class="settle-dot"></i><span>02</span></div><b>Sign</b><small>Wallet approval</small></li>
+                  <li class="settle-step" data-step="2"><div class="settle-step-top"><i class="settle-dot"></i><span>03</span></div><b>Confirm L1</b><small>200 ms slot</small></li>
+                  <li class="settle-step" data-step="3"><div class="settle-step-top"><i class="settle-dot"></i><span>04</span></div><b>Active</b><small>Escrow live</small></li>
+                </ol>
+
                 <p class="error-text" id="scheduleError" role="alert" hidden></p>
                 <div id="scheduleResult" class="result-box" hidden></div>
                 <div class="actions">
@@ -174,6 +181,19 @@
                   <div>Cancel <b>Sender only, before claim, if cancellable</b></div>
                   <div>Signing <b>Ed25519 or ML-DSA-44 wallets</b></div>
                 </div>
+                <section class="hop-map" id="schedHopMap" aria-label="Cadence execution path">
+                  <div class="hop-map-head">
+                    <strong>Execution lifecycle</strong>
+                    <span>4 on-chain hops</span>
+                  </div>
+                  <div class="hop-nodes" id="schedHopNodes" role="group" aria-label="Cadence lifecycle hops">
+                    <button type="button" class="hop-node is-active" data-hop="0" aria-pressed="true"><span class="hop-node-step">01</span><b>PQ Wallet</b><small>ML-DSA-44 sign</small></button>
+                    <button type="button" class="hop-node" data-hop="1" aria-pressed="false"><span class="hop-node-step">02</span><b>Escrow PDA</b><small>Lock funds</small></button>
+                    <button type="button" class="hop-node" data-hop="2" aria-pressed="false"><span class="hop-node-step">03</span><b>Agave 5 Clock</b><small>Slot &amp; rules</small></button>
+                    <button type="button" class="hop-node" data-hop="3" aria-pressed="false"><span class="hop-node-step">04</span><b>Claim Release</b><small>Permissionless</small></button>
+                  </div>
+                  <div class="hop-detail" id="schedHopDetail" aria-live="polite"></div>
+                </section>
               </section>
             </aside>
           </div>

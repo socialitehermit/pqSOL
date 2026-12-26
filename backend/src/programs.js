@@ -169,7 +169,7 @@ export const BRIDGE_RELEASE_DATA_SIZE = 41;
 export const BRIDGE_RETURN_DATA_SIZE = 41;
 export const BRIDGE_UPDATE_CONFIG_DATA_SIZE = 50;
 
-export const MIN_BRIDGE_LAMPORTS = 10_000_000_000n;
+export const MIN_BRIDGE_LAMPORTS = 1_000_000_000n;
 export const LAMPORTS_PER_SPL_RAW = 1000n;
 
 export function deriveBridgeConfigPda(programId) {

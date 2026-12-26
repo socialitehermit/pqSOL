@@ -1,4 +1,4 @@
-# PQSOL public site block template.
+# Edgenet L1 public site block template.
 # Replace {$EDGENET_DOMAIN} with your chosen domain (e.g. edgenet.example.com)
 # and splice into /etc/caddy/Caddyfile alongside the existing global options.
 # Backend: 127.0.0.1:3500; validator HTTP RPC: 127.0.0.1:8899; validator WS: 127.0.0.1:8900.
@@ -25,7 +25,7 @@ www.{$EDGENET_DOMAIN} {
 		header_regexp Upgrade ^(?i:websocket)$
 	}
 	handle @rpc_ws {
-		reverse_proxy 127.0.0.1:8900
+		reverse_proxy 127.0.0.1:3500
 	}
 
 	# HTTP JSON-RPC proxy -> backend (method allowlist + rate limiting live there).

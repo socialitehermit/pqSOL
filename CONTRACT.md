@@ -1,6 +1,6 @@
 # PQSOL ($PQSOL) Shared Contract
 
-Single source of truth for all modules under `$PQSOL_ROOT/`.
+Single source of truth for all modules under `/opt/pqsol/`.
 Workers MUST follow these exact byte layouts, PDA seeds, decimals, discriminators, and HTTP/JSON shapes verbatim.
 
 On-chain byte seeds, instruction names, account layouts, and log prefixes retain their historical `edge`/`EDGE` identifiers (`edge-bridge`, `edge-amm`, `edge:1:`, `ReleaseToEdgenet`, `EDGE_RETURN`, `EDGE_TRADE`, etc.) because they are part of the deployed binary interface. All user-facing naming and economics are **PQSOL ($PQSOL)**.
@@ -24,7 +24,7 @@ On-chain byte seeds, instruction names, account layouts, and log prefixes retain
 ---
 
 ## 2. On-Chain Program 1: `edge-bridge` (SBPFv3)
-Path: `$PQSOL_ROOT/programs/edge-bridge/`
+Path: `/opt/pqsol/programs/edge-bridge/`
 
 ### PDAs
 - `BridgeConfig`: seeds `[b"edge-bridge-config"]` (program-owned, 147 bytes)
@@ -75,7 +75,7 @@ Path: `$PQSOL_ROOT/programs/edge-bridge/`
 ---
 
 ## 3. On-Chain Program 2: `edge-amm` (SBPFv3 Native Launchpad + AMM DEX)
-Path: `$PQSOL_ROOT/programs/edge-amm/`
+Path: `/opt/pqsol/programs/edge-amm/`
 
 ### PDAs
 - `MarketConfig`: seeds `[b"amm-config"]` (program-owned, 146 bytes)
@@ -179,7 +179,7 @@ Path: `$PQSOL_ROOT/programs/edge-amm/`
 ---
 
 ## 4. On-Chain Program 3: `edge-escrow` (SBPFv3 Scheduled & Conditional Payments — Cadence)
-Path: `$PQSOL_ROOT/programs/edge-escrow/`
+Path: `/opt/pqsol/programs/edge-escrow/`
 
 ### PDAs
 - `EscrowAccount`: seeds `[b"escrow", sender_pubkey, schedule_id_u64_le]` (program-owned, 188 bytes, discriminator `b"EDGESC01"`)
@@ -221,7 +221,7 @@ Path: `$PQSOL_ROOT/programs/edge-escrow/`
 ---
 
 ## 5. On-Chain Program 4: `edge-names` (SBPFv3 `.pq` Name Service)
-Path: `$PQSOL_ROOT/programs/edge-names/`
+Path: `/opt/pqsol/programs/edge-names/`
 
 ### PDAs
 - `NamesConfig`: seeds `[b"names-config"]` (program-owned, 140 bytes, discriminator `b"PQNAME01"`)

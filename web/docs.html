@@ -88,7 +88,7 @@
                 </div>
                 <div>
                   <dt>Return to Solana Mainnet</dt>
-                  <dd>Sign <code>edge-bridge::ReturnToMainnet</code> on PQSOL with your Solana Mainnet recipient address. Amounts must be at least <code>10 PQSOL</code> and divisible by <code>1,000 lamports</code> (6-decimal precision). Once finalized, the 2-of-2 Mainnet multisig unlocks SPL $PQSOL 1:1.</dd>
+                  <dd>Sign <code>edge-bridge::ReturnToMainnet</code> on PQSOL with your Solana Mainnet recipient address. Amounts must be at least <code>1 PQSOL</code> and divisible by <code>1,000 lamports</code> (6-decimal precision). Once finalized, the 2-of-2 Mainnet multisig unlocks SPL $PQSOL 1:1.</dd>
                 </div>
                 <div>
                   <dt>Replay protection</dt>
@@ -222,13 +222,13 @@ node pqsol.mjs status SIGNATURE</pre>
               </p>
               <h3 id="fee-loop">Ecosystem fee loop (70 / 27 / 3)</h3>
               <p>
-                PQSOL has 0% inflation, so validators and stakers are paid from real fees rather than new issuance. Continuous ecosystem fees flow into a non-inflationary loop split on-chain by basis points: <strong>70%</strong> to active validators and delegated $PQSOL stakers, <strong>27%</strong> to grants and bounties, and <strong>3%</strong> to foundation and core operations.
+                PQSOL has 0% inflation, so validators and stakers are paid from real fees rather than new issuance. Protocol Treasury sweeps (20% of Flint, Verge &amp; .pq Names fees) and Mainnet creator fees flow into the automated per-epoch 70% / 27% / 3% ML-DSA-44 distribution loop — while 80% of all L1 app fees are burned permanently on-chain.
               </p>
               <dl class="guide-dl">
                 <div><dt>70% · Validators &amp; PQ Delegators</dt><dd>Streams per epoch to active validators and every delegated $PQSOL staker, proportional to activated stake. Stake from <a href="/wallet#stakeSection">Signet Wallet</a>; the stake rewards pool is a public ML-DSA-44 address listed under <a href="#programs">deployment addresses</a>.</dd></div>
                 <div><dt>27% · Grants &amp; Bounties</dt><dd>Funds ecosystem builders, audits, and bounty programs from a public ML-DSA-44 wallet. Track its live $PQSOL balance on <a href="/network#eco-fee-loop">Network</a>.</dd></div>
                 <div><dt>3% · Foundation &amp; Core Ops</dt><dd>Covers core infrastructure and operations from a public ML-DSA-44 wallet. Every epoch distribution is posted on-chain and listed in the <a href="/network#eco-fee-loop">epoch distribution log</a>.</dd></div>
-                <div><dt>App-level burn (separate)</dt><dd>L1 applications enforce their own on-chain 80% burn / 20% treasury split and are not part of the 70/27/3 loop: Flint launches and Verge swaps burn 80% of protocol fees to the unwithdrawable <code>BurnSink</code> PDA, and <code>.pq</code> Names burns 80% of registration fees.</dd></div>
+                <div><dt>App-level burn &amp; treasury sweep</dt><dd>Flint launches, Verge swaps, and <code>.pq</code> Names registrations enforce an on-chain 80% / 20% split: 80% of all L1 app fees are burned permanently to the unwithdrawable <code>BurnSink</code> PDA, while the 20% Protocol Treasury share sweeps into the automated per-epoch 70% / 27% / 3% ML-DSA-44 distribution loop alongside Mainnet creator fees.</dd></div>
               </dl>
               <div class="kit-links">
                 <a class="btn btn-outline" id="docsInspectSlotBtn" href="/explorer">Open explorer</a>

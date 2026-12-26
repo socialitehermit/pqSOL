@@ -76,7 +76,7 @@ function basePool(overrides = {}) {
     poolBump: 254,
     edgeVaultBump: 253,
     tokenVaultBump: 252,
-    name: "PQSOL Test",
+    name: "Edgenet Test",
     symbol: "TEST",
     uri: "https://pqsol.xyz/api/metadata/abc123.json",
     ...overrides,
@@ -289,7 +289,7 @@ test("Pool encodes/decodes exact 396-byte layout and rejects oversize strings", 
   assert.equal(decoded.realTokenReserves, AMM_DEFAULTS.initialRealTokenReserves);
   assert.equal(decoded.totalSupply, AMM_DEFAULTS.totalSupplyRaw);
   assert.equal(decoded.decimals, 6);
-  assert.equal(decoded.name, "PQSOL Test");
+  assert.equal(decoded.name, "Edgenet Test");
   assert.equal(decoded.symbol, "TEST");
   assert.equal(decoded.uri, pool.uri);
   assert.equal(decoded.nameLen, Buffer.byteLength(pool.name));

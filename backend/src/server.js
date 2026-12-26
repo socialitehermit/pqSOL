@@ -50,8 +50,9 @@ import { createMarketsService } from "./markets.js";
 import { createExplorerService } from "./explorer.js";
 import { createSchedulesService } from "./schedules.js";
 import { createNamesService } from "./names.js";
-import { createStakingService } from "./staking.js";
+import { createStakingService, STAKE_PROGRAM_ID } from "./staking.js";
 import { createRpcProxyRouter } from "./rpc-proxy.js";
+import { attachRpcWsProxy } from "./ws-proxy.js";
 import { createRateLimit } from "./rate-limit.js";
 import { createConnection, httpError, readTextCapped, wrap } from "./util.js";
 
@@ -135,12 +136,28 @@ export function createApp(options = {}) {
   const markets =
     options.marketsService ??
     createMarketsService({ cacheTtlMs: MARKETS_CACHE_TTL_MS, rpcTimeoutMs });
+  const staking =
+    options.stakingService ??
+    createStakingService({
+      rpcUrl,
+      db: options.stakingDb ?? options.db,
+      deployInfo: options.deployInfo,
+      rpcTimeoutMs,
+    });
   const explorer =
     options.explorerService ??
     createExplorerService({
       cacheTtlMs: EXPLORER_CACHE_TTL_MS,
       rpcTimeoutMs,
       getKnownMints: () => markets.getKnownMints(),
+      onTransactionArchived: (summary) => {
+        if (!summary || summary.err) return;
+        const accounts = Array.isArray(summary.accounts) ? summary.accounts : [];
+        if (!accounts.includes(STAKE_PROGRAM_ID)) return;
+        if (typeof staking.indexStakeCandidates === "function") {
+          return staking.indexStakeCandidates(accounts);
+        }
+      },
     });
   const schedules =
     options.schedulesService ??
@@ -156,14 +173,6 @@ export function createApp(options = {}) {
         }),
       namesProgramId: options.namesProgramId,
       db: options.namesDb,
-      rpcTimeoutMs,
-    });
-  const staking =
-    options.stakingService ??
-    createStakingService({
-      rpcUrl,
-      db: options.stakingDb ?? options.db,
-      deployInfo: options.deployInfo,
       rpcTimeoutMs,
     });
 
@@ -629,6 +638,14 @@ export function createApp(options = {}) {
   );
 
   app.get(
+    "/api/explorer/block/:slot",
+    apiReadLimiter,
+    wrap(async (req, res) => {
+      res.json(await explorer.getBlock(req.params.slot));
+    }),
+  );
+
+  app.get(
     "/api/explorer/tx/:sig",
     apiReadLimiter,
     wrap(async (req, res) => {
@@ -799,6 +816,13 @@ export function createApp(options = {}) {
     return sendWebFile(res, "coin.html");
   });
 
+  app.get("/explorer/block/:slot", (req, res) => {
+    if (!/^\d{1,12}$/.test(req.params.slot)) {
+      return res.status(404).type("text").send("Not found");
+    }
+    return sendWebFile(res, "explorer.html");
+  });
+
   app.get("/explorer/tx/:sig", (req, res) => {
     if (!SEGMENT_PATTERN.test(req.params.sig)) {
       return res.status(404).type("text").send("Not found");
@@ -864,11 +888,20 @@ const isMain =
 if (isMain) {
   const app = createApp();
   const txArchiver = app.locals.explorer?.startTxArchiver?.();
+  const upstreamWsUrl =
+    process.env.EDGENET_WS_URL ||
+    EDGENET_RPC_URL.replace(/^http(s?):\/\//i, "ws$1://").replace(
+      /:8899(\/|$)/,
+      ":8900$1",
+    );
   const server = app.listen(PORT, HOST, () => {
     console.log(`PQSOL L1 backend listening on http://${HOST}:${PORT}`);
-    console.log(`mainnet mode: ${SIMULATE_MAINNET ? "SIMULATE" : "LIVE"} | RPC proxy -> ${EDGENET_RPC_URL}`);
+    console.log(
+      `mainnet mode: ${SIMULATE_MAINNET ? "SIMULATE" : "LIVE"} | RPC proxy -> ${EDGENET_RPC_URL} | WS proxy -> ${upstreamWsUrl}`,
+    );
     app.locals.explorer?.syncPqArchive?.().catch(() => {});
   });
+  const wsProxy = attachRpcWsProxy(server, { upstreamWsUrl });
   const archiveTimer = setInterval(() => {
     app.locals.explorer?.syncPqArchive?.().catch(() => {});
   }, 60_000);
@@ -877,6 +910,7 @@ if (isMain) {
     console.log(`received ${signal}, shutting down`);
     txArchiver?.stop?.();
     clearInterval(archiveTimer);
+    wsProxy?.closeAll?.();
     server.close(() => {
       closeDb();
       process.exit(0);

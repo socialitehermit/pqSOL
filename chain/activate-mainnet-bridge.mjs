@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * One-command live Solana Mainnet $PQSOL bridge activation.
+ * One-command live Solana Mainnet $EDGE bridge activation.
  *
  * Usage:
  *   node chain/activate-mainnet-bridge.mjs \
@@ -14,9 +14,9 @@
  *
  * Actions:
  * 1. Verifies the 2-of-2 Solana Mainnet SPL multisig & vault ATA on Mainnet RPC.
- * 2. Sends 2-of-2 signed edge-bridge::UpdateConfig on PQSOL pinning
+ * 2. Sends 2-of-2 signed edge-bridge::UpdateConfig on Edgenet Mainnet pinning
  *    mainnet_mint, max_release_lamports, max_return_lamports, paused=0.
- * 3. Updates /opt/pqsol/deploy.json and /etc/pqsol/pqsol-{web,cosigner}.env
+ * 3. Updates /opt/pqsol/deploy.json and /etc/edgenet/edgenet-{web,cosigner}.env
  *    with SIMULATE_MAINNET=false and the pinned Mainnet identifiers.
  */
 import fs from "node:fs";
@@ -25,7 +25,7 @@ import { createRequire } from "node:module";
 const require = createRequire("/opt/pqsol/backend/package.json");
 const { Connection, Keypair, PublicKey, Transaction, sendAndConfirmTransaction } = require("@solana/web3.js");
 const { getAccount, getMint, getMultisig } = require("@solana/spl-token");
-import { buildUpdateBridgeConfigInstruction, decodeBridgeConfig, deriveBridgeConfigPda } from "../backend/src/programs.js";
+import { buildUpdateConfigInstruction, decodeBridgeConfig, deriveBridgeConfigPda } from "../backend/src/programs.js";
 
 function parseArgs(argv) {
   const out = {};
@@ -84,14 +84,14 @@ async function main() {
   const deployPath = "/opt/pqsol/deploy.json";
   const deploy = JSON.parse(fs.readFileSync(deployPath, "utf8"));
   const bridgeProgramId = new PublicKey(deploy.bridgeProgramId);
-  const authority = loadKp("/var/lib/pqsol/keys/authority.json");
-  const cosigner = loadKp("/var/lib/pqsol/keys/cosigner.json");
+  const authority = loadKp("/var/lib/edgenet-l1/keys/authority.json");
+  const cosigner = loadKp("/var/lib/edgenet-l1/keys/cosigner.json");
 
   console.log("1. Verifying Solana Mainnet mint, 2-of-2 multisig, and vault ATA...");
   const mainnetConn = new Connection(mainnetRpc, "confirmed");
   const mintInfo = await getMint(mainnetConn, mainnetMint);
   if (mintInfo.decimals !== 6) {
-    throw new Error(`Expected 6 decimals on mainnet $PQSOL mint, got ${mintInfo.decimals}`);
+    throw new Error(`Expected 6 decimals on mainnet $EDGE mint, got ${mintInfo.decimals}`);
   }
   const multisigInfo = await getMultisig(mainnetConn, mainnetMultisig);
   if (!multisigInfo.isInitialized || multisigInfo.m !== 2 || multisigInfo.n !== 2) {
@@ -107,9 +107,9 @@ async function main() {
   }
   console.log("   OK: Mainnet mint (6 dec), 2-of-2 multisig, and vault ATA verified.");
 
-  console.log("2. Updating on-chain edge-bridge::BridgeConfig on PQSOL...");
+  console.log("2. Updating on-chain edge-bridge::BridgeConfig on Edgenet Mainnet...");
   const edgenetConn = new Connection(edgenetRpc, "confirmed");
-  const ix = buildUpdateBridgeConfigInstruction({
+  const ix = buildUpdateConfigInstruction({
     programId: bridgeProgramId,
     authority: authority.publicKey,
     cosigner: cosigner.publicKey,
@@ -130,7 +130,7 @@ async function main() {
   }
   console.log(`   OK: UpdateConfig confirmed sig=${sig}`);
 
-  console.log("3. Updating deploy.json and /etc/pqsol/pqsol-{web,cosigner}.env...");
+  console.log("3. Updating deploy.json and /etc/edgenet/edgenet-{web,cosigner}.env...");
   deploy.mainnetMint = mainnetMint.toBase58();
   deploy.mainnetBridgeMultisig = mainnetMultisig.toBase58();
   deploy.mainnetBridgeVault = mainnetVault.toBase58();
@@ -145,13 +145,13 @@ async function main() {
     MAINNET_BRIDGE_MULTISIG: mainnetMultisig.toBase58(),
     MAINNET_BRIDGE_VAULT: mainnetVault.toBase58(),
   };
-  upsertEnv("/etc/pqsol/pqsol-cosigner.env", commonEnv);
-  upsertEnv("/etc/pqsol/pqsol-web.env", {
+  upsertEnv("/etc/edgenet/edgenet-cosigner.env", commonEnv);
+  upsertEnv("/etc/edgenet/edgenet-web.env", {
     ...commonEnv,
     ...(domain ? { PUBLIC_BASE_URL: `https://${domain}`, PUBLIC_RPC_URL: `https://${domain}/rpc` } : {}),
   });
 
-  console.log("Done! Restart services with: systemctl restart pqsol-cosigner pqsol-web");
+  console.log("Done! Restart services with: systemctl restart edgenet-cosigner edgenet-web");
 }
 
 main().catch((err) => {

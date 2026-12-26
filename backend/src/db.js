@@ -179,6 +179,16 @@ CREATE TABLE IF NOT EXISTS epoch_distributions (
   distributed_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS epoch_payout_batches (
+  epoch INTEGER NOT NULL,
+  batch_index INTEGER NOT NULL,
+  recipients_json TEXT NOT NULL,
+  total_lamports TEXT NOT NULL,
+  tx_id TEXT NOT NULL,
+  sent_at INTEGER NOT NULL,
+  PRIMARY KEY (epoch, batch_index)
+);
+
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -1169,5 +1179,78 @@ export function listEpochDistributions(options = {}, maybeDb) {
     .prepare("SELECT * FROM epoch_distributions ORDER BY epoch DESC LIMIT ?")
     .all(safeLimit)
     .map(mapEpochDistribution);
+}
+
+/* ------------------------------------------------------------------ */
+/* epoch payout batches (per-batch idempotency for partial recovery)   */
+/* ------------------------------------------------------------------ */
+
+function mapEpochPayoutBatch(row) {
+  if (!row) return null;
+  return {
+    epoch: Number(row.epoch),
+    batchIndex: Number(row.batch_index),
+    recipients: parseJson(row.recipients_json, []),
+    totalLamports: row.total_lamports,
+    txId: row.tx_id,
+    sentAt: Number(row.sent_at),
+  };
+}
+
+export function insertEpochPayoutBatch(record = {}, db = getDb()) {
+  const epoch = Number(record.epoch);
+  if (!Number.isSafeInteger(epoch) || epoch < 0) {
+    throw new TypeError("epoch must be a non-negative integer");
+  }
+  const batchIndex = Number(record.batchIndex ?? record.batch_index);
+  if (!Number.isSafeInteger(batchIndex) || batchIndex < 0) {
+    throw new TypeError("batchIndex must be a non-negative integer");
+  }
+  const txId = String(record.txId ?? record.tx_id ?? "").trim();
+  if (!txId) {
+    throw new TypeError("txId is required");
+  }
+  const recipientsRaw =
+    record.recipientsJson ?? record.recipients_json ?? record.recipients ?? [];
+  const recipientsJson =
+    typeof recipientsRaw === "string"
+      ? recipientsRaw
+      : JSON.stringify(Array.isArray(recipientsRaw) ? recipientsRaw : []);
+  const totalLamports = stringAmount(
+    record.totalLamports ?? record.total_lamports ?? 0,
+  );
+  const sentAtRaw = record.sentAt ?? record.sent_at;
+  const sentAt = Number.isFinite(sentAtRaw) ? Number(sentAtRaw) : nowMs();
+
+  db.prepare(
+    `INSERT INTO epoch_payout_batches (
+       epoch, batch_index, recipients_json, total_lamports, tx_id, sent_at
+     ) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(epoch, batch_index) DO UPDATE SET
+       recipients_json = excluded.recipients_json,
+       total_lamports = excluded.total_lamports,
+       tx_id = excluded.tx_id,
+       sent_at = excluded.sent_at`,
+  ).run(epoch, batchIndex, recipientsJson, totalLamports, txId, sentAt);
+
+  const saved = db
+    .prepare(
+      "SELECT * FROM epoch_payout_batches WHERE epoch = ? AND batch_index = ?",
+    )
+    .get(epoch, batchIndex);
+  return mapEpochPayoutBatch(saved);
+}
+
+export function listEpochPayoutBatches(epoch, db = getDb()) {
+  const key = Number(epoch);
+  if (!Number.isSafeInteger(key) || key < 0) return [];
+  return db
+    .prepare(
+      `SELECT * FROM epoch_payout_batches
+        WHERE epoch = ?
+        ORDER BY batch_index ASC`,
+    )
+    .all(key)
+    .map(mapEpochPayoutBatch);
 }
 

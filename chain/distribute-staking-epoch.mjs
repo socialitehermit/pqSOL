@@ -5,12 +5,18 @@
  * Modes:
  *   node chain/distribute-staking-epoch.mjs --dry-run
  *     Reads live RPC validators + known stakes + pool balance, prints payout plan.
+ *   node chain/distribute-staking-epoch.mjs --sweep-treasury [--dry-run|--execute]
+ *     Checks edge-amm Treasury PDA balance; if > 1 PQSOL above rent, withdraws excess
+ *     via edge-amm::WithdrawTreasury (tag 4, signed by authority.json), splits 70/27/3
+ *     into stakingRewardsPool / grantsBountiesWallet / foundationWallet, then runs the
+ *     epoch staking payout from stakingRewardsPool.
  *   node chain/distribute-staking-epoch.mjs --split-inflow <edgeAmount> [--dry-run|--execute]
  *     Computes and optionally sends the exact 70/27/3 ecosystem fee-loop split.
  *   node chain/distribute-staking-epoch.mjs --execute [--force-epoch] [--epoch <n>]
  *     Signs and broadcasts real ML-DSA-44 V2 SystemProgram transfers, keeping a
  *     0.05 PQSOL gas reserve in the pool, batching up to 10 transfers per V2 tx,
- *     confirms each tx, and records the epoch in SQLite epoch_distributions.
+ *     persisting each confirmed batch into SQLite epoch_payout_batches for 100%
+ *     idempotent partial-timeout recovery, and recording the epoch in epoch_distributions.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -31,33 +37,50 @@ import {
 import {
   getEpochDistribution,
   insertEpochDistribution,
+  insertEpochPayoutBatch,
+  listEpochPayoutBatches,
   openDatabase,
 } from "../backend/src/db.js";
+import {
+  buildWithdrawTreasuryInstruction,
+  deriveMarketConfigPda,
+  deriveTreasuryPda,
+} from "../backend/src/programs.js";
 import {
   formatDecimal,
   parseDecimalToRaw,
   toPublicKey,
 } from "../backend/src/util.js";
-import { DB_PATH, EDGENET_RPC_URL, readDeployFile } from "../backend/src/config.js";
+import {
+  DB_PATH,
+  EDGENET_RPC_URL,
+  readDeployFile,
+  resolveAmmProgramId,
+} from "../backend/src/config.js";
 
 const PROJECT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const requireBackend = createRequire(path.join(PROJECT_DIR, "backend", "package.json"));
-const { SystemProgram } = requireBackend("@solana/web3.js");
-const DEFAULT_KEY_PATH = "/var/lib/pqsol/keys/staking-rewards-pq.json";
+const { Keypair, SystemProgram, Transaction } = requireBackend("@solana/web3.js");
+const DEFAULT_KEY_PATH = "/var/lib/edgenet-l1/keys/staking-rewards-pq.json";
+const DEFAULT_AUTHORITY_KEY_PATH = "/var/lib/edgenet-l1/keys/authority.json";
+const DEFAULT_TREASURY_PDA = "F5rGNALvz9aSLXTts11Sw7sbhLMBb6sHP12Vqupjg8yh";
+export const TREASURY_SWEEP_RESERVE_LAMPORTS = 1_000_000_000n; // 1 PQSOL kept above rent
 const GAS_RESERVE_LAMPORTS = 50_000_000n; // 0.05 PQSOL kept in the pool
 const LAMPORTS_PER_SIGNATURE = 5_000n;
-const MAX_TRANSFERS_PER_TX = 10;
+export const MAX_TRANSFERS_PER_TX = 10;
 const MAX_V2_WIRE_BYTES = 8_192;
 const CONFIRM_TIMEOUT_MS = 60_000;
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const args = {
     dryRun: false,
     execute: false,
     forceEpoch: false,
+    sweepTreasury: false,
     splitInflow: null,
     epoch: null,
     keyPath: process.env.STAKING_REWARDS_KEY_PATH || DEFAULT_KEY_PATH,
+    authorityKeyPath: process.env.AUTHORITY_KEY_PATH || DEFAULT_AUTHORITY_KEY_PATH,
     rpcUrl: process.env.EDGENET_RPC_URL || null,
   };
   let explicitDryRun = false;
@@ -70,6 +93,8 @@ function parseArgs(argv) {
       args.execute = true;
     } else if (a === "--force-epoch") {
       args.forceEpoch = true;
+    } else if (a === "--sweep-treasury") {
+      args.sweepTreasury = true;
     } else if (a === "--split-inflow") {
       args.splitInflow = argv[++i];
       if (args.splitInflow === undefined) throw new Error("--split-inflow requires <edgeAmount>");
@@ -82,6 +107,8 @@ function parseArgs(argv) {
       }
     } else if (a === "--key") {
       args.keyPath = argv[++i];
+    } else if (a === "--authority-key") {
+      args.authorityKeyPath = argv[++i];
     } else if (a === "--rpc") {
       args.rpcUrl = argv[++i];
     } else if (a === "--help" || a === "-h") {
@@ -92,19 +119,25 @@ function parseArgs(argv) {
   }
   if (!explicitDryRun && !args.execute) args.dryRun = true;
   if (args.dryRun && args.execute) throw new Error("choose either --dry-run or --execute");
+  if (args.sweepTreasury && args.splitInflow !== null) {
+    throw new Error("--sweep-treasury cannot be combined with --split-inflow");
+  }
   return args;
 }
 
 function usage() {
   return `Usage:
   node chain/distribute-staking-epoch.mjs --dry-run
+  node chain/distribute-staking-epoch.mjs --sweep-treasury [--dry-run|--execute] [--epoch <n>]
   node chain/distribute-staking-epoch.mjs --split-inflow <edgeAmount> [--dry-run|--execute]
   node chain/distribute-staking-epoch.mjs --execute [--force-epoch] [--epoch <n>]
 
 Options:
-  --key <path>     staking rewards pool key file (default ${DEFAULT_KEY_PATH})
-  --rpc <url>      Edgenet JSON-RPC URL (default ${EDGENET_RPC_URL})
-  --force-epoch    overwrite an existing epoch_distributions row
+  --key <path>            staking rewards pool key file (default ${DEFAULT_KEY_PATH})
+  --authority-key <path>  edge-amm authority keypair file (default ${DEFAULT_AUTHORITY_KEY_PATH})
+  --rpc <url>             Edgenet JSON-RPC URL (default ${EDGENET_RPC_URL})
+  --sweep-treasury        withdraw edge-amm Treasury excess (> 1 PQSOL), split 70/27/3, then pay epoch
+  --force-epoch           overwrite an existing epoch_distributions row (still skips already-paid batches)
 `;
 }
 
@@ -123,6 +156,17 @@ function loadPoolKeypair(keyPath) {
     );
   }
   return { keypair, keyDoc };
+}
+
+function loadAuthorityKeypair(keyPath) {
+  if (!fs.existsSync(keyPath)) {
+    throw new Error(`authority key file not found: ${keyPath}`);
+  }
+  const raw = JSON.parse(fs.readFileSync(keyPath, "utf8"));
+  if (!Array.isArray(raw) || raw.length !== 64) {
+    throw new Error(`authority key file ${keyPath} must be a 64-byte Solana keypair array`);
+  }
+  return Keypair.fromSecretKey(Uint8Array.from(raw));
 }
 
 function printPayoutTable(plan) {
@@ -218,51 +262,264 @@ function chunk(list, size) {
   return out;
 }
 
-async function sendTransferBatches({ rpcUrl, keypair, transfers, label }) {
+/**
+ * Sends SystemProgram transfer batches as ML-DSA-44 V2 transactions.
+ * When `epoch` and `db` are provided, each confirmed batch is persisted
+ * immediately to `epoch_payout_batches` and any already-recorded `batch_index`
+ * is skipped on re-run so partial-timeout recovery has zero double-pay risk.
+ */
+export async function sendTransferBatches({
+  rpcUrl,
+  keypair,
+  transfers,
+  label,
+  epoch = null,
+  db = null,
+  maxTransfersPerTx = MAX_TRANSFERS_PER_TX,
+  sendBatchImpl = null,
+  now = () => Date.now(),
+}) {
   const results = [];
-  const batches = chunk(transfers, MAX_TRANSFERS_PER_TX);
+  const batches = chunk(transfers, maxTransfersPerTx);
+  const existingBatchMap =
+    epoch !== null && db
+      ? new Map(
+          listEpochPayoutBatches(epoch, db).map((row) => [row.batchIndex, row]),
+        )
+      : new Map();
+
   for (let b = 0; b < batches.length; b += 1) {
     const batch = batches[b];
-    const { blockhash, lastValidBlockHeight } = await getLatestBlockhash(rpcUrl);
-    const instructions = batch.map((t) =>
-      SystemProgram.transfer({
-        fromPubkey: keypair.address,
-        toPubkey: toPublicKey(t.recipient, "recipient"),
-        lamports: BigInt(t.lamports),
-      }),
-    );
-    const built = buildSignedV2Transaction({
-      feePayer: keypair.address,
-      recentBlockhash: blockhash,
-      instructions,
-      signers: [keypair],
-    });
-    if (built.wireBytes.length > MAX_V2_WIRE_BYTES) {
-      throw new Error(
-        `V2 tx ${b + 1} is ${built.wireBytes.length} bytes (> ${MAX_V2_WIRE_BYTES}); reduce batch size`,
+    if (existingBatchMap.has(b)) {
+      const prev = existingBatchMap.get(b);
+      results.push({
+        batch: b + 1,
+        batchIndex: b,
+        txid: prev.txId,
+        skipped: true,
+        wireBytes: null,
+        instructionCount: prev.recipients.length || batch.length,
+        totalLamports: prev.totalLamports,
+      });
+      console.error(
+        `[${label}] skipping already-recorded batch ${b + 1}/${batches.length} (batch_index=${b}): ${prev.txId}`,
+      );
+      continue;
+    }
+
+    const totalLamports = batch.reduce((sum, t) => sum + BigInt(t.lamports), 0n);
+    let txid;
+    let wireBytes = null;
+
+    if (typeof sendBatchImpl === "function") {
+      const custom = await sendBatchImpl({
+        batch,
+        batchIndex: b,
+        totalBatches: batches.length,
+        totalLamports,
+      });
+      txid = String(typeof custom === "string" ? custom : custom.txid).toLowerCase();
+      wireBytes = typeof custom === "object" && custom ? (custom.wireBytes ?? null) : null;
+    } else {
+      const { blockhash, lastValidBlockHeight } = await getLatestBlockhash(rpcUrl);
+      const instructions = batch.map((t) =>
+        SystemProgram.transfer({
+          fromPubkey: keypair.address,
+          toPubkey: toPublicKey(t.recipient, "recipient"),
+          lamports: BigInt(t.lamports),
+        }),
+      );
+      const built = buildSignedV2Transaction({
+        feePayer: keypair.address,
+        recentBlockhash: blockhash,
+        instructions,
+        signers: [keypair],
+      });
+      if (built.wireBytes.length > MAX_V2_WIRE_BYTES) {
+        throw new Error(
+          `V2 tx ${b + 1} is ${built.wireBytes.length} bytes (> ${MAX_V2_WIRE_BYTES}); reduce batch size`,
+        );
+      }
+      const signature = await rpcCall(rpcUrl, "sendTransaction", [
+        built.base64,
+        {
+          encoding: "base64",
+          skipPreflight: false,
+          preflightCommitment: "confirmed",
+          maxRetries: 3,
+        },
+      ]);
+      txid = String(signature || built.txid).toLowerCase();
+      await confirmTx(rpcUrl, txid, lastValidBlockHeight);
+      wireBytes = built.wireBytes.length;
+    }
+
+    if (epoch !== null && db) {
+      insertEpochPayoutBatch(
+        {
+          epoch,
+          batchIndex: b,
+          recipients: batch.map((t) => ({
+            recipient: t.recipient,
+            lamports: String(t.lamports),
+          })),
+          totalLamports: totalLamports.toString(),
+          txId: txid,
+          sentAt: now(),
+        },
+        db,
       );
     }
-    const signature = await rpcCall(rpcUrl, "sendTransaction", [
-      built.base64,
-      {
-        encoding: "base64",
-        skipPreflight: false,
-        preflightCommitment: "confirmed",
-        maxRetries: 3,
-      },
-    ]);
-    const txid = String(signature || built.txid).toLowerCase();
-    await confirmTx(rpcUrl, txid, lastValidBlockHeight);
+
     results.push({
       batch: b + 1,
+      batchIndex: b,
       txid,
-      wireBytes: built.wireBytes.length,
+      skipped: false,
+      wireBytes,
       instructionCount: batch.length,
-      totalLamports: batch.reduce((sum, t) => sum + BigInt(t.lamports), 0n).toString(),
+      totalLamports: totalLamports.toString(),
     });
-    console.error(`[${label}] confirmed batch ${b + 1}/${batches.length}: ${txid} (${built.wireBytes.length} B, ${batch.length} ix)`);
+    console.error(
+      `[${label}] confirmed batch ${b + 1}/${batches.length} (batch_index=${b}): ${txid}` +
+        (wireBytes !== null ? ` (${wireBytes} B, ${batch.length} ix)` : ` (${batch.length} ix)`),
+    );
   }
   return results;
+}
+
+/**
+ * Checks the edge-amm Treasury PDA live balance. When balance exceeds
+ * TREASURY_SWEEP_RESERVE_LAMPORTS (1 PQSOL above rent), withdraws the excess
+ * via edge-amm::WithdrawTreasury (tag 4, signed by authority.json) in a single
+ * atomic 70/27/3 split to stakingRewardsPool, grantsBountiesWallet, and
+ * foundationWallet.
+ */
+export async function sweepTreasury({
+  args,
+  rpcUrl,
+  deploy = {},
+  wallets,
+  service,
+  authorityKeyPath = args.authorityKeyPath || DEFAULT_AUTHORITY_KEY_PATH,
+}) {
+  const ammProgramId =
+    deploy?.ammProgramId ||
+    deploy?.edgeAmm?.programId ||
+    resolveAmmProgramId() ||
+    "";
+  const treasuryPda =
+    deploy?.treasuryPda ||
+    deploy?.edgeAmm?.treasuryPda ||
+    (ammProgramId ? deriveTreasuryPda(ammProgramId).toBase58() : DEFAULT_TREASURY_PDA);
+  const configPda =
+    deploy?.ammConfigPda ||
+    deploy?.edgeAmm?.configPda ||
+    (ammProgramId ? deriveMarketConfigPda(ammProgramId).toBase58() : "");
+
+  const treasuryBalance = await service.getBalance(treasuryPda);
+  const excessLamports =
+    treasuryBalance > TREASURY_SWEEP_RESERVE_LAMPORTS
+      ? treasuryBalance - TREASURY_SWEEP_RESERVE_LAMPORTS
+      : 0n;
+  const split = splitInflowLamports(excessLamports);
+
+  const transfers = [
+    {
+      role: "stakingRewardsPool",
+      recipient: wallets.stakingRewardsPool,
+      lamports: split.stakingPoolLamports.toString(),
+      shareBps: wallets.wallets.stakingRewardsPool.shareBps,
+    },
+    {
+      role: "grantsAndBounties",
+      recipient: wallets.grantsBountiesWallet,
+      lamports: split.grantsLamports.toString(),
+      shareBps: wallets.wallets.grantsBountiesWallet.shareBps,
+    },
+    {
+      role: "foundation",
+      recipient: wallets.foundationWallet,
+      lamports: split.foundationLamports.toString(),
+      shareBps: wallets.wallets.foundationWallet.shareBps,
+    },
+  ];
+
+  const report = {
+    mode: args.execute ? "execute" : "dry-run",
+    ammProgramId: ammProgramId || null,
+    configPda: configPda || null,
+    treasuryPda,
+    treasuryBalanceLamports: treasuryBalance.toString(),
+    treasuryBalanceEdge: lamportsToEdge(treasuryBalance),
+    reserveLamports: TREASURY_SWEEP_RESERVE_LAMPORTS.toString(),
+    excessLamports: excessLamports.toString(),
+    excessEdge: lamportsToEdge(excessLamports),
+    eligible: excessLamports > 0n,
+    swept: false,
+    txId: null,
+    split: {
+      stakingPoolLamports: split.stakingPoolLamports.toString(),
+      grantsLamports: split.grantsLamports.toString(),
+      foundationLamports: split.foundationLamports.toString(),
+    },
+    transfers,
+  };
+
+  if (excessLamports === 0n || !args.execute) {
+    return report;
+  }
+
+  if (!ammProgramId || !configPda) {
+    throw new Error("edge-amm programId / configPda could not be resolved for --sweep-treasury");
+  }
+  const activeLegs = transfers.filter((t) => BigInt(t.lamports) > 0n);
+  for (const leg of activeLegs) {
+    if (!leg.recipient) {
+      throw new Error(`ecosystem wallet for ${leg.role} is not configured`);
+    }
+    toPublicKey(leg.recipient, leg.role);
+  }
+
+  const authorityKeypair = loadAuthorityKeypair(authorityKeyPath);
+  const instructions = activeLegs.map((leg) =>
+    buildWithdrawTreasuryInstruction({
+      programId: ammProgramId,
+      authority: authorityKeypair.publicKey,
+      configPda,
+      treasuryPda,
+      recipient: leg.recipient,
+      amountLamports: BigInt(leg.lamports),
+    }),
+  );
+
+  const { blockhash, lastValidBlockHeight } = await getLatestBlockhash(rpcUrl);
+  const tx = new Transaction();
+  tx.feePayer = authorityKeypair.publicKey;
+  tx.recentBlockhash = blockhash;
+  for (const ix of instructions) tx.add(ix);
+  tx.sign(authorityKeypair);
+
+  const serialized = tx.serialize().toString("base64");
+  const signature = await rpcCall(rpcUrl, "sendTransaction", [
+    serialized,
+    {
+      encoding: "base64",
+      skipPreflight: false,
+      preflightCommitment: "confirmed",
+      maxRetries: 3,
+    },
+  ]);
+  const txid = String(signature);
+  await confirmTx(rpcUrl, txid, lastValidBlockHeight);
+
+  report.swept = true;
+  report.txId = txid;
+  console.error(
+    `[sweep-treasury] confirmed withdrawal of ${excessLamports} lamports ` +
+      `(${formatDecimal(excessLamports, 9)} PQSOL) split 70/27/3: ${txid}`,
+  );
+  return report;
 }
 
 async function runSplitInflow({ args, rpcUrl, wallets, keypair, db }) {
@@ -327,7 +584,15 @@ async function runSplitInflow({ args, rpcUrl, wallets, keypair, db }) {
   void db;
 }
 
-async function runEpochDistribution({ args, rpcUrl, wallets, keypair, db, service }) {
+async function runEpochDistribution({
+  args,
+  rpcUrl,
+  wallets,
+  keypair,
+  db,
+  service,
+  treasurySweep = null,
+}) {
   const epochInfo = await service.getEpochInfo();
   if (!epochInfo) throw new Error(`could not read getEpochInfo from ${rpcUrl}`);
   const currentEpoch = args.epoch !== null ? args.epoch : epochInfo.epoch;
@@ -348,7 +613,20 @@ async function runEpochDistribution({ args, rpcUrl, wallets, keypair, db, servic
   const stakes = await service.getAllActiveStakes();
   const knownStakeCount = stakes.length;
   const gasBuffer = GAS_RESERVE_LAMPORTS;
-  const spendable = poolBalance > gasBuffer ? poolBalance - gasBuffer : 0n;
+
+  const existingBatches = listEpochPayoutBatches(currentEpoch, db);
+  const existingBatchMap = new Map(existingBatches.map((row) => [row.batchIndex, row]));
+  const alreadyPaidLamports = existingBatches.reduce(
+    (sum, row) => sum + BigInt(row.totalLamports),
+    0n,
+  );
+  const projectedSweepInflow =
+    !args.execute && treasurySweep && BigInt(treasurySweep.split?.stakingPoolLamports ?? 0) > 0n
+      ? BigInt(treasurySweep.split.stakingPoolLamports)
+      : 0n;
+  const effectivePoolBalance = poolBalance + alreadyPaidLamports + projectedSweepInflow;
+  const spendable = effectivePoolBalance > gasBuffer ? effectivePoolBalance - gasBuffer : 0n;
+
   const plan = computeEpochPayoutPlan({
     poolLamports: spendable,
     validators,
@@ -365,10 +643,23 @@ async function runEpochDistribution({ args, rpcUrl, wallets, keypair, db, servic
     poolAddress: keypair.addressBase58,
     poolBalanceLamports: poolBalance.toString(),
     poolBalanceEdge: lamportsToEdge(poolBalance),
+    ...(projectedSweepInflow > 0n
+      ? {
+          projectedPoolBalanceLamports: (poolBalance + projectedSweepInflow).toString(),
+          projectedPoolBalanceEdge: lamportsToEdge(poolBalance + projectedSweepInflow),
+        }
+      : {}),
     gasReserveLamports: gasBuffer.toString(),
     spendableLamports: spendable.toString(),
     stakeRentLamports: STAKE_ACCOUNT_RENT_LAMPORTS.toString(),
     knownStakeCount,
+    recordedBatches: existingBatches.map((b) => ({
+      batchIndex: b.batchIndex,
+      txId: b.txId,
+      totalLamports: b.totalLamports,
+      recipientCount: b.recipients.length,
+      sentAt: b.sentAt,
+    })),
     existingDistribution: existing
       ? {
           epoch: existing.epoch,
@@ -378,6 +669,7 @@ async function runEpochDistribution({ args, rpcUrl, wallets, keypair, db, servic
           distributedAt: existing.distributedAt,
         }
       : null,
+    ...(treasurySweep ? { treasurySweep } : {}),
     plan,
   };
 
@@ -399,12 +691,15 @@ async function runEpochDistribution({ args, rpcUrl, wallets, keypair, db, servic
   }
 
   const transfers = plan.payouts.map((p) => ({ recipient: p.recipient, lamports: p.lamports }));
-  const totalTransfers = transfers.reduce((sum, t) => sum + BigInt(t.lamports), 0n);
-  const batchCount = Math.ceil(transfers.length / MAX_TRANSFERS_PER_TX);
-  const fees = BigInt(batchCount) * LAMPORTS_PER_SIGNATURE;
-  if (totalTransfers + fees > poolBalance) {
+  const batches = chunk(transfers, MAX_TRANSFERS_PER_TX);
+  const unsentBatches = batches.filter((_, idx) => !existingBatchMap.has(idx));
+  const remainingTransfers = unsentBatches
+    .flat()
+    .reduce((sum, t) => sum + BigInt(t.lamports), 0n);
+  const fees = BigInt(unsentBatches.length) * LAMPORTS_PER_SIGNATURE;
+  if (remainingTransfers + fees > poolBalance) {
     throw new Error(
-      `pool balance ${poolBalance} cannot cover payouts ${totalTransfers} + fees ${fees}`,
+      `pool balance ${poolBalance} cannot cover remaining payouts ${remainingTransfers} + fees ${fees}`,
     );
   }
 
@@ -413,6 +708,8 @@ async function runEpochDistribution({ args, rpcUrl, wallets, keypair, db, servic
     keypair,
     transfers,
     label: `epoch-${currentEpoch}`,
+    epoch: currentEpoch,
+    db,
   });
   const record = insertEpochDistribution(
     {
@@ -447,10 +744,12 @@ async function main() {
   const db = openDatabase(process.env.DB_PATH || DB_PATH);
   try {
     let keypair = null;
-    if (args.execute || args.splitInflow === null) {
+    if (args.execute) {
+      ({ keypair } = loadPoolKeypair(args.keyPath));
+    } else if (args.splitInflow === null && fs.existsSync(args.keyPath)) {
       ({ keypair } = loadPoolKeypair(args.keyPath));
     } else {
-      // dry-run split inflow only needs the address, not the secret.
+      // dry-run only needs the address, not the secret.
       let address = wallets.stakingRewardsPool;
       if (!address && fs.existsSync(args.keyPath)) {
         try {
@@ -465,10 +764,26 @@ async function main() {
     if (args.splitInflow !== null) {
       await runSplitInflow({ args, rpcUrl, wallets, keypair, db });
     } else {
-      if (args.execute) {
-        ({ keypair } = loadPoolKeypair(args.keyPath));
+      let treasurySweep = null;
+      if (args.sweepTreasury) {
+        treasurySweep = await sweepTreasury({
+          args,
+          rpcUrl,
+          deploy,
+          wallets,
+          service,
+          authorityKeyPath: args.authorityKeyPath,
+        });
       }
-      await runEpochDistribution({ args, rpcUrl, wallets, keypair, db, service });
+      await runEpochDistribution({
+        args,
+        rpcUrl,
+        wallets,
+        keypair,
+        db,
+        service,
+        treasurySweep,
+      });
     }
   } finally {
     try {

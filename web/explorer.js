@@ -6,17 +6,31 @@
   const content = $('explorerContent');
   let refreshTimer = null;
   let currentToken = 0;
+  let activeBlockStrip = null;
+
+  function destroyBlockStrip() {
+    if (activeBlockStrip) {
+      try { activeBlockStrip.destroy(); } catch {}
+      activeBlockStrip = null;
+    }
+  }
 
   function parseRoute() {
     const path = location.pathname.replace(/\/+$/, '') || '/';
-    let m = /^\/explorer\/tx\/([^/]+)$/.exec(path);
+    let m = /^\/explorer\/block\/(\d{1,12})$/.exec(path);
+    if (m) return { view: 'block', value: m[1] };
+    m = /^\/explorer\/tx\/([^/]+)$/.exec(path);
     if (m) return { view: 'tx', value: safeDecode(m[1]) };
     m = /^\/explorer\/address\/([^/]+)$/.exec(path);
     if (m) return { view: 'address', value: safeDecode(m[1]) };
     const params = new URLSearchParams(location.search);
+    if (params.get('block') && /^\d{1,12}$/.test(params.get('block').trim())) return { view: 'block', value: params.get('block').trim() };
     if (params.get('tx')) return { view: 'tx', value: params.get('tx').trim() };
     if (params.get('address')) return { view: 'address', value: params.get('address').trim() };
     return { view: 'home', value: '' };
+  }
+  function blockLink(slot) {
+    return `/explorer/block/${encodeURIComponent(slot)}`;
   }
   function safeDecode(v) {
     try { return decodeURIComponent(v); } catch { return v; }
@@ -59,6 +73,7 @@
 
   async function renderHome() {
     clearTimer();
+    destroyBlockStrip();
     const token = ++currentToken;
     const load = async (initial = false) => {
       try {
@@ -67,7 +82,17 @@
         const blocks = normalizeList(data?.recentBlocks, ['slot']);
         const showHeight = blocks.some((block) => block.blockHeight != null);
         const txs = normalizeList(data?.recentTransactions, ['signature']);
-        content.innerHTML = `
+        if (initial || !$('explorerBlockStrip') || !$('explorerHomePanels')) {
+          destroyBlockStrip();
+          content.innerHTML = `<div id="explorerBlockStrip"></div><div id="explorerHomePanels"></div>`;
+          const stripHost = $('explorerBlockStrip');
+          if (stripHost && typeof Edge.mountBlockStrip === 'function') {
+            activeBlockStrip = Edge.mountBlockStrip(stripHost, { title: 'Live Agave 5 block stream', keep: 12 });
+          }
+        }
+        const panels = $('explorerHomePanels');
+        if (!panels) return;
+        panels.innerHTML = `
           <div class="wall is-part">
             <div class="pane is-black fact span-3">
               <p class="n">${fmt.slot(data?.slot)}</p>
@@ -100,7 +125,7 @@
                       .map((b) => {
                         const hash = b.blockhash || b.hash;
                         const value = showHeight ? fmt.slot(b.blockHeight) : hash ? copyPill(hash, { short: true, mono: true }) : '—';
-                        return `<tr><td class="mono">${fmt.slot(b.slot)}</td><td class="num">${value}</td><td class="num">${fmt.num(b.txCount ?? b.transactions ?? b.transactionCount ?? 0)}</td><td>${b.blockTime || b.time ? fmt.timeAgo(b.blockTime || b.time) : '—'}</td></tr>`;
+                        return `<tr><td class="mono"><a href="${blockLink(b.slot)}">${fmt.slot(b.slot)}</a></td><td class="num">${value}</td><td class="num">${fmt.num(b.txCount ?? b.transactions ?? b.transactionCount ?? 0)}</td><td>${b.blockTime || b.time ? fmt.timeAgo(b.blockTime || b.time) : '—'}</td></tr>`;
                       })
                       .join('')}</tbody></table></div>`
                   : '<div class="empty">No recent blocks.</div>'
@@ -117,7 +142,7 @@
                         if (!sig) return '';
                         const st = statusBits(t);
                         const isPq = Boolean(t.isPostQuantum) || isV2TxId(sig);
-                        return `<tr><td><a class="mono tiny" href="${txLink(sig)}">${escapeHtml(fmt.shortSig(sig, 8, 8))}</a>${isPq ? ' <span class="badge badge-pq">V2</span>' : ''}</td><td><span class="badge ${st.failed ? 'badge-danger' : 'badge-soft-mint'}">${escapeHtml(st.label)}</span></td><td class="num">${fmt.slot(t.slot)}</td><td>${t.blockTime || t.time || t.timestamp ? fmt.timeAgo(t.blockTime || t.time || t.timestamp) : '—'}</td></tr>`;
+                        return `<tr><td><a class="mono tiny" href="${txLink(sig)}">${escapeHtml(fmt.shortSig(sig, 8, 8))}</a>${isPq ? ' <span class="badge badge-pq">V2</span>' : ''}</td><td><span class="badge ${st.failed ? 'badge-danger' : 'badge-soft-mint'}">${escapeHtml(st.label)}</span></td><td class="num">${t.slot != null ? `<a class="mono" href="${blockLink(t.slot)}">${fmt.slot(t.slot)}</a>` : '—'}</td><td>${t.blockTime || t.time || t.timestamp ? fmt.timeAgo(t.blockTime || t.time || t.timestamp) : '—'}</td></tr>`;
                       })
                       .join('')}</tbody></table></div>`
                   : '<div class="empty">No recent transactions.</div>'
@@ -128,6 +153,7 @@
       } catch (err) {
         if (token !== currentToken) return;
         if (initial) {
+          destroyBlockStrip();
           content.innerHTML = errorPane(
             `${escapeHtml(err?.message || 'Explorer feed unavailable.')}<div class="actions"><button type="button" class="button btn-sm" id="explorerRetry">Retry</button></div>`
           );
@@ -137,7 +163,7 @@
       }
     };
     await load(true);
-    refreshTimer = setInterval(() => { if (!document.hidden) load(false); }, 5000);
+    if (token === currentToken) refreshTimer = setInterval(() => { if (!document.hidden) load(false); }, 5000);
   }
 
   function base64ToBytes(b64) {
@@ -288,13 +314,21 @@
         </div>
       </div>`;
 
+      const cellsMap = $('txPqCells');
+      cellsMap?.addEventListener('animationend', (event) => {
+        const cell = event.target;
+        if (cell instanceof HTMLElement && cell.classList.contains('is-sweep')) cell.classList.remove('is-sweep');
+      });
+
       const renderCells = (sigBytes) => {
         const map = $('txPqCells');
         if (!map) return;
         const frag = document.createDocumentFragment();
         for (let i = 0; i < sigBytes.length; i += 1) {
           const el = document.createElement('span');
-          el.className = `pq-cell ${byteCellClass(sigBytes[i])}${flipped && i === FLIP_BYTE ? ' is-flipped' : ''}`;
+          const isTamperedByte = flipped && i === FLIP_BYTE;
+          el.className = `pq-cell ${byteCellClass(sigBytes[i])}${isTamperedByte ? ' is-flipped' : ''}${isTamperedByte ? ' is-tamper-flash' : flipped ? '' : ' is-sweep'}`;
+          el.style.setProperty('--sweep-delay', `${(i % 55) * 9}ms`);
           frag.appendChild(el);
         }
         map.replaceChildren(frag);
@@ -332,6 +366,7 @@
 
   async function renderTx(sig) {
     clearTimer();
+    destroyBlockStrip();
     const token = ++currentToken;
     if (!isValidSignature(sig)) {
       content.innerHTML = errorPane('Invalid transaction signature. <a href="/explorer">Back to explorer</a>');
@@ -384,7 +419,7 @@
             <div class="kv-grid">
               <div><dt>Status</dt><dd><span class="badge ${st.failed ? 'badge-danger' : 'badge-soft-mint'}">${escapeHtml(st.label)}</span></dd></div>
               <div><dt>Version</dt><dd>${isPq ? '<span class="badge badge-pq">ML-DSA-44 · V2</span>' : 'Legacy · Ed25519'}</dd></div>
-              <div><dt>Slot</dt><dd class="mono">${fmt.slot(data.slot)}</dd></div>
+              <div><dt>Slot</dt><dd class="mono">${data.slot != null ? `<a href="${blockLink(data.slot)}">${fmt.slot(data.slot)}</a>` : '—'}</dd></div>
               <div><dt>Block time</dt><dd>${data.blockTime || data.time ? fmt.time(data.blockTime || data.time) : '—'}</dd></div>
               <div><dt>Fee</dt><dd class="mono">${fee !== undefined ? `${fmt.lamports(fee, { maxFrac: 9 })} PQSOL (${fmt.num(fee)} lamports)` : '—'}</dd></div>
             </div>
@@ -414,8 +449,323 @@
     }
   }
 
+  const KNOWN_PROGRAMS = Object.freeze({
+    '11111111111111111111111111111111': 'System Program',
+    TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: 'SPL Token',
+    ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL: 'Associated Token',
+    ComputeBudget111111111111111111111111111111: 'Compute Budget',
+    MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr: 'Memo Program',
+    '6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS': 'edge-escrow (Cadence)',
+    Vote111111111111111111111111111111111111111: 'Vote Program',
+  });
+
+  function programLabel(id) {
+    const s = String(id || '');
+    return KNOWN_PROGRAMS[s] || fmt.shortAddr(s, 6, 6);
+  }
+
+  function copyIconBtn(value, label) {
+    return `<button type="button" class="sol-copy-icon" data-copy="${escapeHtml(value)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg></button>`;
+  }
+
+  async function renderBlock(slotStr) {
+    clearTimer();
+    destroyBlockStrip();
+    const token = ++currentToken;
+    if (!/^\d{1,12}$/.test(String(slotStr || ''))) {
+      content.innerHTML = errorPane('Invalid slot number. <a href="/explorer">Back to explorer</a>');
+      return;
+    }
+    const slotNum = Number(slotStr);
+    content.innerHTML = loadingPane(`Loading block #${fmt.slot(slotNum)}…`);
+    try {
+      const data = await apiGet(`/api/explorer/block/${encodeURIComponent(slotStr)}`);
+      if (token !== currentToken) return;
+      document.title = `Block ${fmt.slot(data.slot)} · PQSOL Explorer`;
+      const txs = Array.isArray(data.transactions) ? data.transactions : [];
+      const rewards = Array.isArray(data.rewards) ? data.rewards : [];
+      const programs = Array.isArray(data.programs) ? data.programs : [];
+      const activeSlots = Array.isArray(data.activeSlots) ? data.activeSlots : [];
+      const prevSlot = data.parentSlot != null ? Number(data.parentSlot) : slotNum > 0 ? slotNum - 1 : null;
+      const nextSlot = slotNum + 1;
+      const totalTx = Number(data.transactionCount ?? txs.length);
+      const okCount = Number(data.successCount ?? txs.filter((t) => t.status !== 'failed' && !t.err).length);
+      const failCount = Number(data.failedCount ?? Math.max(0, totalTx - okCount));
+      const v2Count = Number(data.v2Count ?? txs.filter((t) => t.isPostQuantum || isV2TxId(t.signature)).length);
+      const totalFee = data.totalFeeLamports ?? 0;
+      const totalReward = data.totalRewardLamports ?? 0;
+      const totalCu = Number(data.totalComputeUnits ?? 0);
+      const maxBlockCu = 48_000_000;
+      const cuPct = Math.min(100, (totalCu / maxBlockCu) * 100);
+      const slotsPerEpoch = Number(data.slotsPerEpoch || 8192);
+      const epochPct = data.slotInEpoch != null ? Math.min(100, (Number(data.slotInEpoch) / slotsPerEpoch) * 100) : 0;
+
+      const statePill = data.future
+        ? '<span class="badge badge-warn">Not produced yet</span>'
+        : data.pruned
+          ? '<span class="badge badge-neutral">Pruned from hot ledger</span>'
+          : data.skipped
+            ? '<span class="badge badge-neutral">Skipped slot</span>'
+            : '<span class="badge badge-soft-mint">Finalized</span>';
+
+      const tsSec = typeof data.blockTime === 'number' ? data.blockTime : null;
+      const tsViews = tsSec
+        ? [
+            `${fmt.timeAgo(tsSec)}  |  ${new Date(tsSec * 1000).toISOString().replace('T', ' ').replace('.000Z', ' +UTC')}`,
+            `${fmt.time(tsSec)} (Local)`,
+            `Unix ${tsSec}`,
+          ]
+        : ['—'];
+
+      const jumpHtml = activeSlots.length
+        ? `<div class="sol-empty-jumps"><span class="mono tiny">Recent blocks with txs:</span>${activeSlots
+            .map((a) => `<a class="sol-jump-link" href="${blockLink(a.slot)}">#${fmt.slot(a.slot)}<span>${a.count} ${a.v2 ? 'V2' : 'tx'}</span></a>`)
+            .join('')}</div>`
+        : '';
+
+      const emptyMsg = data.future
+        ? `Slot #${fmt.slot(slotNum)} has not been produced yet${data.currentSlot != null ? ` (head is #${fmt.slot(data.currentSlot)})` : ''}.`
+        : data.pruned
+          ? `Slot #${fmt.slot(slotNum)} has aged past the validator’s ~10,000-slot hot RocksDB window.`
+          : data.skipped
+            ? `No block produced at slot #${fmt.slot(slotNum)} (leader skipped).`
+            : `No transactions in block #${fmt.slot(slotNum)} (200 ms empty slot).`;
+
+      const emptyTxHtml = `<div class="sol-empty-bar"><span>${escapeHtml(emptyMsg)}</span>${jumpHtml}</div>`;
+
+      const progChipsHtml = programs.length
+        ? programs
+            .slice(0, 6)
+            .map((p) => `<a class="sol-prog-chip" href="${addressLink(p.programId)}">${escapeHtml(programLabel(p.programId))}<span>×${p.invocations}</span></a>`)
+            .join('')
+        : '<span class="muted">None</span>';
+
+      content.innerHTML = `
+        <div class="sol-split">
+          <section class="sol-sheet" aria-label="Block overview">
+            <div class="sol-sheet-head">
+              <h2>Overview</h2>
+              <div class="row">${statePill}${v2Count > 0 ? `<span class="badge badge-pq">${v2Count} V2 ML-DSA-44</span>` : ''}</div>
+            </div>
+            <dl class="sol-kv">
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10"/></svg>Block</dt>
+                <dd>
+                  <span class="sol-block-num">${fmt.slot(data.slot)}</span>
+                  <span class="sol-stepper" aria-label="Step adjacent blocks">
+                    ${prevSlot !== null ? `<a href="${blockLink(prevSlot)}" title="Previous block #${fmt.slot(prevSlot)}">‹</a>` : ''}
+                    <a href="${blockLink(nextSlot)}" title="Next block #${fmt.slot(nextSlot)}">›</a>
+                  </span>
+                  ${copyIconBtn(String(data.slot), `Copy block ${data.slot}`)}
+                </dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Timestamp</dt>
+                <dd>${
+                  tsSec
+                    ? `<button type="button" class="sol-ts-btn" id="blkTsToggle" data-ts-idx="0" title="Click to switch UTC / Local / Unix">${escapeHtml(tsViews[0])}</button>`
+                    : '<span class="muted">—</span>'
+                }</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3 6 21M18 3l-4 18M3 9h19M2 15h19"/></svg>Block Hash</dt>
+                <dd>${data.blockhash ? `<span class="sol-hash">${escapeHtml(data.blockhash)}</span>${copyIconBtn(data.blockhash, 'Copy block hash')}` : '<span class="muted">—</span>'}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>Previous Hash</dt>
+                <dd>${data.previousBlockhash ? `<span class="sol-hash">${escapeHtml(data.previousBlockhash)}</span>${copyIconBtn(data.previousBlockhash, 'Copy previous block hash')}` : '<span class="muted">—</span>'}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 5-6 8-6s6.5 2 8 6"/></svg>Leader</dt>
+                <dd>${data.leader ? `<a class="sol-hash" href="${addressLink(data.leader)}">${escapeHtml(data.leader)}</a>${copyIconBtn(data.leader, 'Copy leader address')}` : '<span class="muted">Unavailable</span>'}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M9 10.5h4.5a1.5 1.5 0 0 1 0 3H9"/></svg>Reward</dt>
+                <dd><span class="mono">${fmt.lamports(totalReward, { maxFrac: 9 })} PQSOL</span><span class="muted tiny">(${fmt.num(totalReward)} lamports · 0% inflation)</span></dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Epoch</dt>
+                <dd class="sol-epoch-bar">
+                  <span class="mono">Epoch ${data.epoch != null ? fmt.num(data.epoch) : '—'}</span>
+                  <span class="sol-mini-track" aria-hidden="true"><i style="width:${epochPct.toFixed(1)}%"></i></span>
+                  <span class="mono tiny muted">${data.slotInEpoch != null ? `${fmt.slot(data.slotInEpoch)} / ${fmt.slot(slotsPerEpoch)} (${epochPct.toFixed(1)}%)` : ''}</span>
+                </dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="sol-sheet" aria-label="Block summary">
+            <div class="sol-sheet-head">
+              <h2>Summary</h2>
+              <span class="mono tiny muted">Agave 5 · 200ms</span>
+            </div>
+            <dl class="sol-kv">
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Transactions</dt>
+                <dd>
+                  <span class="sol-pill">Total ${fmt.num(totalTx)}</span>
+                  <span class="sol-pill is-ok">Success ${fmt.num(okCount)}</span>
+                  <span class="sol-pill${failCount > 0 ? ' is-err' : ''}">Failed ${fmt.num(failCount)}</span>
+                </dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-4z"/></svg>Post-Quantum</dt>
+                <dd>
+                  <span class="sol-pill is-pq">V2 ML-DSA-44 ${fmt.num(v2Count)}</span>
+                  <span class="mono tiny muted">${totalTx ? `${Math.round((v2Count / totalTx) * 100)}% of block` : 'SIMD-0759 active'}</span>
+                </dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>Total Fees</dt>
+                <dd><span class="mono">${fmt.lamports(totalFee, { maxFrac: 9 })} PQSOL</span><span class="muted tiny">(${fmt.num(totalFee)} lamports)</span></dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16"/><path d="M9 9h6v6H9z"/></svg>Compute Units</dt>
+                <dd class="sol-epoch-bar">
+                  <span class="mono">${fmt.num(totalCu)}</span>
+                  <span class="sol-mini-track" aria-hidden="true"><i style="width:${Math.max(totalCu > 0 ? 2 : 0, cuPct).toFixed(1)}%"></i></span>
+                  <span class="mono tiny muted">/ 48M CU (${cuPct.toFixed(2)}%)</span>
+                </dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>Parent Slot</dt>
+                <dd>${data.parentSlot != null ? `<a class="mono" href="${blockLink(data.parentSlot)}">#${fmt.slot(data.parentSlot)}</a>` : '<span class="muted">—</span>'}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/></svg>Block Height</dt>
+                <dd class="mono">${data.blockHeight != null ? fmt.slot(data.blockHeight) : '—'}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>Programs</dt>
+                <dd>${progChipsHtml}</dd>
+              </div>
+            </dl>
+          </section>
+        </div>
+
+        <section class="sol-sheet" aria-label="Block activity">
+          <div class="sol-tabs-bar">
+            <div class="sol-tabs" role="tablist" aria-label="Block activity tabs" id="blkTabs">
+              <button type="button" class="sol-tab" role="tab" data-blk-tab="txs" aria-selected="true">Transactions <span class="sol-tab-count">${txs.length}</span></button>
+              <button type="button" class="sol-tab" role="tab" data-blk-tab="rewards" aria-selected="false">Rewards <span class="sol-tab-count">${rewards.length}</span></button>
+              <button type="button" class="sol-tab" role="tab" data-blk-tab="programs" aria-selected="false">Programs <span class="sol-tab-count">${programs.length}</span></button>
+            </div>
+            <div class="sol-filters" id="blkTxFilters" role="group" aria-label="Filter block transactions">
+              <button type="button" class="sol-filter" data-tx-filter="all" aria-pressed="true">All (${txs.length})</button>
+              <button type="button" class="sol-filter" data-tx-filter="ok" aria-pressed="false">Success (${okCount})</button>
+              <button type="button" class="sol-filter" data-tx-filter="failed" aria-pressed="false">Failed (${failCount})</button>
+              <button type="button" class="sol-filter" data-tx-filter="v2" aria-pressed="false">V2 ML-DSA-44 (${v2Count})</button>
+            </div>
+          </div>
+          <div class="sol-tab-body" id="blkTabPanel"></div>
+        </section>`;
+
+      let activeTab = 'txs';
+      let activeFilter = 'all';
+
+      function renderTabPanel() {
+        const panel = $('blkTabPanel');
+        const filterBar = $('blkTxFilters');
+        if (!panel) return;
+        if (filterBar) filterBar.hidden = activeTab !== 'txs';
+
+        if (activeTab === 'txs') {
+          const rows = txs.filter((t) => {
+            const failed = t.status === 'failed' || Boolean(t.err);
+            const isPq = Boolean(t.isPostQuantum) || isV2TxId(t.signature);
+            if (activeFilter === 'ok') return !failed;
+            if (activeFilter === 'failed') return failed;
+            if (activeFilter === 'v2') return isPq;
+            return true;
+          });
+          if (!rows.length) {
+            panel.innerHTML = txs.length ? '<div class="empty">No transactions match this filter.</div>' : emptyTxHtml;
+            return;
+          }
+          panel.innerHTML = `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th>Signature</th><th>Block</th><th>Instructions</th><th>By</th><th class="num">Compute</th><th class="num">Fee (PQSOL)</th></tr></thead><tbody>${rows
+            .map((t) => {
+              const sig = t.signature || '';
+              const isPq = Boolean(t.isPostQuantum) || isV2TxId(sig);
+              const failed = t.status === 'failed' || Boolean(t.err);
+              const fee = t.feeLamports != null ? fmt.lamports(t.feeLamports, { maxFrac: 6 }) : '—';
+              const cu = t.computeUnits != null ? `${fmt.num(t.computeUnits)} CU` : '—';
+              const progs = Array.isArray(t.programs) && t.programs.length
+                ? t.programs.slice(0, 2).map((p) => `<a class="sol-prog-chip" href="${addressLink(p)}">${escapeHtml(programLabel(p))}</a>`).join(' ')
+                : t.instructionCount ? `<span class="mono tiny muted">${t.instructionCount} ix</span>` : '<span class="muted">—</span>';
+              return `<tr>
+                <td><i class="sol-status-dot${failed ? ' is-err' : ''}" title="${failed ? 'Failed' : 'Success'}"></i><a class="mono tiny" href="${txLink(sig)}">${escapeHtml(fmt.shortSig(sig, 10, 10))}</a>${isPq ? ' <span class="badge badge-pq">V2</span>' : ''}</td>
+                <td class="mono tiny">${fmt.slot(data.slot)}</td>
+                <td>${progs}</td>
+                <td>${t.signer ? `<a class="mono tiny" href="${addressLink(t.signer)}">${escapeHtml(fmt.shortAddr(t.signer, 6, 6))}</a>` : '—'}</td>
+                <td class="num mono tiny">${escapeHtml(cu)}</td>
+                <td class="num mono tiny">${escapeHtml(fee)}</td>
+              </tr>`;
+            })
+            .join('')}</tbody></table></div>`;
+          return;
+        }
+
+        if (activeTab === 'rewards') {
+          if (!rewards.length) {
+            panel.innerHTML = '<div class="sol-empty-bar"><span>No validator rewards recorded in this slot. PQSOL runs with 0% inflation; fee rewards appear in blocks containing transactions.</span></div>';
+            return;
+          }
+          panel.innerHTML = `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th>Recipient</th><th>Type</th><th class="num">Reward (PQSOL)</th><th class="num">Post balance</th></tr></thead><tbody>${rewards
+            .map((r) => `<tr>
+              <td>${r.pubkey ? `<a class="mono tiny" href="${addressLink(r.pubkey)}">${escapeHtml(fmt.shortAddr(r.pubkey, 8, 8))}</a>` : '—'}</td>
+              <td><span class="badge badge-neutral">${escapeHtml(r.rewardType || 'Fee')}</span></td>
+              <td class="num mono">${fmt.lamports(r.lamports, { maxFrac: 9 })}</td>
+              <td class="num mono">${r.postBalance != null ? `${fmt.lamports(r.postBalance, { maxFrac: 4 })} PQSOL` : '—'}</td>
+            </tr>`)
+            .join('')}</tbody></table></div>`;
+          return;
+        }
+
+        if (!programs.length) {
+          panel.innerHTML = '<div class="sol-empty-bar"><span>No program invocations recorded in this block.</span></div>';
+          return;
+        }
+        panel.innerHTML = `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th>Program</th><th>Address</th><th class="num">Invocations</th></tr></thead><tbody>${programs
+          .map((p) => `<tr>
+            <td><strong>${escapeHtml(programLabel(p.programId))}</strong></td>
+            <td><a class="mono tiny" href="${addressLink(p.programId)}">${escapeHtml(p.programId)}</a></td>
+            <td class="num mono">${fmt.num(p.invocations)}</td>
+          </tr>`)
+          .join('')}</tbody></table></div>`;
+      }
+
+      const tsBtn = $('blkTsToggle');
+      if (tsBtn && tsViews.length > 1) {
+        tsBtn.addEventListener('click', () => {
+          const next = (Number(tsBtn.dataset.tsIdx || 0) + 1) % tsViews.length;
+          tsBtn.dataset.tsIdx = String(next);
+          tsBtn.textContent = tsViews[next];
+        });
+      }
+      $('blkTabs')?.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-blk-tab]');
+        if (!btn) return;
+        activeTab = btn.dataset.blkTab;
+        $('blkTabs').querySelectorAll('[data-blk-tab]').forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
+        renderTabPanel();
+      });
+      $('blkTxFilters')?.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-tx-filter]');
+        if (!btn) return;
+        activeFilter = btn.dataset.txFilter;
+        $('blkTxFilters').querySelectorAll('[data-tx-filter]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+        renderTabPanel();
+      });
+      renderTabPanel();
+    } catch (err) {
+      if (token !== currentToken) return;
+      content.innerHTML = errorPane(`${escapeHtml(err?.message || 'Could not load block.')} <a href="/explorer">Back to explorer</a>`);
+    }
+  }
+
   async function renderAddress(addr) {
     clearTimer();
+    destroyBlockStrip();
     const token = ++currentToken;
     if (!isValidAddress(addr)) {
       content.innerHTML = errorPane('Invalid address. <a href="/explorer">Back to explorer</a>');
@@ -503,9 +853,31 @@
     refreshTimer = null;
   }
   async function renderRoute() {
+    destroyBlockStrip();
     const route = parseRoute();
+    const isDetail = route.view !== 'home';
+    document.body.classList.toggle('is-explorer-detail', isDetail);
+    const bar = $('explorerDetailBar');
+    if (bar) {
+      bar.hidden = false;
+      bar.classList.toggle('is-detail', isDetail);
+    }
+    const crumb = $('explorerDetailCrumb');
+    if (crumb) {
+      crumb.textContent =
+        route.view === 'block'
+          ? 'Block Details'
+          : route.view === 'tx'
+            ? 'Transaction Details'
+            : route.view === 'address'
+              ? 'Account Details'
+              : 'Explorer';
+    }
     $('explorerSearchError').hidden = true;
-    if (route.view === 'tx') {
+    if (route.view === 'block') {
+      $('explorerSearchInput').value = route.value;
+      await renderBlock(route.value);
+    } else if (route.view === 'tx') {
       $('explorerSearchInput').value = route.value;
       await renderTx(route.value);
     } else if (route.view === 'address') {
@@ -524,16 +896,18 @@
     errEl.hidden = true;
     if (!value) {
       errEl.hidden = false;
-      errEl.textContent = 'Enter a transaction signature or address.';
+      errEl.textContent = 'Enter a transaction signature, address, or slot number.';
       return;
     }
-    if (isValidSignature(value)) {
+    if (/^\d{1,12}$/.test(value)) {
+      navigate(blockLink(value));
+    } else if (isValidSignature(value)) {
       navigate(`/explorer/tx/${encodeURIComponent(value)}`);
     } else if (isValidAddress(value)) {
       navigate(`/explorer/address/${encodeURIComponent(value)}`);
     } else {
       errEl.hidden = false;
-      errEl.textContent = 'That does not look like a valid Solana signature, ML-DSA-44 V2 tx ID or address.';
+      errEl.textContent = 'That does not look like a valid Solana signature, ML-DSA-44 V2 tx ID, address, or slot number.';
     }
   });
   window.addEventListener('popstate', () => renderRoute());

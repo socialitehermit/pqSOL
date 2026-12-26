@@ -35,7 +35,71 @@
     directoryError: '',
     summarySeq: 0,
     lastRefreshRequest: 0,
+    activeHop: 0,
   };
+
+  function renderSchedHopMap() {
+    const nodesHost = $('schedHopNodes');
+    const detailEl = $('schedHopDetail');
+    if (!nodesHost || !detailEl) return;
+    const progShort = fmt.shortAddr(state.programId, 6, 6);
+    const slotText = state.currentSlot != null ? `slot #${fmt.slot(state.currentSlot)}` : 'live L1 clock';
+    const hops = [
+      {
+        title: 'PQ Wallet',
+        detail: `Your ML-DSA-44 or Ed25519 wallet signs a single CreateSchedule instruction targeting <code>${escapeHtml(progShort)}</code>. Conditions and cancellability are locked immutably at creation.`,
+      },
+      {
+        title: 'Escrow PDA',
+        detail: `<code>edge-escrow</code> initializes a 188-byte <code>EDGESC01</code> metadata PDA and moves your exact native $PQSOL amount into a separate system-owned vault PDA so rent and principal never mix.`,
+      },
+      {
+        title: 'Agave 5 Clock',
+        detail: `Every claim verifies on-chain Unix time, Agave 5 slot height (currently ${escapeHtml(slotText)}), and optional recipient minimum balance directly against live L1 sysvars.`,
+      },
+      {
+        title: 'Claim Release',
+        detail: `Once every condition holds, any wallet or keeper can crank Claim to release funds straight to the recipient. If marked Cancellable, only the original sender can cancel before claim.`,
+      },
+    ];
+    const active = Math.max(0, Math.min(hops.length - 1, state.activeHop));
+    state.activeHop = active;
+    nodesHost.querySelectorAll('[data-hop]').forEach((btn) => {
+      const isAct = Number(btn.dataset.hop) === active;
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-pressed', String(isAct));
+    });
+    detailEl.innerHTML = `<strong>Hop 0${active + 1} · ${escapeHtml(hops[active].title)}:</strong> ${hops[active].detail}`;
+  }
+
+  function resetSchedRail() {
+    const rail = $('schedSettleRail');
+    if (!rail) return;
+    const defs = ['Derive PDAs', 'Wallet approval', '200 ms slot', 'Escrow live'];
+    rail.querySelectorAll('.settle-step').forEach((el, i) => {
+      el.classList.remove('is-active', 'is-done', 'is-error');
+      const s = el.querySelector('small');
+      if (s && defs[i]) s.textContent = defs[i];
+    });
+  }
+
+  function setSchedRailStep(index, status, note) {
+    const rail = $('schedSettleRail');
+    if (!rail) return;
+    rail.querySelectorAll('.settle-step').forEach((el, i) => {
+      if (i < index && status !== 'error') {
+        el.classList.remove('is-active', 'is-error');
+        el.classList.add('is-done');
+      } else if (i === index) {
+        el.classList.remove('is-active', 'is-done', 'is-error');
+        if (status === 'active') el.classList.add('is-active');
+        else if (status === 'done') el.classList.add('is-done');
+        else if (status === 'error') el.classList.add('is-error');
+        const s = el.querySelector('small');
+        if (s && note) s.textContent = note;
+      }
+    });
+  }
 
   function showError(message) {
     const el = $('scheduleError');
@@ -617,6 +681,8 @@
     const btn = $('scheduleSubmit');
     btn.disabled = true;
     btn.textContent = 'Preparing CreateSchedule transaction…';
+    resetSchedRail();
+    setSchedRailStep(0, 'active', 'Deriving PDAs…');
     try {
       const sdk = await ensureSdk();
       const { escrowPda, vaultPda } = derivePdasSync(sdk, state.programId, active.address, state.scheduleId);
@@ -637,8 +703,13 @@
         [SYSTEM_PROGRAM, false, false],
       ], data);
       const tx = await buildTx(sdk, active.address, [ix]);
+      setSchedRailStep(0, 'done', fmt.shortAddr(escrowPda, 4, 4));
+      setSchedRailStep(1, 'active', 'Awaiting wallet');
       btn.textContent = 'Approve in PQSOL wallet…';
       const sent = await W.signAndSendEdgenet(tx, { waitFor: 'confirmed', timeoutMs: 45000 });
+      setSchedRailStep(1, 'done', 'Signed');
+      setSchedRailStep(2, 'done', 'Confirmed');
+      setSchedRailStep(3, 'done', 'Escrow locked');
       state.known.add(escrowPda);
       saveKnown();
       $('scheduleResult').hidden = false;
@@ -661,6 +732,8 @@
       await refreshSchedules({ silent: true });
       Edge.refreshHeaderBalance();
     } catch (err) {
+      const activeStep = $('schedSettleRail')?.querySelector('.settle-step.is-active');
+      if (activeStep) setSchedRailStep(Number(activeStep.dataset.step || 0), 'error', 'Stopped');
       const message = String(err?.message || '');
       const logs = Array.isArray(err?.logs) ? err.logs : [];
       if (message.includes('AlreadyInitialized') || message.includes('6211') || logs.some((l) => String(l).includes('AlreadyInitialized'))) {
@@ -792,6 +865,12 @@
   });
   $('refreshSchedules').addEventListener('click', () => refreshSchedules());
   $('refreshSide').addEventListener('click', () => refreshSchedules({ silent: true }));
+  $('schedHopNodes')?.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-hop]');
+    if (!btn) return;
+    state.activeHop = Number(btn.dataset.hop) || 0;
+    renderSchedHopMap();
+  });
   window.addEventListener('edgewallet:change', () => {
     renderWallet();
     renderSummary();
@@ -845,7 +924,9 @@
     try { await W.ready(); } catch {}
     renderWallet();
     renderSummary();
+    renderSchedHopMap();
     await refreshSchedules();
+    renderSchedHopMap();
     setInterval(tickCountdowns, 1000);
     setInterval(pollSlot, 2000);
     setInterval(() => {

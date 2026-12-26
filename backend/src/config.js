@@ -85,7 +85,7 @@ export const EDGENET_SHRED_VERSION = (() => {
   const raw = text(process.env.EDGENET_SHRED_VERSION);
   if (raw && /^\d+$/.test(raw)) return Number(raw);
   try {
-    const infoPath = text(process.env.GENESIS_INFO_PATH) || "/var/lib/pqsol/genesis-info.json";
+    const infoPath = text(process.env.GENESIS_INFO_PATH) || "/var/lib/edgenet-l1/genesis-info.json";
     const info = JSON.parse(fs.readFileSync(infoPath, "utf8"));
     if (Number.isSafeInteger(info?.shredVersion) && info.shredVersion > 0) {
       return info.shredVersion;

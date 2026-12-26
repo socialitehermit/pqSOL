@@ -142,7 +142,7 @@
     if (flipBtn) flipBtn.addEventListener('click', () => toggleFlip());
   }
 
-  function renderPqMap() {
+  function renderPqMap(sweep = true) {
     const host = document.getElementById('pqSigMap');
     if (!host) return;
     const sig = state.signature;
@@ -152,8 +152,12 @@
     }
     let html = '';
     for (let i = 0; i < sig.length; i++) {
-      const cls = state.flipped && i === FLIP_BYTE ? 'is-flipped' : toneForByte(sig[i]);
-      html += `<span class="pq-cell ${cls}"></span>`;
+      if (state.flipped && i === FLIP_BYTE) {
+        html += `<span class="pq-cell is-flipped is-tamper-flash"></span>`;
+      } else {
+        const delay = (i % 44) * 9;
+        html += `<span class="pq-cell ${toneForByte(sig[i])}${sweep && !state.flipped ? ' is-sweep' : ''}"${sweep && !state.flipped ? ` style="--sweep-delay:${delay}ms"` : ''}></span>`;
+      }
     }
     host.innerHTML = html;
   }
@@ -313,7 +317,7 @@
       if (txidEl) txidEl.textContent = built.txid;
       if (bhEl) bhEl.textContent = `${blockhash.slice(0, 12)}… (${live ? 'live RPC' : 'local demo'})`;
 
-      renderPqMap();
+      renderPqMap(true);
       renderEdMap();
       setVerdict(verified, verifyMs);
       if (flipBtn) {
@@ -357,7 +361,7 @@
     const verifyMs = performance.now() - t0;
     const flipBtn = document.getElementById('pqFlipBtn');
     if (flipBtn) flipBtn.textContent = state.flipped ? 'Restore' : 'Flip 1 bit';
-    renderPqMap();
+    renderPqMap(!state.flipped);
     setVerdict(verified, verifyMs);
   }
 

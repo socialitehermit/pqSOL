@@ -29,9 +29,9 @@
     lamportsPerEdge: 1_000_000_000n,
     splRawPerEdge: 1_000_000n,
     lamportsPerSplRaw: 1000n,
-    minBridgeLamports: 10_000_000_000n,
-    minBridgeSplRaw: 10_000_000n,
-    minBridgeEdge: '10',
+    minBridgeLamports: 1_000_000_000n,
+    minBridgeSplRaw: 1_000_000n,
+    minBridgeEdge: '1',
     totalTwinSupplyEdge: '1000000000',
     totalTwinSupplySplRaw: 1_000_000_000_000_000n,
     totalTokenSupplyRaw: 1_000_000_000_000_000n,
@@ -40,7 +40,7 @@
     defaultBurnShareBps: 8000n,
     defaultLaunchFeeLamports: 1_000_000_000_000n,
     defaultGraduationEdgeLamports: 500_000_000_000_000n,
-    defaultVirtualEdgeLamports: 150_000_000_000_000n,
+    defaultVirtualEdgeLamports: 176_437_000_000_000n,
   });
 
   const SEEDS = Object.freeze({
@@ -1141,7 +1141,7 @@
   async function buildReturnToMainnetTx(options = {}) {
     const { amountLamports, mainnetRecipient, feePayer, bridgeProgramId } = options;
     const amount = toU64(amountLamports, 'amountLamports');
-    if (amount < EDGE.minBridgeLamports) throw new Error('Minimum bridge amount is 10 PQSOL.');
+    if (amount < EDGE.minBridgeLamports) throw new Error('Minimum bridge amount is 1 PQSOL.');
     if (amount % EDGE.lamportsPerSplRaw !== 0n) throw new Error('Amount must be a multiple of 0.000001 PQSOL (1 SPL raw unit).');
     if (!isValidAddress(mainnetRecipient)) throw new Error('Invalid Solana Mainnet recipient address.');
     if (!isValidAddress(feePayer)) throw new Error('Connect a PQSOL wallet first.');
@@ -1538,6 +1538,7 @@
     { key: 'ecosystem', href: '/ecosystem', label: 'Ecosystem' },
     { key: 'launchpad', href: '/launchpad', label: 'Launchpad' },
     { key: 'bridge', href: '/bridge', label: 'Bridge' },
+    { key: 'names', href: '/names', label: '.pq Names' },
     { key: 'explorer', href: '/explorer', label: 'Explorer' },
     { key: 'network', href: '/network', label: 'Network' },
     { key: 'docs', href: '/docs', label: 'Docs' },
@@ -1838,8 +1839,9 @@
     const SLIDE_MS = 560;
     const EASE = 'cubic-bezier(0.2, 0.7, 0.2, 1)';
     const VISUAL_INTERVAL_MS = Number(options.visualIntervalMs) || 650;
+    const shellClass = options.hero ? 'pq-strip-shell is-hero' : 'pq-strip-shell';
 
-    host.innerHTML = `<section class="pq-strip-shell" aria-label="${escapeHtml(title)}">
+    host.innerHTML = `<section class="${shellClass}" aria-label="${escapeHtml(title)}">
   <div class="pq-strip-head">
     <span class="pq-strip-title"><i class="pq-strip-dot" aria-hidden="true"></i>${escapeHtml(title)}</span>
     <span class="pq-strip-summary" data-strip-summary>Connecting to Agave 5…</span>
@@ -2087,6 +2089,7 @@
       <a href="/ecosystem">Ecosystem</a>
       <a href="/launchpad">Launchpad</a>
       <a href="/bridge">Bridge</a>
+      <a href="/names">.pq Names</a>
       <a href="/schedules">Schedules</a>
       <a href="/wallet">Wallet</a>
       <a href="/explorer">Explorer</a>
@@ -2794,9 +2797,9 @@
     extractConfig: (apiConfig) => ({
       tradeFeeBps: BigInt(pickBigInt(apiConfig, ['tradeFeeBps'], EDGE.defaultTradeFeeBps)),
       burnShareBps: BigInt(pickBigInt(apiConfig, ['burnShareBps'], EDGE.defaultBurnShareBps)),
-      launchFeeLamports: toUnitsLenient(apiConfig?.launchFeeEdge ?? 1000, 9) ?? EDGE.defaultLaunchFeeLamports,
-      graduationEdgeLamports: toUnitsLenient(apiConfig?.graduationEdge ?? 50_000, 9) ?? EDGE.defaultGraduationEdgeLamports,
-      virtualEdgeLamports: toUnitsLenient(apiConfig?.virtualEdgeEdge ?? 15_000, 9) ?? EDGE.defaultVirtualEdgeLamports,
+      launchFeeLamports: toUnitsLenient(apiConfig?.launchFeeEdge, 9) ?? EDGE.defaultLaunchFeeLamports,
+      graduationEdgeLamports: toUnitsLenient(apiConfig?.graduationEdge, 9) ?? EDGE.defaultGraduationEdgeLamports,
+      virtualEdgeLamports: toUnitsLenient(apiConfig?.virtualEdgeEdge, 9) ?? EDGE.defaultVirtualEdgeLamports,
     }),
     refreshHeaderBalance: () => refreshHeaderBalance(true),
     refreshWalletPill: () => renderWalletPill(),

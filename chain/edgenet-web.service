@@ -1,0 +1,41 @@
+[Unit]
+Description=PQSOL L1 web API, frontend, and public HTTP/WS RPC proxy (127.0.0.1:3500)
+Documentation=https://pqsol.xyz/docs
+Wants=network-online.target
+After=network-online.target edgenet-validator.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=pqsol-web
+Group=pqsol-web
+WorkingDirectory=/opt/pqsol/backend
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3500
+Environment=EDGENET_RPC_URL=http://127.0.0.1:8899
+Environment=EDGENET_WS_URL=ws://127.0.0.1:8900
+Environment=DATA_DIR=/var/lib/edgenet-l1/web-data
+Environment=AUTHORITY_KEY_PATH=/var/lib/edgenet-l1/keys/authority.json
+Environment=EDGENET_COSIGNER_PUBKEY=ECAkNRRCZtLYn37ok5rWJ3eKKMHGSdf9j6UZ3rngLUjv
+EnvironmentFile=/etc/edgenet/edgenet-web.env
+ExecStartPre=/bin/sh -c 'test -f /opt/pqsol/backend/src/server.js && test -s /var/lib/edgenet-l1/keys/authority.json'
+ExecStart=/usr/local/bin/node /opt/pqsol/backend/src/server.js
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

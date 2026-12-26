@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Live end-to-end verification against Slot-0 PQSOL + pqsol-web + pqsol-cosigner.
+ * Live end-to-end proof against Slot-0 Edgenet Mainnet + edgenet-web + edgenet-cosigner.
  * Uses deployer.json (100 EDGE operational account) so the 1,000,000,000 EDGE bridge vault
  * remains 100% untouched.
  */
@@ -37,7 +37,7 @@ import {
 const WEB = process.env.WEB_URL || "http://127.0.0.1:3500";
 const RPC = process.env.EDGENET_RPC_URL || "http://127.0.0.1:8899";
 const DEPLOY = JSON.parse(fs.readFileSync("/opt/pqsol/deploy.json", "utf8"));
-const GENESIS = JSON.parse(fs.readFileSync("/var/lib/pqsol/genesis-info.json", "utf8"));
+const GENESIS = JSON.parse(fs.readFileSync("/var/lib/edgenet-l1/genesis-info.json", "utf8"));
 
 const loadKp = (p) =>
   Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(p, "utf8"))));
@@ -56,7 +56,7 @@ async function httpJson(url, opts = {}) {
 
 async function main() {
   const conn = new Connection(RPC, "confirmed");
-  const deployer = loadKp("/var/lib/pqsol/keys/deployer.json");
+  const deployer = loadKp("/var/lib/edgenet-l1/keys/deployer.json");
   const ammProgramId = new PublicKey(DEPLOY.ammProgramId);
   const bridgeProgramId = DEPLOY.bridgeProgramId;
   const bridgeVaultPda = new PublicKey(GENESIS.pdas.bridgeVault);
@@ -159,7 +159,7 @@ async function main() {
   assert.ok(ataInfo.amount > 0n, "trader must hold bought tokens");
   console.log(`   OK: atomic launch+buy sig=${launchSig}, bought=${ataInfo.amount} raw tokens`);
 
-  // Sell half the tokens back for native $PQSOL
+  // Sell half the tokens back for native $EDGE
   const sellAmount = ataInfo.amount / 2n;
   const sellIx = buildSellInstruction({
     programId: ammProgramId,
@@ -172,8 +172,8 @@ async function main() {
   const sellSig = await sendAndConfirmTransaction(conn, new Transaction().add(sellIx), [trader]);
   const burnAfter = BigInt(await conn.getBalance(burnSinkPda));
   const treasuryAfter = BigInt(await conn.getBalance(treasuryPda));
-  assert.ok(burnAfter > burnBefore, "BurnSink PDA must receive native $PQSOL burn fees");
-  assert.ok(treasuryAfter > treasuryBefore, "Treasury PDA must receive native $PQSOL treasury fees");
+  assert.ok(burnAfter > burnBefore, "BurnSink PDA must receive native $EDGE burn fees");
+  assert.ok(treasuryAfter > treasuryBefore, "Treasury PDA must receive native $EDGE treasury fees");
   console.log(
     `   OK: sell sig=${sellSig}, burned_delta=${burnAfter - burnBefore} lamports, treasury_delta=${treasuryAfter - treasuryBefore} lamports`,
   );

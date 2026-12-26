@@ -160,7 +160,7 @@ find_validator() {
     "${PQSOL_VALIDATOR_BIN:-}" \
     "$BIN_DIR/agave-validator" \
     "$(command -v agave-validator 2>/dev/null || true)" \
-    "/var/lib/pqsol/bin/agave-validator"; do
+    "/var/lib/edgenet-l1/bin/agave-validator"; do
     [[ -n $candidate && -x $candidate ]] || continue
     if "$candidate" --version 2>/dev/null | head -n 1 | grep -q "$AGAVE_VERSION"; then
       printf '%s\n' "$candidate"
@@ -176,7 +176,7 @@ find_keygen() {
     "${PQSOL_KEYGEN_BIN:-}" \
     "$BIN_DIR/solana-keygen" \
     "$(command -v solana-keygen 2>/dev/null || true)" \
-    "/var/lib/pqsol/bin/solana-keygen"; do
+    "/var/lib/edgenet-l1/bin/solana-keygen"; do
     [[ -n $candidate && -x $candidate ]] || continue
     if "$candidate" --version 2>/dev/null | head -n 1 | grep -q "$AGAVE_VERSION"; then
       printf '%s\n' "$candidate"

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Generate PQSOL Slot-0 keys, primordial accounts, ledger genesis, and genesis-info.json.
+# Generate Edgenet L1 Slot-0 keys, primordial accounts, ledger genesis, and genesis-info.json.
 #
-# Defaults (overridable with PQSOL_HOME for staging/dry runs):
-#   keys:     /var/lib/pqsol/keys
-#   ledger:   /var/lib/pqsol/ledger
-#   info:     /var/lib/pqsol/genesis-info.json
-#   binaries: /var/lib/pqsol/bin/{solana-genesis,solana-keygen}
+# Defaults (overridable with EDGENET_L1_HOME for staging/dry runs):
+#   keys:     /var/lib/edgenet-l1/keys
+#   ledger:   /var/lib/edgenet-l1/ledger
+#   info:     /var/lib/edgenet-l1/genesis-info.json
+#   binaries: /var/lib/edgenet-l1/bin/{solana-genesis,solana-keygen}
 set -euo pipefail
 
 CHAIN_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-BASE_DIR="${PQSOL_HOME:-/var/lib/pqsol}"
+BASE_DIR="${EDGENET_L1_HOME:-/var/lib/edgenet-l1}"
 KEYS_DIR="$BASE_DIR/keys"
 LEDGER_DIR="$BASE_DIR/ledger"
 INFO_FILE="$BASE_DIR/genesis-info.json"
@@ -35,8 +35,8 @@ usage() {
     cat <<'EOF'
 Usage: init-genesis.sh [--force]
 
-Generates keys under /var/lib/pqsol/keys, primordial-accounts.yml,
-the ledger at /var/lib/pqsol/ledger, and genesis-info.json.
+Generates keys under /var/lib/edgenet-l1/keys, primordial-accounts.yml,
+the ledger at /var/lib/edgenet-l1/ledger, and genesis-info.json.
 
   --force   Regenerate existing keypairs, ledger, and info file.
             Without --force, existing keypairs are kept and an existing
@@ -185,7 +185,7 @@ chmod 600 "$PRIMORDIAL_FILE"
 # --primordial-accounts-file load overwrites that same Pubkey in GenesisConfig
 # with the exact 1,000,000,000 PQSOL vault balance above. No faucet account is
 # ever added to genesis, and no extra lamports remain anywhere.
-SPL_PROG_DIR="${SPL_PROGRAMS_DIR:-/opt/agave-src/program-binaries/src/programs}"
+SPL_PROG_DIR="${SPL_PROGRAMS_DIR:-/var/lib/edgenet-archive/agave-4a6dd2f873daba301e5e67733742a0cde7295a42/program-binaries/src/programs}"
 BPF_LOADER_2="BPFLoader2111111111111111111111111111111111"
 BPF_LOADER_UPGRADEABLE="BPFLoaderUpgradeab1e11111111111111111111111"
 BRIDGE_SO="${CHAIN_DIR}/../programs/edge-bridge/target/deploy/edge-bridge.so"
