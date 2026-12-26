@@ -1333,6 +1333,10 @@ async function fetchSlotFinalized(rpc) {
 
 async function fetchTokenLargestAccounts(rpc, mintKey) {
   const mintStr = mintKey.toBase58();
+  if (typeof rpc?.getTokenLargestAccounts === "function") {
+    const res = await rpc.getTokenLargestAccounts(mintKey, "confirmed");
+    return Array.isArray(res?.value) ? res.value : Array.isArray(res) ? res : [];
+  }
   if (typeof rpc === "string" && /^https?:\/\//.test(rpc)) {
     const res = await rpcJsonCall(rpc, "getTokenLargestAccounts", [mintStr, { commitment: "confirmed" }]);
     return Array.isArray(res?.value) ? res.value : [];
@@ -1340,10 +1344,6 @@ async function fetchTokenLargestAccounts(rpc, mintKey) {
   if (typeof rpc?.rpcEndpoint === "string" && /^https?:\/\//.test(rpc.rpcEndpoint)) {
     const res = await rpcJsonCall(rpc.rpcEndpoint, "getTokenLargestAccounts", [mintStr, { commitment: "confirmed" }]);
     return Array.isArray(res?.value) ? res.value : [];
-  }
-  if (typeof rpc?.getTokenLargestAccounts === "function") {
-    const res = await rpc.getTokenLargestAccounts(mintKey, "confirmed");
-    return Array.isArray(res?.value) ? res.value : Array.isArray(res) ? res : [];
   }
   throw httpError(503, "RPC client does not support getTokenLargestAccounts");
 }
