@@ -680,6 +680,8 @@ export function createMarketsService(options = {}) {
       feeSharingActive: Boolean(pool.feeSharingActive),
       block0ExtraBurnBps: Number(pool.block0ExtraBurnBps || 0),
       block0WindowSlots: Number(pool.block0WindowSlots || 0),
+      holderRewardsActive: Boolean(pool.holderRewardsActive),
+      feeAuthorityLocked: Boolean(pool.feeAuthorityLocked),
     };
   }
 

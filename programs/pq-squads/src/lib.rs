@@ -3,7 +3,7 @@
 //! `pq-squads`: Post-quantum Squads v4 multisig & treasury protocol for Agave 5
 //! SBPFv3 and 1-signer SIMD-0759 ML-DSA-44 transactions.
 //!
-//! Instruction tags (`0..=20`):
+//! Instruction tags (`0..=22`):
 //!   0  MultisigCreate         [0, salt:u64, config_auth:32, threshold:u16,
 //!                              time_lock:u32, rent_collector:32, n:u8,
 //!                              (key:32, perms:u8)*n]
@@ -30,6 +30,8 @@
 //!   18 BatchAddTransaction    [18, batch_index:u64 LE, serialized_ixs...]
 //!   19 BatchExecuteTransaction[19, batch_index:u64 LE]
 //!   20 ProposalClose          [20, tx_index:u64 LE]
+//!   21 VaultTxAccountsClose   [21, tx_index:u64 LE]
+//!   22 BatchAccountsClose     [22, batch_index:u64 LE, batch_tx_idx:u32 LE]
 //!
 //! Curve independence: SIMD-0759 ML-DSA-44 signers are off-curve System-owned
 //! PDAs. This program never checks `is_on_curve` anywhere; it relies strictly
@@ -42,6 +44,7 @@ use solana_program::{
     entrypoint::ProgramResult,
     hash::hash as sha256_hash,
     instruction::{AccountMeta, Instruction},
+    msg,
     program::{invoke, invoke_signed},
     program_error::ProgramError,
     program_pack::Pack,
@@ -85,6 +88,8 @@ pub const TAG_BATCH_CREATE: u8 = 17;
 pub const TAG_BATCH_ADD_TX: u8 = 18;
 pub const TAG_BATCH_EXECUTE_TX: u8 = 19;
 pub const TAG_PROPOSAL_CLOSE: u8 = 20;
+pub const TAG_VAULT_TX_ACCOUNTS_CLOSE: u8 = 21;
+pub const TAG_BATCH_ACCOUNTS_CLOSE: u8 = 22;
 
 entrypoint!(process_instruction);
 
@@ -118,6 +123,8 @@ pub fn process_instruction(
         TAG_BATCH_ADD_TX => ix_batch_add_tx(program_id, accounts, rest),
         TAG_BATCH_EXECUTE_TX => ix_batch_execute_tx(program_id, accounts, rest),
         TAG_PROPOSAL_CLOSE => ix_proposal_close(program_id, accounts, rest),
+        TAG_VAULT_TX_ACCOUNTS_CLOSE => ix_vault_tx_accounts_close(program_id, accounts, rest),
+        TAG_BATCH_ACCOUNTS_CLOSE => ix_batch_accounts_close(program_id, accounts, rest),
         _ => Err(SquadsError::InvalidInstruction.into()),
     }
 }
@@ -1962,6 +1969,194 @@ fn ix_proposal_close(
 }
 
 // ---------------------------------------------------------------------------
+// Shared close helpers for Tags 21 & 22
+// ---------------------------------------------------------------------------
+
+fn require_close_authority_and_recipient(
+    ms: &Multisig,
+    closer_ai: &AccountInfo,
+    recipient_ai: &AccountInfo,
+) -> ProgramResult {
+    if !closer_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    let expected_recipient = proposal_rent_recipient(ms);
+    let is_member = ms.is_member(closer_ai.key).is_some();
+    if !is_member && *closer_ai.key != expected_recipient {
+        return Err(SquadsError::Unauthorized.into());
+    }
+    if *recipient_ai.key != expected_recipient {
+        return Err(SquadsError::Unauthorized.into());
+    }
+    Ok(())
+}
+
+fn check_and_maybe_close_proposal<'a>(
+    program_id: &Pubkey,
+    multisig_key: &Pubkey,
+    ms: &Multisig,
+    tx_index: u64,
+    proposal_ai: &AccountInfo<'a>,
+    recipient_ai: &AccountInfo<'a>,
+    close_if_open: bool,
+) -> ProgramResult {
+    let (expected_proposal, _) = proposal_pda(program_id, multisig_key, tx_index);
+    if proposal_ai.key != &expected_proposal {
+        return Err(SquadsError::InvalidPda.into());
+    }
+    if proposal_ai.owner == &system_program::ID && proposal_ai.data_is_empty() {
+        return Ok(());
+    }
+    let proposal = load_proposal(program_id, multisig_key, proposal_ai)?;
+    if proposal.transaction_index != tx_index {
+        return Err(SquadsError::InvalidTransactionIndex.into());
+    }
+    check_proposal_closable(ms, &proposal)?;
+    if close_if_open {
+        close_pda_account(proposal_ai, recipient_ai)?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 21: VaultTransactionAccountsClose
+// ---------------------------------------------------------------------------
+
+fn ix_vault_tx_accounts_close(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() != 8 {
+        return Err(SquadsError::InvalidInstruction.into());
+    }
+    let tx_index = u64::from_le_bytes(data[0..8].try_into().unwrap());
+
+    let mut it = accounts.iter();
+    let closer_ai = next_account_info(&mut it)?;
+    let multisig_ai = next_account_info(&mut it)?;
+    let proposal_ai = next_account_info(&mut it)?;
+    let vault_tx_ai = next_account_info(&mut it)?;
+    let recipient_ai = next_account_info(&mut it)?;
+
+    let ms = load_multisig(program_id, multisig_ai)?;
+    require_close_authority_and_recipient(&ms, closer_ai, recipient_ai)?;
+
+    if vault_tx_ai.owner != program_id {
+        return Err(SquadsError::InvalidAccountOwner.into());
+    }
+    let (expected_tx, tx_bump) = transaction_pda(program_id, multisig_ai.key, tx_index);
+    {
+        let vtx = VaultTransaction::unpack(&vault_tx_ai.data.borrow())?;
+        if vtx.multisig != *multisig_ai.key
+            || vtx.index != tx_index
+            || vault_tx_ai.key != &expected_tx
+            || vtx.bump != tx_bump
+        {
+            return Err(SquadsError::InvalidPda.into());
+        }
+    }
+
+    check_and_maybe_close_proposal(
+        program_id,
+        multisig_ai.key,
+        &ms,
+        tx_index,
+        proposal_ai,
+        recipient_ai,
+        true,
+    )?;
+    close_pda_account(vault_tx_ai, recipient_ai)?;
+    msg!(
+        "PQ_SQUADS_VTX_CLOSE:{}:{}:{}",
+        multisig_ai.key,
+        tx_index,
+        recipient_ai.key
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 22: BatchAccountsClose
+// ---------------------------------------------------------------------------
+
+fn ix_batch_accounts_close(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    if data.len() != 12 {
+        return Err(SquadsError::InvalidInstruction.into());
+    }
+    let batch_index = u64::from_le_bytes(data[0..8].try_into().unwrap());
+    let batch_tx_idx = u32::from_le_bytes(data[8..12].try_into().unwrap());
+
+    let mut it = accounts.iter();
+    let closer_ai = next_account_info(&mut it)?;
+    let multisig_ai = next_account_info(&mut it)?;
+    let proposal_ai = next_account_info(&mut it)?;
+    let batch_ai = next_account_info(&mut it)?;
+
+    let ms = load_multisig(program_id, multisig_ai)?;
+    if batch_tx_idx == 0 {
+        let recipient_ai = next_account_info(&mut it)?;
+        require_close_authority_and_recipient(&ms, closer_ai, recipient_ai)?;
+        let _batch = load_batch(program_id, multisig_ai.key, batch_index, batch_ai)?;
+        check_and_maybe_close_proposal(
+            program_id,
+            multisig_ai.key,
+            &ms,
+            batch_index,
+            proposal_ai,
+            recipient_ai,
+            true,
+        )?;
+        close_pda_account(batch_ai, recipient_ai)?;
+        msg!(
+            "PQ_SQUADS_BATCH_CLOSE:{}:{}:{}:{}",
+            multisig_ai.key,
+            batch_index,
+            batch_tx_idx,
+            recipient_ai.key
+        );
+    } else {
+        let batch_tx_ai = next_account_info(&mut it)?;
+        let recipient_ai = next_account_info(&mut it)?;
+        require_close_authority_and_recipient(&ms, closer_ai, recipient_ai)?;
+
+        let (expected_batch, _) = batch_pda(program_id, multisig_ai.key, batch_index);
+        if batch_ai.key != &expected_batch {
+            return Err(SquadsError::InvalidPda.into());
+        }
+        if batch_ai.owner == program_id || !batch_ai.data_is_empty() {
+            let _batch = load_batch(program_id, multisig_ai.key, batch_index, batch_ai)?;
+        } else if batch_ai.owner != &system_program::ID {
+            return Err(SquadsError::InvalidAccountOwner.into());
+        }
+
+        let _btx = load_batch_tx(program_id, multisig_ai.key, batch_index, batch_tx_idx, batch_tx_ai)?;
+        check_and_maybe_close_proposal(
+            program_id,
+            multisig_ai.key,
+            &ms,
+            batch_index,
+            proposal_ai,
+            recipient_ai,
+            false,
+        )?;
+        close_pda_account(batch_tx_ai, recipient_ai)?;
+        msg!(
+            "PQ_SQUADS_BATCH_CLOSE:{}:{}:{}:{}",
+            multisig_ai.key,
+            batch_index,
+            batch_tx_idx,
+            recipient_ai.key
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Comprehensive unit tests (full M-of-N Squads v4 lifecycle)
 // ---------------------------------------------------------------------------
 
@@ -3174,6 +3369,390 @@ mod tests {
             assert_eq!(accounts[3].lamports(), 4_500_000);
             drop(accounts);
             assert_eq!(u64::from_le_bytes(sl_backing[0..8].try_into().unwrap()), 0);
+        }
+    }
+
+    #[test]
+    fn vault_tx_accounts_close_guards_and_closes_both_accounts() {
+        let program_id = Pubkey::new_unique();
+        let (mut ms, m1, _m2, _m3) = make_2of3_multisig();
+        let collector = pq_pubkey(92);
+        let thief = pq_pubkey(93);
+        let dest = pq_pubkey(94);
+        let (ms_key, ms_bump) = multisig_pda(&program_id, &ms.creator, ms.salt);
+        ms.bump = ms_bump;
+        ms.rent_collector = collector;
+        ms.transaction_index = 1;
+
+        let (p_key, p_bump) = proposal_pda(&program_id, &ms_key, 1);
+        let (vtx_key, vtx_bump) = transaction_pda(&program_id, &ms_key, 1);
+        let vtx = VaultTransaction {
+            multisig: ms_key,
+            creator: m1,
+            index: 1,
+            vault_index: 0,
+            vault_bump: 254,
+            bump: vtx_bump,
+            instructions: vec![StoredInstruction {
+                program_id: system_program::ID,
+                accounts: vec![StoredAccountMeta {
+                    pubkey: dest,
+                    is_signer: false,
+                    is_writable: true,
+                }],
+                data: vec![1, 2, 3, 4],
+            }],
+        };
+
+        let make_p = |status: u8| {
+            let p = Proposal {
+                multisig: ms_key,
+                transaction_index: 1,
+                status,
+                status_timestamp: 500,
+                bump: p_bump,
+                approved: vec![m1],
+                rejected: vec![],
+                cancelled: vec![],
+            };
+            let mut b = vec![0u8; 8 + PROPOSAL_SIZE];
+            b[0..8].copy_from_slice(&(PROPOSAL_SIZE as u64).to_le_bytes());
+            p.pack(&mut b[8..]).unwrap();
+            b
+        };
+        let make_vtx = || {
+            let len = vtx.packed_len();
+            let mut b = vec![0u8; 8 + len];
+            b[0..8].copy_from_slice(&(len as u64).to_le_bytes());
+            vtx.pack(&mut b[8..]).unwrap();
+            b
+        };
+        let mut ix_data = Vec::with_capacity(9);
+        ix_data.push(TAG_VAULT_TX_ACCOUNTS_CLOSE);
+        ix_data.extend_from_slice(&1u64.to_le_bytes());
+
+        // 1) Active proposal rejected.
+        {
+            let mut ms_l = 5_000_000u64;
+            let mut ms_d = vec![0u8; MULTISIG_SIZE];
+            ms.pack(&mut ms_d).unwrap();
+            let ms_o = program_id;
+            let mut cl_l = 1_000_000u64;
+            let mut cl_d = vec![];
+            let cl_o = system_program::ID;
+            let mut p_l = 10_000_000u64;
+            let mut p_b = make_p(STATUS_ACTIVE);
+            let p_o = program_id;
+            let mut t_l = 3_000_000u64;
+            let mut t_b = make_vtx();
+            let t_o = program_id;
+            let mut r_l = 500_000u64;
+            let mut r_d = vec![];
+            let r_o = system_program::ID;
+
+            let accounts = vec![
+                AccountInfo::new(&m1, true, false, &mut cl_l, &mut cl_d, &cl_o, false, 0),
+                AccountInfo::new(&ms_key, false, false, &mut ms_l, &mut ms_d, &ms_o, false, 0),
+                AccountInfo::new(&p_key, false, true, &mut p_l, &mut p_b[8..], &p_o, false, 0),
+                AccountInfo::new(&vtx_key, false, true, &mut t_l, &mut t_b[8..], &t_o, false, 0),
+                AccountInfo::new(&collector, false, true, &mut r_l, &mut r_d, &r_o, false, 0),
+            ];
+            assert_eq!(
+                process_instruction(&program_id, &accounts, &ix_data).unwrap_err(),
+                SquadsError::ProposalNotClosable.into()
+            );
+        }
+
+        // 2) Wrong rent recipient rejected.
+        {
+            let mut ms_l = 5_000_000u64;
+            let mut ms_d = vec![0u8; MULTISIG_SIZE];
+            ms.pack(&mut ms_d).unwrap();
+            let ms_o = program_id;
+            let mut cl_l = 1_000_000u64;
+            let mut cl_d = vec![];
+            let cl_o = system_program::ID;
+            let mut p_l = 10_000_000u64;
+            let mut p_b = make_p(STATUS_EXECUTED);
+            let p_o = program_id;
+            let mut t_l = 3_000_000u64;
+            let mut t_b = make_vtx();
+            let t_o = program_id;
+            let mut r_l = 0u64;
+            let mut r_d = vec![];
+            let r_o = system_program::ID;
+
+            let accounts = vec![
+                AccountInfo::new(&m1, true, false, &mut cl_l, &mut cl_d, &cl_o, false, 0),
+                AccountInfo::new(&ms_key, false, false, &mut ms_l, &mut ms_d, &ms_o, false, 0),
+                AccountInfo::new(&p_key, false, true, &mut p_l, &mut p_b[8..], &p_o, false, 0),
+                AccountInfo::new(&vtx_key, false, true, &mut t_l, &mut t_b[8..], &t_o, false, 0),
+                AccountInfo::new(&thief, false, true, &mut r_l, &mut r_d, &r_o, false, 0),
+            ];
+            assert_eq!(
+                process_instruction(&program_id, &accounts, &ix_data).unwrap_err(),
+                SquadsError::Unauthorized.into()
+            );
+        }
+
+        // 3) Executed proposal closes BOTH proposal and vault_tx to rent_collector.
+        {
+            let mut ms_l = 5_000_000u64;
+            let mut ms_d = vec![0u8; MULTISIG_SIZE];
+            ms.pack(&mut ms_d).unwrap();
+            let ms_o = program_id;
+            let mut cl_l = 1_000_000u64;
+            let mut cl_d = vec![];
+            let cl_o = system_program::ID;
+            let mut p_l = 10_000_000u64;
+            let mut p_b = make_p(STATUS_EXECUTED);
+            let p_o = program_id;
+            let mut t_l = 3_000_000u64;
+            let mut t_b = make_vtx();
+            let t_o = program_id;
+            let mut r_l = 500_000u64;
+            let mut r_d = vec![];
+            let r_o = system_program::ID;
+
+            let accounts = vec![
+                AccountInfo::new(&m1, true, false, &mut cl_l, &mut cl_d, &cl_o, false, 0),
+                AccountInfo::new(&ms_key, false, false, &mut ms_l, &mut ms_d, &ms_o, false, 0),
+                AccountInfo::new(&p_key, false, true, &mut p_l, &mut p_b[8..], &p_o, false, 0),
+                AccountInfo::new(&vtx_key, false, true, &mut t_l, &mut t_b[8..], &t_o, false, 0),
+                AccountInfo::new(&collector, false, true, &mut r_l, &mut r_d, &r_o, false, 0),
+            ];
+            process_instruction(&program_id, &accounts, &ix_data).unwrap();
+            assert_eq!(accounts[2].lamports(), 0);
+            assert_eq!(accounts[2].data_len(), 0);
+            assert_eq!(*accounts[2].owner, system_program::ID);
+            assert_eq!(accounts[3].lamports(), 0);
+            assert_eq!(accounts[3].data_len(), 0);
+            assert_eq!(*accounts[3].owner, system_program::ID);
+            assert_eq!(accounts[4].lamports(), 13_500_000);
+            drop(accounts);
+            assert_eq!(u64::from_le_bytes(p_b[0..8].try_into().unwrap()), 0);
+            assert_eq!(u64::from_le_bytes(t_b[0..8].try_into().unwrap()), 0);
+        }
+    }
+
+    #[test]
+    fn batch_accounts_close_closes_batch_tx_then_batch_and_proposal() {
+        let program_id = Pubkey::new_unique();
+        let (mut ms, m1, _m2, _m3) = make_2of3_multisig();
+        let collector = pq_pubkey(95);
+        let thief = pq_pubkey(96);
+        let dest = pq_pubkey(97);
+        let (ms_key, ms_bump) = multisig_pda(&program_id, &ms.creator, ms.salt);
+        ms.bump = ms_bump;
+        ms.rent_collector = collector;
+        ms.transaction_index = 2;
+
+        let (p_key, p_bump) = proposal_pda(&program_id, &ms_key, 2);
+        let (b_key, b_bump) = batch_pda(&program_id, &ms_key, 2);
+        let (btx_key, btx_bump) = batch_tx_pda(&program_id, &ms_key, 2, 1);
+
+        let batch = Batch {
+            multisig: ms_key,
+            creator: m1,
+            index: 2,
+            vault_index: 0,
+            vault_bump: 254,
+            size: 1,
+            executed_transaction_index: 1,
+            bump: b_bump,
+        };
+        let btx = BatchTransaction {
+            multisig: ms_key,
+            batch_index: 2,
+            transaction_index: 1,
+            bump: btx_bump,
+            instructions: vec![StoredInstruction {
+                program_id: system_program::ID,
+                accounts: vec![StoredAccountMeta {
+                    pubkey: dest,
+                    is_signer: false,
+                    is_writable: true,
+                }],
+                data: vec![7, 8, 9],
+            }],
+        };
+
+        let make_p = |status: u8| {
+            let p = Proposal {
+                multisig: ms_key,
+                transaction_index: 2,
+                status,
+                status_timestamp: 500,
+                bump: p_bump,
+                approved: vec![m1],
+                rejected: vec![],
+                cancelled: vec![],
+            };
+            let mut b = vec![0u8; 8 + PROPOSAL_SIZE];
+            b[0..8].copy_from_slice(&(PROPOSAL_SIZE as u64).to_le_bytes());
+            p.pack(&mut b[8..]).unwrap();
+            b
+        };
+        let make_b = || {
+            let mut b = vec![0u8; 8 + BATCH_SIZE];
+            b[0..8].copy_from_slice(&(BATCH_SIZE as u64).to_le_bytes());
+            batch.pack(&mut b[8..]).unwrap();
+            b
+        };
+        let make_btx = || {
+            let len = btx.packed_len();
+            let mut b = vec![0u8; 8 + len];
+            b[0..8].copy_from_slice(&(len as u64).to_le_bytes());
+            btx.pack(&mut b[8..]).unwrap();
+            b
+        };
+        let make_ix = |batch_tx_idx: u32| {
+            let mut d = Vec::with_capacity(13);
+            d.push(TAG_BATCH_ACCOUNTS_CLOSE);
+            d.extend_from_slice(&2u64.to_le_bytes());
+            d.extend_from_slice(&batch_tx_idx.to_le_bytes());
+            d
+        };
+
+        // 1) Active proposal rejected for both batch_tx_idx=1 and batch_tx_idx=0.
+        {
+            let mut ms_l = 5_000_000u64;
+            let mut ms_d = vec![0u8; MULTISIG_SIZE];
+            ms.pack(&mut ms_d).unwrap();
+            let ms_o = program_id;
+            let mut cl_l = 1_000_000u64;
+            let mut cl_d = vec![];
+            let cl_o = system_program::ID;
+            let mut p_l = 10_000_000u64;
+            let mut p_b = make_p(STATUS_ACTIVE);
+            let p_o = program_id;
+            let mut b_l = 2_000_000u64;
+            let mut b_b = make_b();
+            let b_o = program_id;
+            let mut bt_l = 1_500_000u64;
+            let mut bt_b = make_btx();
+            let bt_o = program_id;
+            let mut r_l = 0u64;
+            let mut r_d = vec![];
+            let r_o = system_program::ID;
+
+            let accounts_tx = vec![
+                AccountInfo::new(&m1, true, false, &mut cl_l, &mut cl_d, &cl_o, false, 0),
+                AccountInfo::new(&ms_key, false, false, &mut ms_l, &mut ms_d, &ms_o, false, 0),
+                AccountInfo::new(&p_key, false, false, &mut p_l, &mut p_b[8..], &p_o, false, 0),
+                AccountInfo::new(&b_key, false, false, &mut b_l, &mut b_b[8..], &b_o, false, 0),
+                AccountInfo::new(&btx_key, false, true, &mut bt_l, &mut bt_b[8..], &bt_o, false, 0),
+                AccountInfo::new(&collector, false, true, &mut r_l, &mut r_d, &r_o, false, 0),
+            ];
+            assert_eq!(
+                process_instruction(&program_id, &accounts_tx, &make_ix(1)).unwrap_err(),
+                SquadsError::ProposalNotClosable.into()
+            );
+            drop(accounts_tx);
+
+            let accounts_b = vec![
+                AccountInfo::new(&m1, true, false, &mut cl_l, &mut cl_d, &cl_o, false, 0),
+                AccountInfo::new(&ms_key, false, false, &mut ms_l, &mut ms_d, &ms_o, false, 0),
+                AccountInfo::new(&p_key, false, true, &mut p_l, &mut p_b[8..], &p_o, false, 0),
+                AccountInfo::new(&b_key, false, true, &mut b_l, &mut b_b[8..], &b_o, false, 0),
+                AccountInfo::new(&collector, false, true, &mut r_l, &mut r_d, &r_o, false, 0),
+            ];
+            assert_eq!(
+                process_instruction(&program_id, &accounts_b, &make_ix(0)).unwrap_err(),
+                SquadsError::ProposalNotClosable.into()
+            );
+        }
+
+        // 2) Wrong rent recipient rejected.
+        {
+            let mut ms_l = 5_000_000u64;
+            let mut ms_d = vec![0u8; MULTISIG_SIZE];
+            ms.pack(&mut ms_d).unwrap();
+            let ms_o = program_id;
+            let mut cl_l = 1_000_000u64;
+            let mut cl_d = vec![];
+            let cl_o = system_program::ID;
+            let mut p_l = 10_000_000u64;
+            let mut p_b = make_p(STATUS_EXECUTED);
+            let p_o = program_id;
+            let mut b_l = 2_000_000u64;
+            let mut b_b = make_b();
+            let b_o = program_id;
+            let mut r_l = 0u64;
+            let mut r_d = vec![];
+            let r_o = system_program::ID;
+
+            let accounts = vec![
+                AccountInfo::new(&m1, true, false, &mut cl_l, &mut cl_d, &cl_o, false, 0),
+                AccountInfo::new(&ms_key, false, false, &mut ms_l, &mut ms_d, &ms_o, false, 0),
+                AccountInfo::new(&p_key, false, true, &mut p_l, &mut p_b[8..], &p_o, false, 0),
+                AccountInfo::new(&b_key, false, true, &mut b_l, &mut b_b[8..], &b_o, false, 0),
+                AccountInfo::new(&thief, false, true, &mut r_l, &mut r_d, &r_o, false, 0),
+            ];
+            assert_eq!(
+                process_instruction(&program_id, &accounts, &make_ix(0)).unwrap_err(),
+                SquadsError::Unauthorized.into()
+            );
+        }
+
+        // 3) Executed proposal: close batch_tx #1 first (keeps proposal + batch open), then batch_tx_idx=0 closes both.
+        {
+            let mut ms_l = 5_000_000u64;
+            let mut ms_d = vec![0u8; MULTISIG_SIZE];
+            ms.pack(&mut ms_d).unwrap();
+            let ms_o = program_id;
+            let mut cl_l = 1_000_000u64;
+            let mut cl_d = vec![];
+            let cl_o = system_program::ID;
+            let mut p_l = 10_000_000u64;
+            let mut p_b = make_p(STATUS_EXECUTED);
+            let p_o = program_id;
+            let mut b_l = 2_000_000u64;
+            let mut b_b = make_b();
+            let b_o = program_id;
+            let mut bt_l = 1_500_000u64;
+            let mut bt_b = make_btx();
+            let bt_o = program_id;
+            let mut r_l = 500_000u64;
+            let mut r_d = vec![];
+            let r_o = system_program::ID;
+
+            let accounts_tx = vec![
+                AccountInfo::new(&m1, true, false, &mut cl_l, &mut cl_d, &cl_o, false, 0),
+                AccountInfo::new(&ms_key, false, false, &mut ms_l, &mut ms_d, &ms_o, false, 0),
+                AccountInfo::new(&p_key, false, false, &mut p_l, &mut p_b[8..], &p_o, false, 0),
+                AccountInfo::new(&b_key, false, false, &mut b_l, &mut b_b[8..], &b_o, false, 0),
+                AccountInfo::new(&btx_key, false, true, &mut bt_l, &mut bt_b[8..], &bt_o, false, 0),
+                AccountInfo::new(&collector, false, true, &mut r_l, &mut r_d, &r_o, false, 0),
+            ];
+            process_instruction(&program_id, &accounts_tx, &make_ix(1)).unwrap();
+            assert_eq!(accounts_tx[4].lamports(), 0);
+            assert_eq!(accounts_tx[4].data_len(), 0);
+            assert_eq!(*accounts_tx[4].owner, system_program::ID);
+            assert_eq!(accounts_tx[2].lamports(), 10_000_000);
+            assert_eq!(accounts_tx[3].lamports(), 2_000_000);
+            assert_eq!(accounts_tx[5].lamports(), 2_000_000);
+            drop(accounts_tx);
+
+            let accounts_b = vec![
+                AccountInfo::new(&m1, true, false, &mut cl_l, &mut cl_d, &cl_o, false, 0),
+                AccountInfo::new(&ms_key, false, false, &mut ms_l, &mut ms_d, &ms_o, false, 0),
+                AccountInfo::new(&p_key, false, true, &mut p_l, &mut p_b[8..], &p_o, false, 0),
+                AccountInfo::new(&b_key, false, true, &mut b_l, &mut b_b[8..], &b_o, false, 0),
+                AccountInfo::new(&collector, false, true, &mut r_l, &mut r_d, &r_o, false, 0),
+            ];
+            process_instruction(&program_id, &accounts_b, &make_ix(0)).unwrap();
+            assert_eq!(accounts_b[2].lamports(), 0);
+            assert_eq!(accounts_b[2].data_len(), 0);
+            assert_eq!(*accounts_b[2].owner, system_program::ID);
+            assert_eq!(accounts_b[3].lamports(), 0);
+            assert_eq!(accounts_b[3].data_len(), 0);
+            assert_eq!(*accounts_b[3].owner, system_program::ID);
+            assert_eq!(accounts_b[4].lamports(), 14_000_000);
+            drop(accounts_b);
+            assert_eq!(u64::from_le_bytes(bt_b[0..8].try_into().unwrap()), 0);
+            assert_eq!(u64::from_le_bytes(p_b[0..8].try_into().unwrap()), 0);
+            assert_eq!(u64::from_le_bytes(b_b[0..8].try_into().unwrap()), 0);
         }
     }
 }

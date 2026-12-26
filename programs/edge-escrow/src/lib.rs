@@ -33,14 +33,17 @@ use solana_program::{
 pub mod airdrop;
 pub mod state;
 pub mod streams;
-pub use airdrop::{TAG_CLAIM_AIRDROP, TAG_CLAWBACK_AIRDROP, TAG_CREATE_AIRDROP};
+pub use airdrop::{
+    TAG_CLAIM_AIRDROP, TAG_CLAIM_VESTED_AIRDROP, TAG_CLAWBACK_AIRDROP, TAG_CREATE_AIRDROP,
+    TAG_CREATE_VESTED_AIRDROP,
+};
 use state::{
     escrow_pda, vault_pda, EscrowAccount, ESCROW_SEED, ESCROW_SIZE, MAX_MEMO_LEN, STATUS_CANCELLED,
     STATUS_CLAIMED, STATUS_LOCKED, VAULT_SEED,
 };
 pub use streams::{
     TAG_CANCEL_STREAM, TAG_CRANK_WITHDRAW_STREAM, TAG_CREATE_STREAM, TAG_TOGGLE_PAUSE_STREAM,
-    TAG_TOPUP_STREAM, TAG_TRANSFER_STREAM, TAG_WITHDRAW_STREAM,
+    TAG_TOPUP_STREAM, TAG_TRANSFER_STREAM, TAG_UPDATE_STREAM_RATE, TAG_WITHDRAW_STREAM,
 };
 
 pub const TAG_CREATE_SCHEDULE: u8 = 0;
@@ -82,6 +85,7 @@ pub enum EdgeEscrowError {
     ProofTooLong = 6229,
     AirdropCapExceeded = 6230,
     AlreadyClaimed = 6231,
+    RateUpdateNotAllowed = 6232,
 }
 
 impl From<EdgeEscrowError> for ProgramError {
@@ -114,6 +118,9 @@ pub fn process_instruction(
         TAG_CREATE_AIRDROP => airdrop::create_airdrop(program_id, accounts, rest),
         TAG_CLAIM_AIRDROP => airdrop::claim_airdrop(program_id, accounts, rest),
         TAG_CLAWBACK_AIRDROP => airdrop::clawback_airdrop(program_id, accounts, rest),
+        TAG_UPDATE_STREAM_RATE => streams::update_stream_rate(program_id, accounts, rest),
+        TAG_CREATE_VESTED_AIRDROP => airdrop::create_vested_airdrop(program_id, accounts, rest),
+        TAG_CLAIM_VESTED_AIRDROP => airdrop::claim_vested_airdrop(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -1186,7 +1193,7 @@ mod tests {
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(
-            process_instruction(&program_id(), &[], &[13u8]),
+            process_instruction(&program_id(), &[], &[16u8]),
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(require_empty_rest(&[]), Ok(()));

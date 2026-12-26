@@ -31,13 +31,16 @@ export const SEED_TICKET = Buffer.from("ticket", "utf8");
 export const SEED_VALIDATORS = Buffer.from("validators", "utf8");
 export const SEED_VSTAKE = Buffer.from("vstake", "utf8");
 export const SEED_TRANSIENT = Buffer.from("transient", "utf8");
+export const SEED_STAKER = Buffer.from("staker", "utf8");
 
 export const DISC_CONFIG = Buffer.from("PQSTKP01", "ascii");
 export const DISC_TICKET = Buffer.from("PQSTKT01", "ascii");
 export const DISC_VALIDATOR_LIST = Buffer.from("PQSTKV01", "ascii");
+export const DISC_STAKER_ROLE = Buffer.from("PQSTKR01", "ascii");
 
 export const CONFIG_SIZE = 240;
 export const TICKET_SIZE = 105;
+export const STAKER_ROLE_SIZE = 48;
 export const MAX_VALIDATORS = 32;
 export const VALIDATOR_ENTRY_SIZE = 96;
 export const VALIDATOR_LIST_HEADER_SIZE = 16;
@@ -86,6 +89,11 @@ export const TAG_ADD_VALIDATOR_TO_POOL = 9;
 export const TAG_INCREASE_VALIDATOR_STAKE = 10;
 export const TAG_DECREASE_VALIDATOR_STAKE = 11;
 export const TAG_HARVEST_VALIDATOR_STAKE = 12;
+export const TAG_SET_STAKER = 13;
+export const TAG_UPDATE_VALIDATOR_LIST_BALANCE = 14;
+export const TAG_REMOVE_VALIDATOR_FROM_POOL = 15;
+export const TAG_DEPOSIT_STAKE = 16;
+export const TAG_WITHDRAW_STAKE = 17;
 
 export const MAX_PQ_SINGLE_SIGNER_WIRE_BYTES = 4928;
 export const UPSTREAM_SPL_STAKE_POOL_INIT_SIGNERS = 3;
@@ -252,6 +260,11 @@ export function deriveTransientStakePda(programId, voteAccount, transientSeed) {
     ],
     pid,
   );
+}
+
+export function deriveStakerRolePda(programId) {
+  const pid = toPublicKey(programId, "programId");
+  return PublicKey.findProgramAddressSync([SEED_PREFIX, SEED_STAKER], pid);
 }
 
 /* ------------------------------------------------------------------ */
@@ -455,6 +468,21 @@ export function decodeValidatorList(raw) {
     count,
     maxValidators,
     validators,
+  };
+}
+
+export function decodeStakerRole(raw) {
+  const buf = toAccountBuffer(raw);
+  if (
+    !buf ||
+    buf.length !== STAKER_ROLE_SIZE ||
+    !buf.subarray(0, 8).equals(DISC_STAKER_ROLE)
+  ) {
+    throw httpError(400, "invalid StakerRole account data");
+  }
+  return {
+    staker: new PublicKey(buf.subarray(8, 40)),
+    bump: buf[40],
   };
 }
 
@@ -901,6 +929,196 @@ export function buildHarvestValidatorStakeIx({
 }
 
 /* ------------------------------------------------------------------ */
+/* Complete Parity Builders (Tags 13..=17)                             */
+/* ------------------------------------------------------------------ */
+
+export function buildSetStakerIx({ programId, manager, newStaker }) {
+  const pid = toPublicKey(programId, "programId");
+  const managerKey = toPublicKey(manager, "manager");
+  const stakerKey = toPublicKey(newStaker, "newStaker");
+  if (stakerKey.equals(DEFAULT_PUBKEY)) {
+    throw httpError(400, "newStaker cannot be the default pubkey");
+  }
+  const [configPda] = deriveStakePoolConfigPda(pid);
+  const [stakerRolePda] = deriveStakerRolePda(pid);
+
+  const data = Buffer.alloc(33);
+  data[0] = TAG_SET_STAKER;
+  stakerKey.toBuffer().copy(data, 1);
+
+  return new TransactionInstruction({
+    programId: pid,
+    keys: [
+      { pubkey: managerKey, isSigner: true, isWritable: true },
+      { pubkey: configPda, isSigner: false, isWritable: false },
+      { pubkey: stakerRolePda, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
+
+export function buildUpdateValidatorBalanceIx({
+  programId,
+  authority,
+  voteAccount,
+  transientSeed = 0n,
+}) {
+  const pid = toPublicKey(programId, "programId");
+  const authKey = toPublicKey(authority, "authority");
+  const voteKey = toPublicKey(voteAccount, "voteAccount");
+  const tSeed = parseU64(transientSeed, "transientSeed");
+  const [configPda] = deriveStakePoolConfigPda(pid);
+  const [validatorListPda] = deriveValidatorListPda(pid);
+  const [validatorStakePda] = deriveValidatorStakePda(pid, voteKey);
+  const [transientStakePda] = deriveTransientStakePda(pid, voteKey, tSeed);
+
+  const data = Buffer.alloc(9);
+  data[0] = TAG_UPDATE_VALIDATOR_LIST_BALANCE;
+  data.writeBigUInt64LE(tSeed, 1);
+
+  return new TransactionInstruction({
+    programId: pid,
+    keys: [
+      { pubkey: authKey, isSigner: true, isWritable: false },
+      { pubkey: configPda, isSigner: false, isWritable: true },
+      { pubkey: validatorListPda, isSigner: false, isWritable: true },
+      { pubkey: voteKey, isSigner: false, isWritable: false },
+      { pubkey: validatorStakePda, isSigner: false, isWritable: true },
+      { pubkey: transientStakePda, isSigner: false, isWritable: true },
+      { pubkey: SYSVAR_CLOCK_ID, isSigner: false, isWritable: false },
+      { pubkey: SYSVAR_STAKE_HISTORY_ID, isSigner: false, isWritable: false },
+      { pubkey: STAKE_PROGRAM_ID, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
+
+export function buildRemoveValidatorIx({
+  programId,
+  authority,
+  voteAccount,
+  useStakerRole = false,
+}) {
+  const pid = toPublicKey(programId, "programId");
+  const authKey = toPublicKey(authority, "authority");
+  const voteKey = toPublicKey(voteAccount, "voteAccount");
+  const [configPda] = deriveStakePoolConfigPda(pid);
+  const [validatorListPda] = deriveValidatorListPda(pid);
+
+  const keys = [
+    { pubkey: authKey, isSigner: true, isWritable: false },
+    { pubkey: configPda, isSigner: false, isWritable: false },
+    { pubkey: validatorListPda, isSigner: false, isWritable: true },
+    { pubkey: voteKey, isSigner: false, isWritable: false },
+  ];
+  if (useStakerRole) {
+    const [stakerRolePda] = deriveStakerRolePda(pid);
+    keys.push({ pubkey: stakerRolePda, isSigner: false, isWritable: false });
+  }
+
+  return new TransactionInstruction({
+    programId: pid,
+    keys,
+    data: Buffer.from([TAG_REMOVE_VALIDATOR_FROM_POOL]),
+  });
+}
+
+export function buildDepositStakeIx({
+  programId,
+  user,
+  userTokenAccount,
+  userStakeAccount,
+  voteAccount,
+  minPoolTokensOut = 0n,
+}) {
+  const pid = toPublicKey(programId, "programId");
+  const userKey = toPublicKey(user, "user");
+  const userStakeKey = toPublicKey(userStakeAccount, "userStakeAccount");
+  const voteKey = toPublicKey(voteAccount, "voteAccount");
+  const minOut = parseU64(minPoolTokensOut, "minPoolTokensOut");
+  const [configPda] = deriveStakePoolConfigPda(pid);
+  const [validatorListPda] = deriveValidatorListPda(pid);
+  const [mintPda] = deriveStPqsolMintPda(pid);
+  const [validatorStakePda] = deriveValidatorStakePda(pid, voteKey);
+  const ataKey = userTokenAccount
+    ? toPublicKey(userTokenAccount, "userTokenAccount")
+    : getAssociatedTokenAddressSync(mintPda, userKey, true);
+
+  const data = Buffer.alloc(9);
+  data[0] = TAG_DEPOSIT_STAKE;
+  data.writeBigUInt64LE(minOut, 1);
+
+  return new TransactionInstruction({
+    programId: pid,
+    keys: [
+      { pubkey: userKey, isSigner: true, isWritable: false },
+      { pubkey: configPda, isSigner: false, isWritable: true },
+      { pubkey: validatorListPda, isSigner: false, isWritable: true },
+      { pubkey: mintPda, isSigner: false, isWritable: true },
+      { pubkey: ataKey, isSigner: false, isWritable: true },
+      { pubkey: userStakeKey, isSigner: false, isWritable: true },
+      { pubkey: voteKey, isSigner: false, isWritable: false },
+      { pubkey: validatorStakePda, isSigner: false, isWritable: true },
+      { pubkey: SYSVAR_CLOCK_ID, isSigner: false, isWritable: false },
+      { pubkey: SYSVAR_STAKE_HISTORY_ID, isSigner: false, isWritable: false },
+      { pubkey: STAKE_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
+
+export function buildWithdrawStakeIx({
+  programId,
+  user,
+  userTokenAccount,
+  voteAccount,
+  destStakeAccount,
+  poolTokensIn,
+  minLamportsOut = 0n,
+  destStakeSigner = false,
+}) {
+  const pid = toPublicKey(programId, "programId");
+  const userKey = toPublicKey(user, "user");
+  const voteKey = toPublicKey(voteAccount, "voteAccount");
+  const destStakeKey = toPublicKey(destStakeAccount, "destStakeAccount");
+  const tokens = parseU64(poolTokensIn, "poolTokensIn", { allowZero: false });
+  const minOut = parseU64(minLamportsOut, "minLamportsOut");
+  const [configPda] = deriveStakePoolConfigPda(pid);
+  const [validatorListPda] = deriveValidatorListPda(pid);
+  const [mintPda] = deriveStPqsolMintPda(pid);
+  const [validatorStakePda] = deriveValidatorStakePda(pid, voteKey);
+  const ataKey = userTokenAccount
+    ? toPublicKey(userTokenAccount, "userTokenAccount")
+    : getAssociatedTokenAddressSync(mintPda, userKey, true);
+
+  const data = Buffer.alloc(17);
+  data[0] = TAG_WITHDRAW_STAKE;
+  data.writeBigUInt64LE(tokens, 1);
+  data.writeBigUInt64LE(minOut, 9);
+
+  return new TransactionInstruction({
+    programId: pid,
+    keys: [
+      { pubkey: userKey, isSigner: true, isWritable: true },
+      { pubkey: configPda, isSigner: false, isWritable: true },
+      { pubkey: validatorListPda, isSigner: false, isWritable: true },
+      { pubkey: mintPda, isSigner: false, isWritable: true },
+      { pubkey: ataKey, isSigner: false, isWritable: true },
+      { pubkey: voteKey, isSigner: false, isWritable: false },
+      { pubkey: validatorStakePda, isSigner: false, isWritable: true },
+      { pubkey: destStakeKey, isSigner: Boolean(destStakeSigner), isWritable: true },
+      { pubkey: SYSVAR_CLOCK_ID, isSigner: false, isWritable: false },
+      { pubkey: STAKE_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* Instruction Decoder (Tags 0..=7)                                    */
 /* ------------------------------------------------------------------ */
 
@@ -1015,6 +1233,43 @@ export function decodeStakePoolInstruction(raw) {
         name: "HarvestValidatorStake",
         lamports: buf.readBigUInt64LE(1),
       };
+    case TAG_SET_STAKER:
+      if (buf.length !== 33) throw httpError(400, "SetStaker must be 33 bytes");
+      return {
+        tag,
+        name: "SetStaker",
+        newStaker: new PublicKey(buf.subarray(1, 33)),
+      };
+    case TAG_UPDATE_VALIDATOR_LIST_BALANCE:
+      if (buf.length !== 9) {
+        throw httpError(400, "UpdateValidatorListBalance must be 9 bytes");
+      }
+      return {
+        tag,
+        name: "UpdateValidatorListBalance",
+        transientSeed: buf.readBigUInt64LE(1),
+      };
+    case TAG_REMOVE_VALIDATOR_FROM_POOL:
+      if (buf.length !== 1) throw httpError(400, "RemoveValidatorFromPool must be 1 byte");
+      return {
+        tag,
+        name: "RemoveValidatorFromPool",
+      };
+    case TAG_DEPOSIT_STAKE:
+      if (buf.length !== 9) throw httpError(400, "DepositStake must be 9 bytes");
+      return {
+        tag,
+        name: "DepositStake",
+        minPoolTokensOut: buf.readBigUInt64LE(1),
+      };
+    case TAG_WITHDRAW_STAKE:
+      if (buf.length !== 17) throw httpError(400, "WithdrawStake must be 17 bytes");
+      return {
+        tag,
+        name: "WithdrawStake",
+        poolTokensIn: buf.readBigUInt64LE(1),
+        minLamportsOut: buf.readBigUInt64LE(9),
+      };
     default:
       throw httpError(400, `unknown stake pool instruction tag: ${tag}`);
   }
@@ -1121,6 +1376,39 @@ export function measureStakePoolWireSizes({
       manager: owner,
       voteAccount: nextMgr,
       lamports: 1_000_000_000n,
+    }),
+    setStaker: buildSetStakerIx({
+      programId: pid,
+      manager: owner,
+      newStaker: nextMgr,
+    }),
+    updateValidatorBalance: buildUpdateValidatorBalanceIx({
+      programId: pid,
+      authority: owner,
+      voteAccount: nextMgr,
+      transientSeed: 1n,
+    }),
+    removeValidator: buildRemoveValidatorIx({
+      programId: pid,
+      authority: owner,
+      voteAccount: nextMgr,
+    }),
+    depositStake: buildDepositStakeIx({
+      programId: pid,
+      user: owner,
+      userTokenAccount: ownerAta,
+      userStakeAccount: nextMgr,
+      voteAccount: nextMgr,
+      minPoolTokensOut: 0n,
+    }),
+    withdrawStake: buildWithdrawStakeIx({
+      programId: pid,
+      user: owner,
+      userTokenAccount: ownerAta,
+      voteAccount: nextMgr,
+      destStakeAccount: nextMgr,
+      poolTokensIn: 500_000_000n,
+      minLamportsOut: 0n,
     }),
   };
 
@@ -1367,6 +1655,34 @@ export function createStakePoolRouter({ rpc = null, programId = null } = {}) {
   );
 
   router.get(
+    "/api/stake-pool/metadata.json",
+    wrap(async (req, res) => {
+      const pid = getPid();
+      const [mintPda] = deriveStPqsolMintPda(pid);
+      const [configPda] = deriveStakePoolConfigPda(pid);
+      const origin = `${req.protocol}://${req.get("host") || "pqsol.xyz"}`;
+      res.set("Cache-Control", "public, max-age=300");
+      res.json({
+        name: "Liquid Staked PQSOL",
+        symbol: "stPQSOL",
+        description:
+          "Post-quantum liquid staking token for PQSOL L1 (Agave 5 SBPFv3, SIMD-0759 ML-DSA-44). Backed 1:1+ by delegated PQSOL validator stake and the 70/27/3 ecosystem fee loop.",
+        image: `${origin}/stpqsol.png`,
+        external_url: `${origin}/staking`,
+        decimals: STPQSOL_DECIMALS,
+        mint: mintPda.toBase58(),
+        poolConfig: configPda.toBase58(),
+        programId: pid.toBase58(),
+        attributes: [
+          { trait_type: "Standard", value: "SPL Token" },
+          { trait_type: "Signature Scheme", value: "ML-DSA-44 (SIMD-0759)" },
+          { trait_type: "Runtime", value: "SBPFv3 (e_flags=3)" },
+        ],
+      });
+    }),
+  );
+
+  router.get(
     "/api/stake-pool/validators",
     wrap(async (_req, res) => {
       const pid = getPid();
@@ -1575,10 +1891,101 @@ export function createStakePoolRouter({ rpc = null, programId = null } = {}) {
           extra.validatorStake = validatorStakePda.toBase58();
           break;
         }
+        case "set-staker": {
+          const manager = toPublicKey(body.manager || body.owner || body.user, "manager");
+          const newStaker = toPublicKey(body.newStaker || body.staker, "newStaker");
+          const [stakerRolePda] = deriveStakerRolePda(pid);
+          ix = buildSetStakerIx({ programId: pid, manager, newStaker });
+          extra.stakerRole = stakerRolePda.toBase58();
+          break;
+        }
+        case "update-validator-balance": {
+          const authority = toPublicKey(
+            body.authority || body.manager || body.user || body.owner,
+            "authority",
+          );
+          const voteAccount = toPublicKey(body.voteAccount, "voteAccount");
+          const transientSeed = parseU64(body.transientSeed ?? 0, "transientSeed");
+          const [validatorListPda] = deriveValidatorListPda(pid);
+          const [validatorStakePda] = deriveValidatorStakePda(pid, voteAccount);
+          const [transientStakePda] = deriveTransientStakePda(pid, voteAccount, transientSeed);
+          ix = buildUpdateValidatorBalanceIx({
+            programId: pid,
+            authority,
+            voteAccount,
+            transientSeed,
+          });
+          extra.validatorList = validatorListPda.toBase58();
+          extra.validatorStake = validatorStakePda.toBase58();
+          extra.transientStake = transientStakePda.toBase58();
+          break;
+        }
+        case "remove-validator": {
+          const authority = toPublicKey(
+            body.authority || body.manager || body.staker || body.user,
+            "authority",
+          );
+          const voteAccount = toPublicKey(body.voteAccount, "voteAccount");
+          const [validatorListPda] = deriveValidatorListPda(pid);
+          ix = buildRemoveValidatorIx({
+            programId: pid,
+            authority,
+            voteAccount,
+            useStakerRole: Boolean(body.useStakerRole),
+          });
+          extra.validatorList = validatorListPda.toBase58();
+          if (body.useStakerRole) {
+            extra.stakerRole = deriveStakerRolePda(pid)[0].toBase58();
+          }
+          break;
+        }
+        case "deposit-stake": {
+          const user = toPublicKey(body.user || body.owner, "user");
+          const userStakeAccount = toPublicKey(body.userStakeAccount, "userStakeAccount");
+          const voteAccount = toPublicKey(body.voteAccount, "voteAccount");
+          const minPoolTokensOut = parseU64(body.minPoolTokensOut ?? 0, "minPoolTokensOut");
+          const [validatorListPda] = deriveValidatorListPda(pid);
+          const [validatorStakePda] = deriveValidatorStakePda(pid, voteAccount);
+          ix = buildDepositStakeIx({
+            programId: pid,
+            user,
+            userTokenAccount: body.userTokenAccount,
+            userStakeAccount,
+            voteAccount,
+            minPoolTokensOut,
+          });
+          extra.validatorList = validatorListPda.toBase58();
+          extra.validatorStake = validatorStakePda.toBase58();
+          break;
+        }
+        case "withdraw-stake": {
+          const user = toPublicKey(body.user || body.owner, "user");
+          const voteAccount = toPublicKey(body.voteAccount, "voteAccount");
+          const destStakeAccount = toPublicKey(body.destStakeAccount, "destStakeAccount");
+          const poolTokensIn = parseU64(body.poolTokensIn ?? body.amount, "poolTokensIn", {
+            allowZero: false,
+          });
+          const minLamportsOut = parseU64(body.minLamportsOut ?? 0, "minLamportsOut");
+          const [validatorListPda] = deriveValidatorListPda(pid);
+          const [validatorStakePda] = deriveValidatorStakePda(pid, voteAccount);
+          ix = buildWithdrawStakeIx({
+            programId: pid,
+            user,
+            userTokenAccount: body.userTokenAccount,
+            voteAccount,
+            destStakeAccount,
+            poolTokensIn,
+            minLamportsOut,
+            destStakeSigner: Boolean(body.destStakeSigner),
+          });
+          extra.validatorList = validatorListPda.toBase58();
+          extra.validatorStake = validatorStakePda.toBase58();
+          break;
+        }
         default:
           throw httpError(
             400,
-            `unsupported stake-pool action '${action}' (expected deposit, withdraw-instant, order-unstake, claim-unstake, inject-rewards, init-validator-list, add-validator, increase-stake, decrease-stake, harvest-stake)`,
+            `unsupported stake-pool action '${action}' (expected deposit, withdraw-instant, order-unstake, claim-unstake, inject-rewards, init-validator-list, add-validator, increase-stake, decrease-stake, harvest-stake, set-staker, update-validator-balance, remove-validator, deposit-stake, withdraw-stake)`,
           );
       }
 

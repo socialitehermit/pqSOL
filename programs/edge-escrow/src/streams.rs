@@ -12,6 +12,7 @@
 //!   7 TopupStream        [7, topup_amount:u64]
 //!   8 TogglePauseStream  [8, pause:u8]  (1 = pause, 0 = resume)
 //!   9 CrankWithdrawStream [9]  (permissionless auto-withdraw cranker)
+//!  13 UpdateStreamRate    [13, new_amount_per_period:u64, new_period_seconds:u64]
 
 use solana_program::{
     account_info::AccountInfo,
@@ -37,10 +38,10 @@ use crate::{
     system_transfer,
     state::{
         stream_pda, stream_vault_pda, StreamAccount, ALL_STREAM_FLAGS, FLAG_AUTO_WITHDRAW,
-        FLAG_CANCEL_RECIPIENT, FLAG_CANCEL_SENDER, FLAG_CAN_TOPUP, FLAG_PAUSABLE,
-        FLAG_TRANSFER_RECIPIENT, FLAG_TRANSFER_SENDER, MAX_STREAM_NAME_LEN, STREAM_SEED,
-        STREAM_SIZE, STREAM_STATUS_ACTIVE, STREAM_STATUS_CANCELLED, STREAM_STATUS_COMPLETED,
-        STREAM_STATUS_PAUSED, STREAM_VAULT_SEED,
+        FLAG_CANCEL_RECIPIENT, FLAG_CANCEL_SENDER, FLAG_CAN_TOPUP, FLAG_CAN_UPDATE_RATE,
+        FLAG_PAUSABLE, FLAG_TRANSFER_RECIPIENT, FLAG_TRANSFER_SENDER, MAX_STREAM_NAME_LEN,
+        STREAM_SEED, STREAM_SIZE, STREAM_STATUS_ACTIVE, STREAM_STATUS_CANCELLED,
+        STREAM_STATUS_COMPLETED, STREAM_STATUS_PAUSED, STREAM_VAULT_SEED,
     },
     EdgeEscrowError,
 };
@@ -52,6 +53,7 @@ pub const TAG_TRANSFER_STREAM: u8 = 6;
 pub const TAG_TOPUP_STREAM: u8 = 7;
 pub const TAG_TOGGLE_PAUSE_STREAM: u8 = 8;
 pub const TAG_CRANK_WITHDRAW_STREAM: u8 = 9;
+pub const TAG_UPDATE_STREAM_RATE: u8 = 13;
 
 /// Maximum native crank incentive per cranked withdrawal: 0.01 PQSOL.
 pub const MAX_CRANK_BOUNTY_LAMPORTS: u64 = 10_000_000;
@@ -161,6 +163,52 @@ pub fn parse_toggle_pause(d: &[u8]) -> Result<bool, ProgramError> {
         1 => Ok(true),
         _ => Err(EdgeEscrowError::InvalidArgument.into()),
     }
+}
+
+pub fn parse_update_stream_rate(d: &[u8]) -> Result<(u64, u64), ProgramError> {
+    if d.len() != 16 {
+        return Err(EdgeEscrowError::InvalidInstruction.into());
+    }
+    Ok((
+        u64::from_le_bytes(d[0..8].try_into().unwrap()),
+        u64::from_le_bytes(d[8..16].try_into().unwrap()),
+    ))
+}
+
+/// Applies a monotonic rate update in place: snapshots `currently_unlocked`
+/// into `cliff_amount` at `now_unix` and resets pause accumulation so already-
+/// vested tokens can never be clawed back.
+pub fn apply_update_stream_rate(
+    stream: &mut StreamAccount,
+    sender: &Pubkey,
+    sender_signed: bool,
+    new_amount_per_period: u64,
+    new_period_seconds: u64,
+    now_unix: i64,
+) -> Result<u64, EdgeEscrowError> {
+    if !sender_signed || sender != &stream.sender {
+        return Err(EdgeEscrowError::Unauthorized);
+    }
+    if !stream.has_flag(FLAG_CAN_UPDATE_RATE) {
+        return Err(EdgeEscrowError::RateUpdateNotAllowed);
+    }
+    if !stream.is_open() {
+        return Err(EdgeEscrowError::AlreadySettled);
+    }
+    if new_amount_per_period == 0 || new_period_seconds == 0 {
+        return Err(EdgeEscrowError::InvalidConditions);
+    }
+    let currently_unlocked = stream.unlocked_amount(now_unix);
+    stream.start_time = now_unix;
+    stream.cliff_time = now_unix;
+    stream.cliff_amount = currently_unlocked;
+    stream.period_seconds = new_period_seconds;
+    stream.amount_per_period = new_amount_per_period;
+    stream.total_paused_seconds = 0;
+    if stream.status == STREAM_STATUS_PAUSED {
+        stream.paused_at = now_unix;
+    }
+    Ok(currently_unlocked)
 }
 
 // ---------------------------------------------------------------------------
@@ -1146,6 +1194,41 @@ pub fn crank_withdraw_stream(
 }
 
 // ---------------------------------------------------------------------------
+// 13 - UpdateStreamRate (1 ML-DSA-44 signer, monotonic snapshot)
+// ---------------------------------------------------------------------------
+
+pub fn update_stream_rate(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let (new_amount_per_period, new_period_seconds) = parse_update_stream_rate(rest)?;
+
+    let sender = account(accounts, 0)?;
+    let stream_ai = account(accounts, 1)?;
+
+    let mut stream = load_stream(program_id, stream_ai)?;
+    let clock = Clock::get()?;
+    apply_update_stream_rate(
+        &mut stream,
+        sender.key,
+        sender.is_signer,
+        new_amount_per_period,
+        new_period_seconds,
+        clock.unix_timestamp,
+    )?;
+    write_stream(stream_ai, &stream)?;
+
+    solana_program::msg!(
+        "PQ_STREAM_RATE_UPDATED:{}:{}:{}",
+        stream_ai.key,
+        new_amount_per_period,
+        new_period_seconds
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // unit tests
 // ---------------------------------------------------------------------------
 
@@ -1282,12 +1365,11 @@ mod tests {
         bad[0] = b'Z';
         assert_eq!(StreamAccount::unpack(&bad), Err(ProgramError::InvalidAccountData));
 
-        let mut bad_flags = buf.clone();
-        bad_flags[176] = 128; // unknown bit
-        assert_eq!(
-            StreamAccount::unpack(&bad_flags),
-            Err(ProgramError::InvalidAccountData)
-        );
+        assert_eq!(ALL_STREAM_FLAGS, 255);
+        assert_eq!(FLAG_CAN_UPDATE_RATE, 128);
+        let mut all_flags = buf.clone();
+        all_flags[176] = 255;
+        assert!(StreamAccount::unpack(&all_flags).is_ok());
 
         let mut bad_status = buf.clone();
         bad_status[177] = 4;
@@ -1383,11 +1465,8 @@ mod tests {
             Err(EdgeEscrowError::InvalidAmount)
         );
         bad = default_create_args();
-        bad.flags = 0x80;
-        assert_eq!(
-            validate_create_stream_args(&bad, 0),
-            Err(EdgeEscrowError::InvalidArgument)
-        );
+        bad.flags = 0x80; // FLAG_CAN_UPDATE_RATE is now valid
+        assert_eq!(validate_create_stream_args(&bad, 0), Ok((1_000, 1_100)));
         // Reject invalid UTF-8 name.
         bad = default_create_args();
         bad.name_len = 2;
@@ -1668,8 +1747,81 @@ mod tests {
             Err(EdgeEscrowError::InvalidInstruction.into())
         );
         assert_eq!(
-            process_instruction(&pid, &[], &[13u8]),
+            process_instruction(&pid, &[], &[TAG_UPDATE_STREAM_RATE, 1, 2]),
+            Err(EdgeEscrowError::InvalidInstruction.into())
+        );
+        assert_eq!(
+            process_instruction(&pid, &[], &[16u8]),
             Err(ProgramError::InvalidInstructionData)
+        );
+    }
+
+    #[test]
+    fn update_stream_rate_monotonic_and_guards() {
+        // start=1000, cliff=1100, cliff_amount=200, period=10, amount_per_period=100, deposited=1000
+        let mut s = sample_stream();
+        assert_eq!(s.unlocked_amount(1_125), 400);
+
+        // Unauthorized / unsigned / zero rate / missing flag / settled guards.
+        assert_eq!(
+            apply_update_stream_rate(&mut s, &recipient(), true, 50, 20, 1_125),
+            Err(EdgeEscrowError::Unauthorized)
+        );
+        assert_eq!(
+            apply_update_stream_rate(&mut s, &sender(), false, 50, 20, 1_125),
+            Err(EdgeEscrowError::Unauthorized)
+        );
+        assert_eq!(
+            apply_update_stream_rate(&mut s, &sender(), true, 0, 20, 1_125),
+            Err(EdgeEscrowError::InvalidConditions)
+        );
+        assert_eq!(
+            apply_update_stream_rate(&mut s, &sender(), true, 50, 0, 1_125),
+            Err(EdgeEscrowError::InvalidConditions)
+        );
+        s.flags &= !FLAG_CAN_UPDATE_RATE;
+        assert_eq!(
+            apply_update_stream_rate(&mut s, &sender(), true, 50, 20, 1_125),
+            Err(EdgeEscrowError::RateUpdateNotAllowed)
+        );
+        s.flags |= FLAG_CAN_UPDATE_RATE;
+
+        // Apply rate slowdown at 1125: 400 must remain permanently vested!
+        let snap = apply_update_stream_rate(&mut s, &sender(), true, 50, 20, 1_125).unwrap();
+        assert_eq!(snap, 400);
+        assert_eq!(s.start_time, 1_125);
+        assert_eq!(s.cliff_time, 1_125);
+        assert_eq!(s.cliff_amount, 400);
+        assert_eq!(s.amount_per_period, 50);
+        assert_eq!(s.period_seconds, 20);
+        assert_eq!(s.total_paused_seconds, 0);
+
+        // Monotonic vesting after rate change.
+        assert_eq!(s.unlocked_amount(1_125), 400);
+        assert_eq!(s.unlocked_amount(1_144), 400);
+        assert_eq!(s.unlocked_amount(1_145), 450);
+        assert_eq!(s.unlocked_amount(1_165), 500);
+        assert_eq!(s.unlocked_amount(1_365), 1_000);
+        assert_eq!(s.unlocked_amount(9_999), 1_000);
+
+        // Previously paused+resumed stream: total_paused_seconds reset so unlocked never drops!
+        let mut paused_resumed = sample_stream();
+        apply_toggle_pause(&mut paused_resumed, &sender(), true, true, 1_120).unwrap();
+        apply_toggle_pause(&mut paused_resumed, &sender(), true, false, 2_120).unwrap();
+        assert_eq!(paused_resumed.total_paused_seconds, 1_000);
+        assert_eq!(paused_resumed.unlocked_amount(2_120), 400);
+        let snap2 = apply_update_stream_rate(&mut paused_resumed, &sender(), true, 200, 10, 2_120).unwrap();
+        assert_eq!(snap2, 400);
+        assert_eq!(paused_resumed.total_paused_seconds, 0);
+        assert_eq!(paused_resumed.unlocked_amount(2_120), 400);
+        assert_eq!(paused_resumed.unlocked_amount(2_130), 600);
+        assert_eq!(paused_resumed.unlocked_amount(2_150), 1_000);
+
+        // Cancelled stream rejects update.
+        s.status = STREAM_STATUS_CANCELLED;
+        assert_eq!(
+            apply_update_stream_rate(&mut s, &sender(), true, 50, 20, 1_200),
+            Err(EdgeEscrowError::AlreadySettled)
         );
     }
 

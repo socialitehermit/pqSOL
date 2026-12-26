@@ -179,13 +179,15 @@ pub const FLAG_TRANSFER_RECIPIENT: u8 = 8;
 pub const FLAG_PAUSABLE: u8 = 16;
 pub const FLAG_CAN_TOPUP: u8 = 32;
 pub const FLAG_AUTO_WITHDRAW: u8 = 64;
+pub const FLAG_CAN_UPDATE_RATE: u8 = 128;
 pub const ALL_STREAM_FLAGS: u8 = FLAG_CANCEL_SENDER
     | FLAG_CANCEL_RECIPIENT
     | FLAG_TRANSFER_SENDER
     | FLAG_TRANSFER_RECIPIENT
     | FLAG_PAUSABLE
     | FLAG_CAN_TOPUP
-    | FLAG_AUTO_WITHDRAW;
+    | FLAG_AUTO_WITHDRAW
+    | FLAG_CAN_UPDATE_RATE;
 
 pub const STREAM_STATUS_ACTIVE: u8 = 0;
 pub const STREAM_STATUS_PAUSED: u8 = 1;
@@ -406,9 +408,11 @@ pub const AIRDROP_VAULT_SEED: &[u8] = b"pq-airdrop-vault";
 pub const CLAIM_STATUS_SEED: &[u8] = b"pq-airdrop-claim";
 
 pub const DISTRIBUTOR_DISCRIMINATOR: [u8; 8] = *b"PQADRP01";
+pub const VESTED_DISTRIBUTOR_DISCRIMINATOR: [u8; 8] = *b"PQVDRP01";
 pub const CLAIM_STATUS_DISCRIMINATOR: [u8; 8] = *b"PQACLM01";
 
 pub const DISTRIBUTOR_SIZE: usize = 184;
+pub const VESTED_DISTRIBUTOR_SIZE: usize = 208;
 pub const CLAIM_STATUS_SIZE: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -540,4 +544,81 @@ pub fn claim_status_pda(program_id: &Pubkey, distributor: &Pubkey, index: u64) -
         &[CLAIM_STATUS_SEED, distributor.as_ref(), &index.to_le_bytes()],
         program_id,
     )
+}
+
+// ---------------------------------------------------------------------------
+// Vested/Cliffed Merkle Airdrop (`VestedDistributorAccount`, 208 bytes, `PQVDRP01`)
+// ---------------------------------------------------------------------------
+//
+// Extends `DistributorAccount`'s 184-byte layout verbatim:
+//   [0..184]   DistributorAccount body (with discriminator b"PQVDRP01")
+//   [184..192] unlock_start_ts (i64 LE)
+//   [192..200] unlock_end_ts (i64 LE)
+//   [200..202] unlock_cliff_bps (u16 LE, 0..=10_000)
+//   [202..208] pad2 ([u8; 6])
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VestedDistributorAccount {
+    pub base: DistributorAccount,
+    pub unlock_start_ts: i64,
+    pub unlock_end_ts: i64,
+    pub unlock_cliff_bps: u16,
+}
+
+impl VestedDistributorAccount {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < VESTED_DISTRIBUTOR_SIZE || d[0..8] != VESTED_DISTRIBUTOR_DISCRIMINATOR {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let clawed_back = d[168];
+        if clawed_back > 1 {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let unlock_cliff_bps = u16::from_le_bytes(d[200..202].try_into().unwrap());
+        if unlock_cliff_bps > 10_000 {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let base = DistributorAccount {
+            creator: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            mint: Pubkey::new_from_array(d[40..72].try_into().unwrap()),
+            distributor_id: u64::from_le_bytes(d[72..80].try_into().unwrap()),
+            merkle_root: d[80..112].try_into().unwrap(),
+            max_total_claim: u64::from_le_bytes(d[112..120].try_into().unwrap()),
+            total_claimed: u64::from_le_bytes(d[120..128].try_into().unwrap()),
+            max_num_nodes: u64::from_le_bytes(d[128..136].try_into().unwrap()),
+            num_nodes_claimed: u64::from_le_bytes(d[136..144].try_into().unwrap()),
+            start_ts: i64::from_le_bytes(d[144..152].try_into().unwrap()),
+            end_ts: i64::from_le_bytes(d[152..160].try_into().unwrap()),
+            clawback_ts: i64::from_le_bytes(d[160..168].try_into().unwrap()),
+            clawed_back,
+            bump: d[169],
+            vault_bump: d[170],
+        };
+        Ok(Self {
+            base,
+            unlock_start_ts: i64::from_le_bytes(d[184..192].try_into().unwrap()),
+            unlock_end_ts: i64::from_le_bytes(d[192..200].try_into().unwrap()),
+            unlock_cliff_bps,
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < VESTED_DISTRIBUTOR_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        if self.unlock_cliff_bps > 10_000 {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        self.base.pack(&mut d[0..DISTRIBUTOR_SIZE])?;
+        d[0..8].copy_from_slice(&VESTED_DISTRIBUTOR_DISCRIMINATOR);
+        d[184..192].copy_from_slice(&self.unlock_start_ts.to_le_bytes());
+        d[192..200].copy_from_slice(&self.unlock_end_ts.to_le_bytes());
+        d[200..202].copy_from_slice(&self.unlock_cliff_bps.to_le_bytes());
+        d[202..208].fill(0);
+        Ok(())
+    }
+
+    pub fn is_native(&self) -> bool {
+        self.base.is_native()
+    }
 }

@@ -8,8 +8,8 @@
     ws: 'wss://pqsol.xyz/rpc',
     wsPump: 'wss://pqsol.xyz/ws/pump',
     wsExplorer: 'wss://pqsol.xyz/ws/explorer',
-    genesis: 'DcnmpUPf8d6RdqLjJBGfykUMGJLgXpfTjgqp2oHRfm5m',
-    shred: '27408',
+    genesis: 'AeEAq1ohxb3xFWMaiBaQx5fSkk7ptjsNd8w68sLE6Dsa',
+    shred: '58158',
     entrypoint: 'pqsol.xyz:8201',
     knownVal: 'CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb',
     upgradeAuthority: '3yA5HzfPHnVWEURMf8TrtX51u6TabwhsUdP7Lc14Wmke',
@@ -459,12 +459,12 @@ invoke_signed(&amp;system_instruction::assign(target.key, program_id), &amp;[tar
                 <table class="docs-table">
                   <thead><tr><th>Crate</th><th>Protocols Covered</th><th>Runtime / ELF</th><th>Chain</th><th>Program ID</th></tr></thead>
                   <tbody>
-                    <tr><td><code>edge-bridge</code></td><td><a href="/docs/torus-bridge/edge-bridge">TorusBridge L1</a> (Tags 0–3)</td><td>SBPFv3 (<code>e_flags=3</code>) · 82,960 B</td><td>PQSOL</td><td><code>${C.bridgeProg}</code></td></tr>
-                    <tr><td><code>edge-amm</code></td><td><a href="/docs/locuspad/overview">LocusPad</a> &amp; <a href="/docs/basisdex/overview">BasisDEX</a> / PumpSwap (Tags 0–17)</td><td>SBPFv3 (<code>e_flags=3</code>) · 207,984 B</td><td>PQSOL</td><td><code>${C.ammProg}</code></td></tr>
-                    <tr><td><code>edge-escrow</code></td><td><a href="/docs/latch/overview">Latch Escrows, Streamflow &amp; Merkle Airdrops</a> (Tags 0–12)</td><td>SBPFv3 (<code>e_flags=3</code>) · 125,288 B</td><td>PQSOL</td><td><code>${C.escrowProg}</code></td></tr>
-                    <tr><td><code>edge-names</code></td><td><a href="/docs/pqns/overview">PQNS</a> Subdomains, SNS-IP-1 &amp; Marketplace (Tags 0–16)</td><td>SBPFv3 (<code>e_flags=3</code>) · 118,680 B</td><td>PQSOL</td><td><code>${C.namesProg}</code></td></tr>
-                    <tr><td><code>pq-squads</code></td><td><a href="/docs/pq-squads/overview">PQ Squads v4</a> Multisig &amp; Treasury (Tags 0–20)</td><td>SBPFv3 (<code>e_flags=3</code>) · 165,592 B</td><td>PQSOL</td><td><code>${C.squadsProg}</code></td></tr>
-                    <tr><td><code>pq-stake-pool</code></td><td><a href="/docs/stakepq/overview">StakePQ</a> Liquid Staking <code>stPQSOL</code> &amp; Validator CPI (Tags 0–12)</td><td>SBPFv3 (<code>e_flags=3</code>) · 117,384 B</td><td>PQSOL</td><td><code>${C.stakePoolProg}</code></td></tr>
+                    <tr><td><code>edge-bridge</code></td><td><a href="/docs/torus-bridge/edge-bridge">TorusBridge L1</a> (Tags 0–8)</td><td>SBPFv3 (<code>e_flags=3</code>) · 111,408 B</td><td>PQSOL</td><td><code>${C.bridgeProg}</code></td></tr>
+                    <tr><td><code>edge-amm</code></td><td><a href="/docs/locuspad/overview">LocusPad</a> &amp; <a href="/docs/basisdex/overview">BasisDEX</a> / PumpSwap (Tags 0–22)</td><td>SBPFv3 (<code>e_flags=3</code>) · 318,448 B</td><td>PQSOL</td><td><code>${C.ammProg}</code></td></tr>
+                    <tr><td><code>edge-escrow</code></td><td><a href="/docs/latch/overview">Latch Escrows, Streamflow &amp; Merkle Airdrops</a> (Tags 0–15)</td><td>SBPFv3 (<code>e_flags=3</code>) · 175,408 B</td><td>PQSOL</td><td><code>${C.escrowProg}</code></td></tr>
+                    <tr><td><code>edge-names</code></td><td><a href="/docs/pqns/overview">PQNS</a> Subdomains, SNS-IP-1 &amp; Marketplace (Tags 0–20)</td><td>SBPFv3 (<code>e_flags=3</code>) · 153,592 B</td><td>PQSOL</td><td><code>${C.namesProg}</code></td></tr>
+                    <tr><td><code>pq-squads</code></td><td><a href="/docs/pq-squads/overview">PQ Squads v4</a> Multisig &amp; Treasury (Tags 0–22)</td><td>SBPFv3 (<code>e_flags=3</code>) · 203,912 B</td><td>PQSOL</td><td><code>${C.squadsProg}</code></td></tr>
+                    <tr><td><code>pq-stake-pool</code></td><td><a href="/docs/stakepq/overview">StakePQ</a> Liquid Staking <code>stPQSOL</code> &amp; Validator CPI (Tags 0–17)</td><td>SBPFv3 (<code>e_flags=3</code>) · 182,552 B</td><td>PQSOL</td><td><code>${C.stakePoolProg}</code></td></tr>
                     <tr><td><code>edge-mainnet-vault</code></td><td><a href="/docs/torus-bridge/mainnet-xmss">TorusBridge XMSS-SHA256-H10 Vault</a> (Tags 0–5)</td><td>SBPFv0 (<code>e_flags=0</code>) · 117,832 B</td><td>Solana Mainnet</td><td><code>${C.mainnetVaultProg}</code></td></tr>
                   </tbody>
                 </table>
@@ -636,6 +636,9 @@ expWs.addEventListener('message', (ev) => {
                     <tr><td><code>GET /bridge-programs.json</code></td><td>PQSOL</td><td>Full deployment manifest: all 6 SBPFv3 program IDs, PDAs, quorum keys, and Mainnet XMSS roots</td></tr>
                     <tr><td><code>GET /api/network</code></td><td>PQSOL</td><td>Live slot, epoch, genesis hash, shred version, validators, bridge vault, burn totals, and <code>pqConsensusFinality</code></td></tr>
                     <tr><td><code>GET /api/bridge/status</code></td><td>TorusBridge</td><td>Live Mainnet and L1 reserves, transfer limits, and active bridge mode</td></tr>
+                    <tr><td><code>GET /api/bridge/assets</code></td><td>TorusBridge</td><td>Registered multi-asset bridged SPL tokens (<code>EDGBTC01</code>) and limits</td></tr>
+                    <tr><td><code>GET /api/bridge/guardians</code></td><td>TorusBridge</td><td>Configured N-of-M ML-DSA-44 Guardian Set (<code>EDGGRD01</code>, up to 7 guardians)</td></tr>
+                    <tr><td><code>POST /api/bridge/build/return-spl</code></td><td>TorusBridge</td><td>Builds unsigned Tag 7 <code>ReturnSplToMainnet</code> instruction</td></tr>
                     <tr><td><code>POST /api/bridge/prepare-deposit</code></td><td>TorusBridge</td><td>Builds an unsigned Mainnet SPL deposit + memo transaction</td></tr>
                     <tr><td><code>POST /api/bridge/redeem</code></td><td>TorusBridge</td><td>Verifies a finalized Mainnet lock and releases native PQSOL on L1</td></tr>
                     <tr><td><code>POST /api/bridge/return</code></td><td>TorusBridge</td><td>Verifies a finalized L1 return and unlocks Mainnet SPL via the XMSS vault</td></tr>
@@ -665,8 +668,10 @@ expWs.addEventListener('message', (ev) => {
                     <tr><td><code>GET /api/pump/koth</code></td><td>Current King-of-the-Hill token closest to graduation</td></tr>
                     <tr><td><code>GET /api/pump/trending</code></td><td>Filtered boards: <code>koth</code>, <code>graduating</code>, <code>graduated</code>, <code>new</code>, <code>trending</code></td></tr>
                     <tr><td><code>GET /api/pump/holders/:mint</code></td><td>Token holder distribution and top balances</td></tr>
+                    <tr><td><code>GET /api/pump/holder-rewards/:mint</code></td><td>Token holder rewards pool state &amp; distribution status</td></tr>
+                    <tr><td><code>GET /api/pump/volume-incentives/:address</code></td><td>Trader volume accumulator &amp; claimable incentive vault</td></tr>
                     <tr><td><code>GET /api/pump/profile/:address</code></td><td>Creator/trader profile with launches, holdings, and creator fees</td></tr>
-                    <tr><td><code>POST /api/pump/build/:action</code></td><td>Build unsigned ixs: <code>set-fee-sharing</code>, <code>distribute-fee-sharing</code>, <code>claim-cashback</code>, <code>accrue-cashback</code>, <code>configure-block0-tax</code></td></tr>
+                    <tr><td><code>POST /api/pump/build/:action</code></td><td>Build unsigned ixs: <code>set-fee-sharing</code>, <code>distribute-fee-sharing</code>, <code>claim-cashback</code>, <code>accrue-cashback</code>, <code>configure-block0-tax</code>, <code>transfer-fee-authority</code>, <code>revoke-fee-authority</code>, <code>enable-holder-rewards</code>, <code>distribute-holder-rewards</code>, <code>sync-volume-incentives</code>, <code>claim-volume-incentives</code></td></tr>
                   </tbody>
                 </table>
               </div>
@@ -682,7 +687,7 @@ expWs.addEventListener('message', (ev) => {
                     <tr><td><code>GET /api/squads/multisig/:address/proposals</code></td><td>All proposals with vote tallies, status, and linked tx payloads</td></tr>
                     <tr><td><code>GET /api/squads/multisig/:address/batches</code></td><td>Ordered multi-transaction batches and execution progress</td></tr>
                     <tr><td><code>GET /api/squads/multisig/:address/spending-limits</code></td><td>Active recurring or one-time spending limits</td></tr>
-                    <tr><td><code>POST /api/squads/build/:action</code></td><td>Unsigned ix builder for all 21 tags (<code>create</code>, <code>proposal-*</code>, <code>vault-tx-*</code>, <code>approve</code>/<code>reject</code>/<code>cancel</code>/<code>execute</code>, <code>config-tx-*</code>, <code>spending-limit-*</code>, <code>buffer-*</code>, <code>batch-*</code>)</td></tr>
+                    <tr><td><code>POST /api/squads/build/:action</code></td><td>Unsigned ix builder for all 23 tags (<code>create</code>, <code>proposal-*</code>, <code>vault-tx-*</code>, <code>approve</code>/<code>reject</code>/<code>cancel</code>/<code>execute</code>, <code>config-tx-*</code>, <code>spending-limit-*</code>, <code>buffer-*</code>, <code>batch-*</code>, <code>vault-tx-close</code>, <code>batch-close</code>)</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -698,11 +703,11 @@ expWs.addEventListener('message', (ev) => {
                     <tr><td><code>GET /api/streams/crankable</code></td><td>Streams with <code>FLAG_AUTO_WITHDRAW=64</code> and claimable unlocked balances</td></tr>
                     <tr><td><code>GET /api/streams/address/:address</code></td><td>Streams sent or received by <code>:address</code></td></tr>
                     <tr><td><code>GET /api/streams/:streamPda</code></td><td>Single decoded <code>StreamAccount</code> (<code>PQSTRM01</code>) with live unlocked math</td></tr>
-                    <tr><td><code>POST /api/streams/build/:action</code></td><td>Unsigned ix builder: <code>create</code>, <code>withdraw</code>, <code>cancel</code>, <code>transfer</code>, <code>topup</code>, <code>pause</code>, <code>resume</code>, <code>crank</code></td></tr>
-                    <tr><td><code>GET /api/streams/airdrops</code></td><td>List indexed SHA-256 Merkle airdrop distributors</td></tr>
-                    <tr><td><code>GET /api/streams/airdrops/:pda</code></td><td>Single decoded <code>DistributorAccount</code> (<code>PQADRP01</code>) with claim progress</td></tr>
+                    <tr><td><code>POST /api/streams/build/:action</code></td><td>Unsigned ix builder: <code>create</code>, <code>withdraw</code>, <code>cancel</code>, <code>transfer</code>, <code>topup</code>, <code>pause</code>, <code>resume</code>, <code>crank</code>, <code>update-rate</code></td></tr>
+                    <tr><td><code>GET /api/streams/airdrops</code></td><td>List indexed instant &amp; vested SHA-256 Merkle airdrop distributors</td></tr>
+                    <tr><td><code>GET /api/streams/airdrops/:pda</code></td><td>Single decoded <code>DistributorAccount</code> (<code>PQADRP01</code>) or <code>VestedDistributorAccount</code> (<code>PQVDRP01</code>, 208 B)</td></tr>
                     <tr><td><code>POST /api/streams/airdrops/build-tree</code></td><td>Build deterministic SHA-256 Merkle tree &amp; per-claimant proofs</td></tr>
-                    <tr><td><code>POST /api/streams/airdrops/build/:action</code></td><td>Unsigned ix builder: <code>create</code>, <code>claim</code>, <code>clawback</code></td></tr>
+                    <tr><td><code>POST /api/streams/airdrops/build/:action</code></td><td>Unsigned ix builder: <code>create</code>, <code>claim</code>, <code>clawback</code>, <code>create-vested</code>, <code>claim-vested</code></td></tr>
                   </tbody>
                 </table>
               </div>
@@ -716,11 +721,12 @@ expWs.addEventListener('message', (ev) => {
                     <tr><td><code>GET /api/names/resolve/:name</code></td><td>Forward lookup from a <code>.pq</code> name to its owner and target address</td></tr>
                     <tr><td><code>GET /api/names/reverse/:address</code></td><td>Verified reverse lookup from an address to its primary <code>.pq</code> name</td></tr>
                     <tr><td><code>POST /api/names/index</code></td><td>Immediately index a newly registered name</td></tr>
-                    <tr><td><code>GET /api/sns/spec</code></td><td>Tags 0–16, all 12 SNS-IP-1 record types, discriminators, and marketplace fee bps</td></tr>
+                    <tr><td><code>GET /api/sns/spec</code></td><td>Tags 0–20, all 12 SNS-IP-1 record types, discriminators, and marketplace fee bps</td></tr>
                     <tr><td><code>GET /api/sns/profile/:domain</code></td><td>Full domain record, subdomains, and all typed SNS-IP-1 profile records</td></tr>
+                    <tr><td><code>GET /api/sns/subdomains/:name</code></td><td>List all subdomains under parent <code>.pq</code> domain <code>:name</code></td></tr>
                     <tr><td><code>GET /api/sns/reverse-batch</code></td><td>Batch reverse-resolve multiple addresses to primary <code>.pq</code> handles</td></tr>
-                    <tr><td><code>POST /api/sns/build/:action</code></td><td>Unsigned ix builder: <code>create-subdomain</code>, <code>update-subdomain</code>, <code>set-record</code>, <code>delete-record</code>, <code>clear-reverse</code></td></tr>
-                    <tr><td><code>GET /api/sns/marketplace/listings</code></td><td>Active on-chain <code>.pq</code> domain listings (<code>PQLST001</code>)</td></tr>
+                    <tr><td><code>POST /api/sns/build/:action</code></td><td>Unsigned ix builder: <code>create-subdomain</code>, <code>update-subdomain</code>, <code>set-record</code>, <code>delete-record</code>, <code>clear-reverse</code>, <code>burn-name</code>, <code>transfer-subdomain</code>, <code>delete-subdomain</code>, <code>verify-record-roa</code></td></tr>
+                    <tr><td><code>GET /api/sns/marketplace/listings</code></td><td>Active on-chain <code>.pq</code> domain listings (<code>PQLST001</code>, supports <code>?category=all|short|digits|letters</code>)</td></tr>
                     <tr><td><code>GET /api/sns/marketplace/offers/:domain</code></td><td>Active escrowed offers (<code>PQOFR001</code>) for a domain</td></tr>
                     <tr><td><code>POST /api/sns/marketplace/build/:action</code></td><td>Unsigned ix builder: <code>list</code>, <code>cancel-listing</code>, <code>buy</code>, <code>make-offer</code>, <code>cancel-offer</code>, <code>accept-offer</code></td></tr>
                   </tbody>
@@ -738,8 +744,9 @@ expWs.addEventListener('message', (ev) => {
                     <tr><td><code>GET /api/stake-pool/spec</code></td><td><code>stPQSOL</code> mint, PDAs, TVL, live exchange rate, fees, and cooldown epochs</td></tr>
                     <tr><td><code>GET /api/stake-pool/quote</code></td><td>Quote deposits, instant withdrawals, and delayed unstake tickets</td></tr>
                     <tr><td><code>GET /api/stake-pool/tickets/:owner</code></td><td>Pending <code>DelayedUnstakeTicket</code> accounts (<code>PQSTKT01</code>) for an owner</td></tr>
+                    <tr><td><code>GET /api/stake-pool/metadata.json</code></td><td><code>stPQSOL</code> liquid staking token metadata JSON</td></tr>
                     <tr><td><code>GET /api/stake-pool/validators</code></td><td>Decoded <code>ValidatorList</code> PDA (<code>9r3Ms4RtpKkPKULdR7CbbWxMXxcVtkBeBXeUJY3HS6p6</code>)</td></tr>
-                    <tr><td><code>POST /api/stake-pool/build/:action</code></td><td>Unsigned ix builder: <code>deposit</code>, <code>withdraw-instant</code>, <code>order-unstake</code>, <code>claim-unstake</code>, <code>inject-rewards</code>, <code>init-validator-list</code>, <code>add-validator</code>, <code>increase-stake</code>, <code>decrease-stake</code>, <code>harvest-stake</code></td></tr>
+                    <tr><td><code>POST /api/stake-pool/build/:action</code></td><td>Unsigned ix builder: <code>deposit</code>, <code>withdraw-instant</code>, <code>order-unstake</code>, <code>claim-unstake</code>, <code>inject-rewards</code>, <code>init-validator-list</code>, <code>add-validator</code>, <code>increase-stake</code>, <code>decrease-stake</code>, <code>harvest-stake</code>, <code>set-staker</code>, <code>update-validator-balance</code>, <code>remove-validator</code>, <code>deposit-stake</code>, <code>withdraw-stake</code></td></tr>
                   </tbody>
                 </table>
               </div>
@@ -757,7 +764,9 @@ expWs.addEventListener('message', (ev) => {
                     <tr><td><code>GET /api/pq/tx-metrics/:sig</code></td><td>Wire bytes, shreds used, ML-DSA signer count, CU, programs touched, and resolved <code>.pq</code> handles</td></tr>
                     <tr><td><code>GET /api/pq/block-metrics/:slot</code></td><td>Aggregated per-block PQ telemetry (V2 share, bytes, ML-DSA verifications)</td></tr>
                     <tr><td><code>GET /api/pq/protocol-matrix</code></td><td>Live 9-protocol feature-parity matrix with ELF sizes, runtimes, and V2 wire-byte proofs</td></tr>
+                    <tr><td><code>GET /api/pq/tokens</code></td><td>Token leaderboard &amp; metrics powering <code>/explorer/tokens</code></td></tr>
                     <tr><td><code>GET /api/pq/token-holders/:mint</code></td><td>Holder table &amp; distribution metrics for any SPL token mint</td></tr>
+                    <tr><td><code>GET /api/pq/address-activity/:address</code></td><td>Token Transfers, DeFi Swaps, and full activity history (supports <code>?format=csv</code>)</td></tr>
                     <tr><td><code>GET /api/pq/program-stats</code></td><td>Aggregated usage counts and metrics across all 6 L1 programs</td></tr>
                     <tr><td><code>GET /api/wallet/portfolio/:address</code></td><td>Unified balances: native PQSOL, SPL tokens, <code>stPQSOL</code>, multisigs, streams, creator vaults, and <code>.pq</code> handles</td></tr>
                     <tr><td><code>GET /api/wallet/hd-spec</code></td><td>Deterministic multi-account HD derivation spec (<code>m/759'/501'/{accountIndex}'</code>)</td></tr>

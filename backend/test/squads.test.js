@@ -43,6 +43,7 @@ import {
   SPENDING_LIMIT_SIZE,
   STATUS_ACTIVE,
   STATUS_APPROVED,
+  TAG_BATCH_ACCOUNTS_CLOSE,
   TAG_BATCH_ADD_TX,
   TAG_BATCH_CREATE,
   TAG_BATCH_EXECUTE_TX,
@@ -61,10 +62,12 @@ import {
   TAG_TX_BUFFER_CLOSE,
   TAG_TX_BUFFER_CREATE,
   TAG_TX_BUFFER_EXTEND,
+  TAG_VAULT_TX_ACCOUNTS_CLOSE,
   TAG_VAULT_TX_CREATE,
   TAG_VAULT_TX_CREATE_FROM_BUFFER,
   TAG_VAULT_TX_EXECUTE,
   TX_BUFFER_HEADER_SIZE,
+  buildBatchAccountsCloseIx,
   buildBatchAddTransactionIx,
   buildBatchCreateIx,
   buildBatchExecuteTransactionIx,
@@ -84,6 +87,7 @@ import {
   buildTransactionBufferCloseIx,
   buildTransactionBufferCreateIx,
   buildTransactionBufferExtendIx,
+  buildVaultTransactionAccountsCloseIx,
   buildVaultTransactionCreateFromBufferIx,
   buildVaultTransactionCreateIx,
   buildVaultTransactionExecuteIx,
@@ -1234,5 +1238,103 @@ test("H11: /member/:address SQLite cache refreshes automatically after TTL expir
   } finally {
     await new Promise((resolve) => server.close(resolve));
     db.close();
+  }
+});
+
+test("Tags 21 & 22: VaultTransactionAccountsClose and BatchAccountsClose builders, decoders, and build routes", async () => {
+  const pid = Keypair.generate().publicKey;
+  const s1 = pqSigner(81).address;
+  const [msPda] = deriveMultisigPda(pid, s1, 91n);
+
+  const ix21 = buildVaultTransactionAccountsCloseIx({
+    programId: pid,
+    closer: s1,
+    multisig: msPda,
+    txIndex: 4n,
+    rentRecipient: s1,
+  });
+  assert.equal(ix21.keys.length, 5);
+  assert.deepEqual(decodeSquadsInstruction(ix21.data), {
+    tag: TAG_VAULT_TX_ACCOUNTS_CLOSE,
+    name: "VaultTransactionAccountsClose",
+    txIndex: 4n,
+  });
+
+  const ix22Batch = buildBatchAccountsCloseIx({
+    programId: pid,
+    closer: s1,
+    multisig: msPda,
+    batchIndex: 5n,
+    batchTxIdx: 0,
+    rentRecipient: s1,
+  });
+  assert.equal(ix22Batch.keys.length, 5);
+  assert.deepEqual(decodeSquadsInstruction(ix22Batch.data), {
+    tag: TAG_BATCH_ACCOUNTS_CLOSE,
+    name: "BatchAccountsClose",
+    batchIndex: 5n,
+    batchTxIdx: 0,
+  });
+
+  const ix22Tx = buildBatchAccountsCloseIx({
+    programId: pid,
+    closer: s1,
+    multisig: msPda,
+    batchIndex: 5n,
+    batchTxIdx: 2,
+    rentRecipient: s1,
+  });
+  assert.equal(ix22Tx.keys.length, 6);
+  assert.deepEqual(decodeSquadsInstruction(ix22Tx.data), {
+    tag: TAG_BATCH_ACCOUNTS_CLOSE,
+    name: "BatchAccountsClose",
+    batchIndex: 5n,
+    batchTxIdx: 2,
+  });
+
+  const app = express();
+  app.use(createSquadsRouter({ rpc: {}, programId: pid }));
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const postBuild = (action, body) =>
+      fetch(`${base}/api/squads/build/${action}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }).then((r) => r.json());
+
+    const b21 = await postBuild("vault-tx-close", {
+      closer: s1.toBase58(),
+      multisig: msPda.toBase58(),
+      txIndex: "4",
+      rentRecipient: s1.toBase58(),
+    });
+    assert.equal(decodeSquadsInstruction(Buffer.from(b21.instruction.dataBase64, "base64")).tag, TAG_VAULT_TX_ACCOUNTS_CLOSE);
+    assert.equal(b21.derived.vaultTransaction, deriveTransactionPda(pid, msPda, 4n)[0].toBase58());
+
+    const b22a = await postBuild("batch-close", {
+      closer: s1.toBase58(),
+      multisig: msPda.toBase58(),
+      batchIndex: "5",
+      batchTxIdx: 0,
+      rentRecipient: s1.toBase58(),
+    });
+    assert.equal(decodeSquadsInstruction(Buffer.from(b22a.instruction.dataBase64, "base64")).tag, TAG_BATCH_ACCOUNTS_CLOSE);
+    assert.equal(b22a.derived.batch, deriveBatchPda(pid, msPda, 5n)[0].toBase58());
+    assert.equal(b22a.derived.batchTransaction, undefined);
+
+    const b22b = await postBuild("batch-close", {
+      closer: s1.toBase58(),
+      multisig: msPda.toBase58(),
+      batchIndex: "5",
+      batchTxIdx: 2,
+      rentRecipient: s1.toBase58(),
+    });
+    assert.equal(decodeSquadsInstruction(Buffer.from(b22b.instruction.dataBase64, "base64")).batchTxIdx, 2);
+    assert.equal(b22b.derived.batchTransaction, deriveBatchTransactionPda(pid, msPda, 5n, 2)[0].toBase58());
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });

@@ -120,6 +120,8 @@ export const TAG_BATCH_CREATE = 17;
 export const TAG_BATCH_ADD_TX = 18;
 export const TAG_BATCH_EXECUTE_TX = 19;
 export const TAG_PROPOSAL_CLOSE = 20;
+export const TAG_VAULT_TX_ACCOUNTS_CLOSE = 21;
+export const TAG_BATCH_ACCOUNTS_CLOSE = 22;
 
 export const MULTISIG_HEADER_SIZE = 136;
 export const MEMBER_SIZE = 33;
@@ -1477,6 +1479,82 @@ export function buildProposalCloseIx({
   });
 }
 
+export function buildVaultTransactionAccountsCloseIx({
+  programId,
+  closer,
+  multisig,
+  txIndex,
+  rentRecipient,
+}) {
+  const pid = toPublicKey(programId, "programId");
+  const closerKey = toPublicKey(closer, "closer");
+  const msKey = toPublicKey(multisig, "multisig");
+  const recipientKey = toPublicKey(rentRecipient, "rentRecipient");
+  const [proposalPda] = deriveProposalPda(pid, msKey, txIndex);
+  const [vaultTxPda] = deriveTransactionPda(pid, msKey, txIndex);
+  return new TransactionInstruction({
+    programId: pid,
+    keys: [
+      { pubkey: closerKey, isSigner: true, isWritable: false },
+      { pubkey: msKey, isSigner: false, isWritable: false },
+      { pubkey: proposalPda, isSigner: false, isWritable: true },
+      { pubkey: vaultTxPda, isSigner: false, isWritable: true },
+      { pubkey: recipientKey, isSigner: false, isWritable: true },
+    ],
+    data: Buffer.concat([
+      Buffer.from([TAG_VAULT_TX_ACCOUNTS_CLOSE]),
+      u64Le(txIndex, "txIndex"),
+    ]),
+  });
+}
+
+export function buildBatchAccountsCloseIx({
+  programId,
+  closer,
+  multisig,
+  batchIndex,
+  batchTxIdx = 0,
+  rentRecipient,
+}) {
+  const pid = toPublicKey(programId, "programId");
+  const closerKey = toPublicKey(closer, "closer");
+  const msKey = toPublicKey(multisig, "multisig");
+  const recipientKey = toPublicKey(rentRecipient, "rentRecipient");
+  const txSlot = u32Val(batchTxIdx, "batchTxIdx");
+  const [proposalPda] = deriveProposalPda(pid, msKey, batchIndex);
+  const [batchPda] = deriveBatchPda(pid, msKey, batchIndex);
+  const keys =
+    txSlot === 0
+      ? [
+          { pubkey: closerKey, isSigner: true, isWritable: false },
+          { pubkey: msKey, isSigner: false, isWritable: false },
+          { pubkey: proposalPda, isSigner: false, isWritable: true },
+          { pubkey: batchPda, isSigner: false, isWritable: true },
+          { pubkey: recipientKey, isSigner: false, isWritable: true },
+        ]
+      : [
+          { pubkey: closerKey, isSigner: true, isWritable: false },
+          { pubkey: msKey, isSigner: false, isWritable: false },
+          { pubkey: proposalPda, isSigner: false, isWritable: false },
+          { pubkey: batchPda, isSigner: false, isWritable: false },
+          {
+            pubkey: deriveBatchTransactionPda(pid, msKey, batchIndex, txSlot)[0],
+            isSigner: false,
+            isWritable: true,
+          },
+          { pubkey: recipientKey, isSigner: false, isWritable: true },
+        ];
+  return new TransactionInstruction({
+    programId: pid,
+    keys,
+    data: Buffer.concat([
+      Buffer.from([TAG_BATCH_ACCOUNTS_CLOSE]),
+      u64Le(batchIndex, "batchIndex"),
+      u32Le(txSlot, "batchTxIdx"),
+    ]),
+  });
+}
+
 /**
  * Splits a large serialized VaultTransaction payload (up to 4,096 B) into
  * 1-signer ML-DSA-44-safe buffer transactions: Create + Extend... + CreateFromBuffer.
@@ -1709,6 +1787,23 @@ export function decodeSquadsInstruction(rawData) {
         txIndex: buf.readBigUInt64LE(1),
       };
     }
+    case TAG_VAULT_TX_ACCOUNTS_CLOSE: {
+      if (buf.length !== 9) throw new Error("bad VaultTransactionAccountsClose length");
+      return {
+        tag,
+        name: "VaultTransactionAccountsClose",
+        txIndex: buf.readBigUInt64LE(1),
+      };
+    }
+    case TAG_BATCH_ACCOUNTS_CLOSE: {
+      if (buf.length !== 13) throw new Error("bad BatchAccountsClose length");
+      return {
+        tag,
+        name: "BatchAccountsClose",
+        batchIndex: buf.readBigUInt64LE(1),
+        batchTxIdx: buf.readUInt32LE(9),
+      };
+    }
     default:
       throw new Error(`unknown pq-squads instruction tag: ${tag}`);
   }
@@ -1903,6 +1998,29 @@ export function measureSquadsWireSizes({
       closer: creator,
       multisig: msPda,
       txIndex: 1n,
+      rentRecipient: creator,
+    }),
+    vaultTxClose: buildVaultTransactionAccountsCloseIx({
+      programId: pid,
+      closer: creator,
+      multisig: msPda,
+      txIndex: 1n,
+      rentRecipient: creator,
+    }),
+    batchClose: buildBatchAccountsCloseIx({
+      programId: pid,
+      closer: creator,
+      multisig: msPda,
+      batchIndex: 4n,
+      batchTxIdx: 0,
+      rentRecipient: creator,
+    }),
+    batchTxClose: buildBatchAccountsCloseIx({
+      programId: pid,
+      closer: creator,
+      multisig: msPda,
+      batchIndex: 4n,
+      batchTxIdx: 1,
       rentRecipient: creator,
     }),
   };
@@ -2715,6 +2833,33 @@ export function createSquadsRouter({ rpc, programId, db = null, memberCacheTtlMs
           ix = buildProposalCloseIx({ programId: pid, ...body });
           derived = {
             proposal: deriveProposalPda(pid, body.multisig, body.txIndex)[0].toBase58(),
+          };
+          break;
+        }
+        case "vault-tx-close": {
+          ix = buildVaultTransactionAccountsCloseIx({ programId: pid, ...body });
+          derived = {
+            proposal: deriveProposalPda(pid, body.multisig, body.txIndex)[0].toBase58(),
+            vaultTransaction: deriveTransactionPda(pid, body.multisig, body.txIndex)[0].toBase58(),
+          };
+          break;
+        }
+        case "batch-close": {
+          const batchTxIdx = Number(body.batchTxIdx ?? 0);
+          ix = buildBatchAccountsCloseIx({ programId: pid, ...body, batchTxIdx });
+          derived = {
+            proposal: deriveProposalPda(pid, body.multisig, body.batchIndex)[0].toBase58(),
+            batch: deriveBatchPda(pid, body.multisig, body.batchIndex)[0].toBase58(),
+            ...(batchTxIdx >= 1
+              ? {
+                  batchTransaction: deriveBatchTransactionPda(
+                    pid,
+                    body.multisig,
+                    body.batchIndex,
+                    batchTxIdx,
+                  )[0].toBase58(),
+                }
+              : {}),
           };
           break;
         }

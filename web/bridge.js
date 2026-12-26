@@ -297,6 +297,30 @@
       .map(([k, v]) => `<div>${escapeHtml(k)}<b>${typeof v === 'string' && v.includes('copy-pill') ? v : typeof v === 'string' && v.startsWith('<span') ? v : escapeHtml(String(v))}</b></div>`)
       .join('');
     if (isValidAddress(s.bridgeVaultPda)) $('bridgeVaultLink').href = addressLink(s.bridgeVaultPda);
+    Promise.allSettled([apiGet('/api/bridge/assets'), apiGet('/api/bridge/guardians')]).then(([aRes, gRes]) => {
+      if (aRes.status === 'fulfilled' && aRes.value && $('bridgeAssetsList')) {
+        const assets = Array.isArray(aRes.value.assets) ? aRes.value.assets : [];
+        if ($('bridgeAssetsCount')) $('bridgeAssetsCount').textContent = String(assets.length);
+        $('bridgeAssetsList').innerHTML = assets
+          .map((a) => `<div>${escapeHtml(a.symbol || (a.edgenetMint ? a.edgenetMint.slice(0, 6) + '…' : 'SPL'))} · ${escapeHtml(a.kind)}<b>${escapeHtml(a.active ? 'Active · 1:1' : 'Paused')}</b></div>`)
+          .join('');
+      }
+      if (gRes.status === 'fulfilled' && gRes.value && $('bridgeGuardianFacts')) {
+        const g = gRes.value;
+        if ($('bridgeGuardianMode')) $('bridgeGuardianMode').textContent = g.mode || '2-of-2 PQ';
+        const gRows = [
+          ['Quorum', `${g.threshold ?? 2} of ${g.count ?? 2} (max ${g.maxGuardians ?? 7})`],
+          ['GuardianSet PDA', isValidAddress(g.guardianSetPda) ? copyPill(g.guardianSetPda, { short: true, mono: true }) : '—'],
+          ['Status', g.configured ? `On-chain Set #${g.setIndex}` : '2-of-2 Authority + Co-signer'],
+        ];
+        (g.guardians || []).forEach((pk, idx) => {
+          gRows.push([`Signer #${idx + 1}`, isValidAddress(pk) ? copyPill(pk, { short: true, mono: true }) : escapeHtml(String(pk))]);
+        });
+        $('bridgeGuardianFacts').innerHTML = gRows
+          .map(([k, v]) => `<div>${escapeHtml(k)}<b>${typeof v === 'string' && v.includes('copy-pill') ? v : escapeHtml(String(v))}</b></div>`)
+          .join('');
+      }
+    });
     const simulated = s.mode === 'simulated';
     $('bridgeModeNote').textContent = simulated ? 'Simulated bridge. Do not send real Mainnet funds.'
       : s.mode ? `Bridge mode: ${s.mode}. Check both reserves before signing.` : 'Bridge mode unavailable. Check the network before signing.';

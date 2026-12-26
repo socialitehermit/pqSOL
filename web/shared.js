@@ -930,6 +930,8 @@
       feeSharingActive: bytes[388] !== 0,
       block0ExtraBurnBps: readU16(bytes, 389),
       block0WindowSlots: bytes[391],
+      holderRewardsActive: bytes[392] !== 0,
+      feeAuthorityLocked: bytes[393] !== 0,
     };
   }
 
@@ -1219,9 +1221,11 @@
     if (Number(options.creatorFeeBps || 0) > 0 && isValidAddress(options.creator)) {
       const poolBytes = parseAddressBytes(pool.address);
       const cfPda = pdaWithSdk(sdk, ammProgramId, ['pq-creator-fee', poolBytes]);
-      const cvPda = options.feeSharingActive
-        ? pdaWithSdk(sdk, ammProgramId, ['pool-creator-vault', poolBytes])
-        : pdaWithSdk(sdk, ammProgramId, ['creator-vault', parseAddressBytes(options.creator)]);
+      const cvPda = options.holderRewardsActive
+        ? pdaWithSdk(sdk, ammProgramId, ['pq-holder-rewards', poolBytes])
+        : options.feeSharingActive
+          ? pdaWithSdk(sdk, ammProgramId, ['pool-creator-vault', poolBytes])
+          : pdaWithSdk(sdk, ammProgramId, ['creator-vault', parseAddressBytes(options.creator)]);
       swapKeys.push([cfPda.address, false, false], [cvPda.address, false, true]);
     }
     const interfaceIx = makeInstruction(sdk, ammProgramId, swapKeys, data);
@@ -1464,16 +1468,68 @@
     return `<button type="button" class="copy-pill${options.mono ? ' mono' : ''}" data-copy="${escapeHtml(value)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"><span>${escapeHtml(display)}</span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg></button>`;
   }
 
+  function isPqsolDomain() {
+    if (!hasDOM) return false;
+    const h = (location.hostname || '').toLowerCase();
+    return h === 'pqsol.xyz' || h.endsWith('.pqsol.xyz');
+  }
+
+  function canonicalTargetForPath(pathOnly) {
+    const p = String(pathOnly || '/');
+    if (p === '/' || p === '/index.html') return { origin: 'https://pqsol.xyz', path: '/' };
+    if (p === '/ecosystem' || p === '/ecosystem.html') return { origin: 'https://pqsol.xyz', path: '/ecosystem' };
+    if (p === '/squads' || p === '/squads.html' || p === '/multisig') return { origin: 'https://pqsol.xyz', path: '/squads' };
+    if (p === '/wallet' || p === '/wallet.html') return { origin: 'https://lattice.pqsol.xyz', path: '/' };
+    if (p === '/bridge' || p === '/bridge.html') return { origin: 'https://torus.pqsol.xyz', path: '/' };
+    if (p === '/stake' || p === '/stake.html') return { origin: 'https://stake.pqsol.xyz', path: '/' };
+    if (p === '/names' || p === '/names.html') return { origin: 'https://pqns.pqsol.xyz', path: '/' };
+    if (p === '/markets' || p === '/markets.html') return { origin: 'https://basis.pqsol.xyz', path: '/' };
+    if (p === '/coin' || p.startsWith('/coin/')) return { origin: 'https://basis.pqsol.xyz', path: p };
+    if (p === '/launchpad' || p === '/launchpad.html') return { origin: 'https://locus.pqsol.xyz', path: '/' };
+    if (p === '/schedules' || p === '/schedules.html') return { origin: 'https://latch.pqsol.xyz', path: '/' };
+    if (p === '/explorer' || p === '/explorer.html') return { origin: 'https://pqscan.pqsol.xyz', path: '/' };
+    if (p.startsWith('/explorer/')) return { origin: 'https://pqscan.pqsol.xyz', path: p };
+    if (p === '/network' || p === '/network.html') return { origin: 'https://pqnode.pqsol.xyz', path: '/' };
+    if (p === '/docs' || p === '/docs.html') return { origin: 'https://docs.pqsol.xyz', path: '/' };
+    if (p.startsWith('/docs/')) return { origin: 'https://docs.pqsol.xyz', path: p };
+    return null;
+  }
+
+  function canonicalHref(href) {
+    const raw = String(href || '');
+    if (!raw.startsWith('/') || raw.startsWith('//') || !isPqsolDomain()) return raw;
+    const m = raw.match(/^([^?#]*)(\?[^#]*)?(#.*)?$/);
+    const pathOnly = m ? m[1] : raw;
+    const qs = (m && m[2]) || '';
+    const hash = (m && m[3]) || '';
+    const target = canonicalTargetForPath(pathOnly);
+    if (!target) return raw;
+    const cleanPath = target.path + qs + hash;
+    if (hasDOM && location.origin.toLowerCase() === target.origin) return cleanPath;
+    return `${target.origin}${cleanPath}`;
+  }
+
+  function canonicalizePageLinks(rootEl) {
+    if (!hasDOM || !isPqsolDomain()) return;
+    const scope = rootEl || document;
+    scope.querySelectorAll('a[href^="/"]').forEach((a) => {
+      const raw = a.getAttribute('href');
+      if (!raw || raw.startsWith('//') || raw === '/bridge-programs.json' || raw.startsWith('/api/')) return;
+      const next = canonicalHref(raw);
+      if (next !== raw) a.setAttribute('href', next);
+    });
+  }
+
   function txLink(sig) {
-    return `/explorer/tx/${encodeURIComponent(sig)}`;
+    return canonicalHref(`/explorer/tx/${encodeURIComponent(sig)}`);
   }
 
   function addressLink(addr) {
-    return `/explorer/address/${encodeURIComponent(addr)}`;
+    return canonicalHref(`/explorer/address/${encodeURIComponent(addr)}`);
   }
 
   function coinLink(mint) {
-    return `/coin/${encodeURIComponent(mint)}`;
+    return canonicalHref(`/coin/${encodeURIComponent(mint)}`);
   }
 
   function solscanTx(sig) {
@@ -1554,6 +1610,17 @@
   ];
 
   function isRouteActive(href, path) {
+    const sub = hasDOM ? (location.hostname || '').toLowerCase().match(/^([a-z0-9-]+)\.pqsol\.xyz$/)?.[1] : null;
+    if (sub && path === '/') {
+      if (href === '/markets') return sub === 'basis';
+      if (href === '/launchpad') return sub === 'locus';
+      if (href === '/bridge') return sub === 'torus';
+      if (href === '/explorer') return sub === 'pqscan';
+      if (href === '/network') return sub === 'pqnode';
+      if (href === '/docs') return sub === 'docs';
+      if (href === '/ecosystem') return sub === 'latch' || sub === 'pqns' || sub === 'stake' || sub === 'squads';
+      return false;
+    }
     if (href === '/markets') return path === '/markets' || path === '/coin' || path.startsWith('/coin/');
     if (href === '/explorer') return path === '/explorer' || path.startsWith('/explorer/');
     if (href === '/ecosystem') {
@@ -1602,19 +1669,11 @@
   }
 
   function brandInner() {
-    const sub = detectSubdomainApp();
-    if (sub) {
-      return `<img class="brand-mark brand-mark-app" src="${sub.logo}" alt="" width="26" height="26" /><span class="brand-name">${escapeHtml(sub.name)}</span>`;
-    }
     return `<img class="brand-mark" src="/assets/edge-mark.svg" alt="" width="26" height="26" /><span class="brand-name">PQSOL</span>`;
   }
 
   function brandHtml() {
-    const sub = detectSubdomainApp();
-    if (sub) {
-      return `<div class="brand-cluster"><a class="brand" href="${sub.home}" aria-label="${escapeHtml(sub.name)}">${brandInner()}</a><a class="brand-parent-pill" href="https://pqsol.xyz" title="Back to PQSOL">PQSOL ↗</a></div>`;
-    }
-    return `<a class="brand" href="/" aria-label="PQSOL home">${brandInner()}</a>`;
+    return `<a class="brand" href="${canonicalHref('/')}" aria-label="PQSOL home">${brandInner()}</a>`;
   }
 
   function initHeader() {
@@ -1625,7 +1684,7 @@
     const path = currentPath();
     const navHtml = NAV_ITEMS.map((item) => {
       const active = isRouteActive(item.href, path);
-      return `<a class="nav-link${active ? ' active' : ''}" href="${item.href}"${active ? ' aria-current="page"' : ''}>${escapeHtml(item.label)}</a>`;
+      return `<a class="nav-link${active ? ' active' : ''}" href="${canonicalHref(item.href)}"${active ? ' aria-current="page"' : ''}>${escapeHtml(item.label)}</a>`;
     }).join('');
     const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
     const kbdLabel = isMac ? '⌘K' : 'Ctrl K';
@@ -1642,7 +1701,7 @@
     <kbd>${kbdLabel}</kbd>
   </button>
   <div class="nav-slot-wrap" id="navSlotWrap">
-    <a class="nav-status" id="navSlot" href="/network" title="Current PQSOL slot">Slot —</a>
+    <a class="nav-status" id="navSlot" href="${canonicalHref('/network')}" title="Current PQSOL slot">Slot —</a>
     <div class="wire-popover" id="wirePopover" role="region" aria-label="Live chain telemetry">
       <div class="wire-pop-head">
         <span>PQSOL Agave 5 L1</span>
@@ -1656,12 +1715,12 @@
       </dl>
       <div class="wire-pop-actions">
         <button type="button" class="wire-pop-copy" data-copy="${escapeHtml(rpcUrl())}">Copy RPC URL</button>
-        <a class="wire-pop-link" href="/network">Telemetry →</a>
+        <a class="wire-pop-link" href="${canonicalHref('/network')}">Telemetry →</a>
       </div>
     </div>
   </div>
   <div class="nav-wallet is-blue" id="navWallet">
-    <a class="wallet-button" id="walletPill" href="/wallet" aria-label="Wallet">
+    <a class="wallet-button" id="walletPill" href="${canonicalHref('/wallet')}" aria-label="Wallet">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 8V5a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V6"/><path d="M21 12h-5a2 2 0 0 0 0 4h5"/></svg>
       <span class="wallet-dot" id="walletPillDot"></span>
       <span class="wallet-pill-text" id="walletPillText">Connect wallet</span>
@@ -1821,7 +1880,7 @@
           lastGroup = item.group;
           html += `<div class="pq-finder-group">${escapeHtml(item.group)}</div>`;
         }
-        html += `<a class="pq-finder-item${idx === selectedIndex ? ' is-selected' : ''}" role="option" aria-selected="${idx === selectedIndex ? 'true' : 'false'}" data-idx="${idx}" href="${escapeHtml(item.href)}">
+        html += `<a class="pq-finder-item${idx === selectedIndex ? ' is-selected' : ''}" role="option" aria-selected="${idx === selectedIndex ? 'true' : 'false'}" data-idx="${idx}" href="${escapeHtml(canonicalHref(item.href))}">
   <span class="pq-finder-item-main"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.desc)}</small></span>
   <span class="pq-finder-tag">${escapeHtml(item.tag)}</span>
 </a>`;
@@ -2147,16 +2206,17 @@
   <div class="foot-row">
     ${brandHtml()}
     <nav class="foot-links" aria-label="Footer">
-      <a href="/markets">Markets</a>
-      <a href="/ecosystem">Ecosystem</a>
-      <a href="/launchpad">Launchpad</a>
-      <a href="/bridge">Bridge</a>
-      <a href="/names">PQNS</a>
-      <a href="/schedules">Latch</a>
-      <a href="/wallet">Wallet</a>
-      <a href="/explorer">Explorer</a>
-      <a href="/network">Network</a>
-      <a href="/docs">Docs</a>
+      <a href="${canonicalHref('/markets')}">Markets</a>
+      <a href="${canonicalHref('/ecosystem')}">Ecosystem</a>
+      <a href="${canonicalHref('/launchpad')}">Launchpad</a>
+      <a href="${canonicalHref('/bridge')}">Bridge</a>
+      <a href="${canonicalHref('/names')}">PQNS</a>
+      <a href="${canonicalHref('/schedules')}">Latch</a>
+      <a href="${canonicalHref('/stake')}">StakePQ</a>
+      <a href="${canonicalHref('/wallet')}">Wallet</a>
+      <a href="${canonicalHref('/explorer')}">Explorer</a>
+      <a href="${canonicalHref('/network')}">Network</a>
+      <a href="${canonicalHref('/docs')}">Docs</a>
       <a href="/bridge-programs.json">bridge-programs.json</a>
     </nav>
   </div>
@@ -2628,6 +2688,79 @@
     });
   }
 
+  function initAppTabs() {
+    if (!hasDOM) return;
+    const navs = document.querySelectorAll('[data-app-tabs]');
+    if (!navs.length) return;
+    const panels = [...document.querySelectorAll('[data-tab-panel]')];
+    if (!panels.length) return;
+    const buttons = [...document.querySelectorAll('[data-app-tabs] [data-tab]')];
+    const valid = new Set(panels.map((p) => p.getAttribute('data-tab-panel')));
+
+    function activate(tabName) {
+      if (!valid.has(tabName)) return;
+      buttons.forEach((b) => {
+        const on = b.getAttribute('data-tab') === tabName;
+        b.setAttribute('aria-selected', String(on));
+        b.classList.toggle('is-active', on);
+      });
+      panels.forEach((p) => {
+        const on = p.getAttribute('data-tab-panel') === tabName;
+        p.hidden = !on;
+      });
+      // Never pollute the address bar with #tab hashtags
+      if (location.hash && valid.has(location.hash.replace(/^#/, '').toLowerCase())) {
+        try {
+          history.replaceState(null, '', location.pathname + location.search);
+        } catch {}
+      }
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+
+    buttons.forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        activate(b.getAttribute('data-tab'));
+      });
+    });
+
+    document.querySelectorAll('[data-goto-tab]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        const target = el.getAttribute('data-goto-tab');
+        if (valid.has(target)) {
+          e.preventDefault();
+          activate(target);
+        }
+      });
+    });
+
+    const fromHash = () => {
+      const h = (location.hash || '').replace(/^#/, '').toLowerCase();
+      if (valid.has(h)) return activate(h);
+      if (h === 'pq-lab' && valid.has('inspector')) return activate('inspector');
+      if (h === 'reserves' && valid.has('reserves')) return activate('reserves');
+    };
+
+    window.addEventListener('hashchange', fromHash);
+    fromHash();
+  }
+
+  function observeDynamicLinks() {
+    if (!hasDOM || !isPqsolDomain() || typeof MutationObserver === 'undefined') return;
+    const main = document.querySelector('main');
+    if (!main) return;
+    let scheduled = false;
+    const obs = new MutationObserver(() => {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        canonicalizePageLinks(main);
+      });
+    });
+    obs.observe(main, { childList: true, subtree: true });
+  }
+
   function initShared() {
     if (!hasDOM || sharedBooted) return;
     sharedBooted = true;
@@ -2637,9 +2770,12 @@
     initFooter();
     initMintStrip();
     ensureToastStack();
+    canonicalizePageLinks(document);
+    observeDynamicLinks();
+    initAppTabs();
     // Defer the first snapshot until page scripts have registered their listeners.
     if (document.readyState === 'complete') refreshSharedStatus();
-    else document.addEventListener('DOMContentLoaded', refreshSharedStatus, { once: true });
+    else document.addEventListener('DOMContentLoaded', () => { canonicalizePageLinks(document); initAppTabs(); refreshSharedStatus(); }, { once: true });
     try {
       setInterval(() => {
         if (hasDOM && !document.hidden) refreshSharedStatus();

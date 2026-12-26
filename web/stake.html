@@ -22,8 +22,8 @@
     <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/fonts.css?v=20261226l" />
-    <link rel="stylesheet" href="/style.css?v=20261226o" />
-    <link rel="stylesheet" href="/apps-redesign.css?v=20261226t" />
+    <link rel="stylesheet" href="/style.css?v=20261226w" />
+    <link rel="stylesheet" href="/apps-redesign.css?v=20261226y" />
     <style>
       /* Scoped stPQSOL liquid staking additions matching deep oceanic teal theme */
       body.app-stake .liq-strip {
@@ -133,9 +133,47 @@
       }
       body.app-stake .liq-unstake-modes {
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 10px;
         margin: 14px 0 0;
+      }
+      body.app-stake .liq-subtabs {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 4px;
+        border-radius: 11px;
+        background: #071720;
+        border: 1px solid #143341;
+        margin-bottom: 16px;
+      }
+      body.app-stake .liq-manager-box {
+        margin-top: 16px;
+        padding: 14px 16px;
+        border-radius: 14px;
+        background: #071720;
+        border: 1px solid #153746;
+      }
+      body.app-stake .liq-manager-box h3 {
+        margin: 0 0 6px;
+        font: 700 14px/1.2 var(--font);
+        color: #ffffff;
+      }
+      body.app-stake .liq-inline-form {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 10px;
+      }
+      body.app-stake .liq-inline-form input {
+        flex: 1 1 260px;
+        height: 38px;
+        padding: 0 12px;
+        border-radius: 10px;
+        background: #06141b;
+        border: 1px solid #173d4e;
+        color: #ffffff;
+        font: 500 12.5px/1 var(--mono);
       }
       body.app-stake .liq-mode-card {
         display: flex;
@@ -262,88 +300,50 @@
         }
       }
     </style>
-    <script defer src="/shared.js?v=20261226s"></script>
+    <script defer src="/shared.js?v=20261226y"></script>
     <script defer src="/pq-bundle.js"></script>
     <script defer src="/wallet-core.js?v=20261226l"></script>
-    <script defer src="/stake.js?v=20261226x"></script>
+    <script defer src="/stake.js?v=20261226y"></script>
   </head>
   <body class="page-stake app-standalone app-product app-stake">
     <div class="site">
       <header class="wrap"></header>
       <div id="mintStrip" class="solc-strip"></div>
       <main class="page">
-        <!-- Jito / Marinade-inspired Deep Oceanic Teal & Cyan Staking Portal -->
-        <div class="stake-wrap">
-          <section class="stake-hero" aria-label="StakePQ overview">
-            <div>
-              <div class="stake-brand">
-                <img src="/assets/ecosystem/staking.svg?v=20261226k" width="26" height="26" alt="" />
-                <span>StakePQ · stPQSOL Liquid &amp; 0% Inflation Native Staking</span>
-              </div>
-              <h1>Stake PQSOL. Mint stPQSOL or delegate directly.</h1>
-              <p>Zero token inflation. Mint single-signer ML-DSA-44 <strong>stPQSOL</strong> liquid staking tokens or delegate directly to validators to earn 70% of Treasury ecosystem fees every ~27-minute epoch.</p>
+        <!-- StakePQ own product navigation under shared PQSOL header -->
+        <nav class="app-subbar is-dark-teal" data-app-tabs aria-label="StakePQ navigation">
+          <div class="wrap app-subbar-inner">
+            <a class="app-subbar-brand" href="/" data-goto-tab="stake">
+              <img src="/assets/ecosystem/staking.svg?v=20261226k" width="26" height="26" alt="" />
+              <span>StakePQ</span>
+            </a>
+            <div class="app-subbar-tabs" role="tablist">
+              <button type="button" role="tab" data-tab="stake" class="is-active" aria-selected="true">Stake</button>
+              <button type="button" role="tab" data-tab="positions" aria-selected="false">My Stakes &amp; Tickets</button>
+              <button type="button" role="tab" data-tab="pool" aria-selected="false">Pool &amp; Validators</button>
             </div>
-            <div class="stake-hero-links">
-              <a class="stake-ghost-btn" href="https://pqnode.pqsol.xyz/network">Validator telemetry ↗</a>
-              <a class="stake-ghost-btn" href="/docs/stakepq/overview">StakePQ Docs ↗</a>
+            <div class="app-subbar-right">
+              <a href="https://pqnode.pqsol.xyz/">Validators ↗</a>
+              <a href="https://docs.pqsol.xyz/docs/stakepq/overview">Docs ↗</a>
             </div>
-          </section>
+          </div>
+        </nav>
 
-          <section class="stake-kpi-row" aria-label="Live staking metrics">
-            <div class="stake-kpi">
-              <span>Total Active Stake</span>
-              <b id="kpiTotalStake">—</b>
-              <small>Delegated across active validators</small>
-            </div>
-            <div class="stake-kpi">
-              <span>Delegator Fee Share</span>
-              <b>70%</b>
-              <small>Of Treasury fee loop · 0% inflation</small>
-            </div>
-            <div class="stake-kpi">
-              <span>Active Validators</span>
-              <b id="kpiValidators">—</b>
-              <small id="kpiQuorum">SIMD-0772 ML-DSA-44 quorum</small>
-            </div>
-            <div class="stake-kpi">
-              <span>Epoch Cadence</span>
-              <b id="kpiEpoch">—</b>
-              <small>8,192 × 200ms slots (~27 min)</small>
-            </div>
-          </section>
-
-          <!-- Live stPQSOL Liquid Pool Overview Strip -->
-          <section class="liq-strip" aria-label="stPQSOL liquid staking pool stats">
-            <div class="liq-strip-head">
-              <div class="liq-strip-title">
-                <strong>stPQSOL Liquid Staking Pool</strong>
-                <span class="stake-pill" id="poolStatusBadge">Loading…</span>
+        <div class="wrap stake-wrap">
+          <!-- TAB 1: Stake (wide 2-col desk, fits cleanly in ONE viewport) -->
+          <div data-tab-panel="stake">
+            <div class="stake-top-line">
+              <div>
+                <h1>Stake PQSOL</h1>
+                <p>Mint liquid stPQSOL or delegate directly to validators for 70% of protocol fees.</p>
               </div>
-              <button type="button" class="button btn-sm" id="refreshPoolBtn">Refresh pool</button>
-            </div>
-            <div class="liq-strip-grid">
-              <div class="liq-stat">
-                <span>Pool TVL</span>
-                <b class="accent" id="poolTvl">—</b>
-              </div>
-              <div class="liq-stat">
-                <span>Exchange Rate</span>
-                <b id="poolRate">—</b>
-              </div>
-              <div class="liq-stat">
-                <span>Reserve Balance</span>
-                <b id="poolReserve">—</b>
-              </div>
-              <div class="liq-stat">
-                <span>Deposit / Withdraw Fee</span>
-                <b id="poolFees">—</b>
-              </div>
-              <div class="liq-stat">
-                <span>stPQSOL Mint PDA</span>
-                <b id="poolMintPda">—</b>
+              <div class="stake-inline-stats" aria-label="Live staking metrics">
+                <div><span>Total staked</span><b id="kpiTotalStake">—</b></div>
+                <div><span>Staker share</span><b>70%</b></div>
+                <div><span>Validators</span><b id="kpiValidators">—</b></div>
+                <div><span>Epoch</span><b id="kpiEpoch">—</b></div>
               </div>
             </div>
-          </section>
 
           <div class="stake-grid">
             <!-- Left: Tabbed stPQSOL Liquid Staking / Native Validator Delegation -->
@@ -357,7 +357,7 @@
               <div id="panelLiquid" role="tabpanel" aria-labelledby="tabLiquid">
                 <div class="stake-card-head">
                   <h2>stPQSOL Liquid Pool</h2>
-                  <span class="stake-pill">1-Signer V2 · ≤4,928 B</span>
+                  <span class="stake-pill">Liquid staking</span>
                 </div>
 
                 <div id="liqInitBanner" class="liq-banner" hidden></div>
@@ -365,6 +365,7 @@
                 <div class="liq-subtabs" role="tablist" aria-label="Liquid staking action">
                   <button type="button" role="tab" class="liq-subtab is-active" id="liqSubStake" aria-selected="true">Stake PQSOL → stPQSOL</button>
                   <button type="button" role="tab" class="liq-subtab" id="liqSubUnstake" aria-selected="false">Unstake stPQSOL</button>
+                  <button type="button" role="tab" class="liq-subtab" id="liqSubDepositStake" aria-selected="false">Convert Native Stake</button>
                 </div>
 
                 <!-- Liquid Stake Form -->
@@ -409,8 +410,25 @@
                     </button>
                     <button type="button" class="liq-mode-card" id="liqModeDelayed" data-mode="delayed" aria-pressed="false">
                       <strong>Delayed Ticket (0% Fee)</strong>
-                      <small>1-epoch cooldown (~27m) · Claim PDA</small>
+                      <small>1-epoch cooldown (~27m)</small>
                     </button>
+                    <button type="button" class="liq-mode-card" id="liqModeStake" data-mode="native-stake" aria-pressed="false">
+                      <strong>Withdraw to Native Stake</strong>
+                      <small>0-epoch split · Stake PDA</small>
+                    </button>
+                  </div>
+
+                  <div id="liqWithdrawStakeFields" class="stack" style="margin-top:12px" hidden>
+                    <label class="field" style="color:#8bb2be;font-size:13px">
+                      Pool validator vote account
+                      <select id="liqWithdrawVoteSelect" style="margin-top:6px">
+                        <option value="">Loading pool validators…</option>
+                      </select>
+                    </label>
+                    <label class="field" style="color:#8bb2be;font-size:13px">
+                      Destination stake account (optional — leave blank to create a fresh stake account)
+                      <input id="liqWithdrawDestStake" autocomplete="off" spellcheck="false" placeholder="Base58 stake account address (optional)" style="margin-top:6px;width:100%;height:42px;padding:0 12px;border-radius:12px;background:#071720;border:1.5px solid #173d4e;color:#fff;font:500 12.5px/1 var(--mono)" />
+                    </label>
                   </div>
 
                   <div class="stake-facts">
@@ -424,16 +442,33 @@
                   <button class="stake-submit-btn" type="submit" id="liqUnstakeSubmit">Instant Unstake stPQSOL</button>
                 </form>
 
+                <!-- Convert Native Stake -> stPQSOL Form (DepositStake, Tag 16) -->
+                <form id="liqDepositStakeForm" class="stack" novalidate hidden>
+                  <label class="field" style="color:#8bb2be;font-size:13px">
+                    Active native stake account
+                    <select id="liqDepositStakeSelect" style="margin-top:6px">
+                      <option value="">Connect wallet to load active stake accounts…</option>
+                    </select>
+                  </label>
+                  <div class="stake-facts">
+                    <div><span>Selected vote account</span><b id="liqDepositStakeVote">—</b></div>
+                    <div><span>Delegated stake</span><b id="liqDepositStakeAmount">—</b></div>
+                    <div><span>Est. stPQSOL minted</span><b id="liqDepositStakeOut" style="color:#22d3ee">—</b></div>
+                    <div><span>Cooldown wait</span><b>0 epochs (instant)</b></div>
+                  </div>
+                  <button class="stake-submit-btn" type="submit" id="liqDepositStakeSubmit">Convert Native Stake → stPQSOL</button>
+                </form>
+
                 <p class="error-text" id="liqError" role="alert" hidden></p>
                 <div id="liqResult" class="result-box" hidden></div>
-                <p class="hint" style="margin:12px 0 0;color:#7ca4b0;font-size:12px">Built natively for Agave 5 SBPFv3 &amp; 1-signer SIMD-0759 ML-DSA-44 transactions. Need a wallet? <a href="/wallet">Open Lattice Wallet ↗</a></p>
+                <p class="hint" style="margin:12px 0 0;color:#7ca4b0;font-size:12px">Need a wallet? <a href="https://lattice.pqsol.xyz/">Open Lattice Wallet ↗</a></p>
               </div>
 
               <!-- TAB 2: Native Validator Delegation -->
               <div id="panelNative" role="tabpanel" aria-labelledby="tabNative" hidden>
                 <div class="stake-card-head">
                   <h2 id="stakeFormTitle">Delegate Native PQSOL</h2>
-                  <span class="stake-pill">ML-DSA-44 V2</span>
+                  <span class="stake-pill">Direct stake</span>
                 </div>
 
                 <form id="stakeForm" class="stack" novalidate>
@@ -488,22 +523,24 @@
               </div>
 
               <div class="stake-facts" style="margin-bottom:14px">
-                <div><span>Validators &amp; PQ Delegators</span><b>70% (7,000 bps)</b></div>
-                <div><span>Ecosystem Grants &amp; Bounties</span><b>27% (2,700 bps)</b></div>
-                <div><span>Protocol Foundation</span><b>3% (300 bps)</b></div>
-                <div><span>Cooldown period</span><b>1 epoch (~27 min)</b></div>
-                <div><span>Consensus finality</span><b>SIMD-0772 ≥ 66.7%</b></div>
+                <div><span>Validators &amp; stakers</span><b>70%</b></div>
+                <div><span>Ecosystem grants</span><b>27%</b></div>
+                <div><span>Foundation</span><b>3%</b></div>
+                <div><span>Unstake cooldown</span><b>1 epoch (~27 min)</b></div>
+                <div><span>Finality</span><b>Post-quantum quorum</b></div>
               </div>
 
               <div class="row" style="gap:8px;flex-wrap:wrap">
-                <a class="button btn-sm" href="https://pqnode.pqsol.xyz/network#eco-fee-loop">Inspect live wallets ↗</a>
-                <a class="button btn-sm" href="/wallet">Manage Lattice Wallet</a>
+                <a class="button btn-sm" href="https://pqnode.pqsol.xyz/#eco-fee-loop">Inspect live wallets ↗</a>
+                <a class="button btn-sm" href="https://lattice.pqsol.xyz/">Open Lattice Wallet</a>
               </div>
             </aside>
           </div>
+          </div>
 
-          <!-- Delayed Unstake Tickets (stPQSOL) -->
-          <section class="stake-card liq-section-gap" id="liqTicketsCard" aria-labelledby="liqTicketsTitle">
+          <!-- TAB 2: Delayed Unstake Tickets & Native Stake Accounts -->
+          <div data-tab-panel="positions" hidden>
+          <section class="stake-card" id="liqTicketsCard" aria-labelledby="liqTicketsTitle">
             <div class="stake-card-head" style="margin-bottom:14px">
               <div>
                 <h2 id="liqTicketsTitle">Delayed Unstake Tickets (0% Fee)</h2>
@@ -517,12 +554,31 @@
             <div id="liqTicketsList"><div class="empty">Connect or create a wallet to view your delayed unstake tickets.</div></div>
           </section>
 
-          <!-- Multi-Validator Pool Delegation Table -->
-          <section class="stake-card liq-section-gap" id="poolValidatorsCard" aria-labelledby="poolValidatorsTitle">
+          <!-- TAB 3: Pool Stats & Multi-Validator Delegations -->
+          </div>
+          <div data-tab-panel="pool" hidden>
+            <section class="liq-strip" aria-label="stPQSOL liquid staking pool stats">
+              <div class="liq-strip-head">
+                <div class="liq-strip-title">
+                  <strong>stPQSOL Liquid Staking Pool</strong>
+                  <span class="stake-pill" id="poolStatusBadge">Loading…</span>
+                  <span class="stake-pill" id="kpiQuorum">ML-DSA-44 quorum</span>
+                </div>
+                <button type="button" class="button btn-sm" id="refreshPoolBtn">Refresh pool</button>
+              </div>
+              <div class="liq-strip-grid">
+                <div class="liq-stat"><span>Pool TVL</span><b class="accent" id="poolTvl">—</b></div>
+                <div class="liq-stat"><span>Exchange Rate</span><b id="poolRate">—</b></div>
+                <div class="liq-stat"><span>Reserve Balance</span><b id="poolReserve">—</b></div>
+                <div class="liq-stat"><span>Deposit / Withdraw Fee</span><b id="poolFees">—</b></div>
+                <div class="liq-stat"><span>stPQSOL Mint</span><b id="poolMintPda">—</b></div>
+              </div>
+            </section>
+          <section class="stake-card" id="poolValidatorsCard" aria-labelledby="poolValidatorsTitle">
             <div class="stake-card-head" style="margin-bottom:14px">
               <div>
-                <h2 id="poolValidatorsTitle">Multi-Validator Pool Delegations</h2>
-                <p class="liq-muted" style="margin:4px 0 0">On-chain <span class="mono">ValidatorList</span> PDA backing <span class="mono">stPQSOL</span> across up to 32 validators.</p>
+                <h2 id="poolValidatorsTitle">Pool Validator Delegations</h2>
+                <p class="liq-muted" style="margin:4px 0 0">Active validators backing stPQSOL across the stake pool.</p>
               </div>
               <button type="button" class="button btn-sm" id="refreshPoolValidatorsBtn">Refresh</button>
             </div>
@@ -542,17 +598,29 @@
                     <th class="num">Transient</th>
                     <th class="num">Updated Epoch</th>
                     <th>Status</th>
+                    <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody id="poolValidatorsBody">
-                  <tr><td colspan="6" class="liq-muted">Loading ValidatorList PDA…</td></tr>
+                  <tr><td colspan="7" class="liq-muted">Loading ValidatorList PDA…</td></tr>
                 </tbody>
               </table>
             </div>
+            <p class="error-text" id="poolActionsError" role="alert" hidden></p>
+            <div id="poolActionsResult" class="result-box" hidden></div>
+            <div id="poolManagerBox" class="liq-manager-box" hidden>
+              <h3>Manager Controls · Set Staker Bot</h3>
+              <p class="liq-muted" style="margin:0">Connected as pool manager. Delegate validator rebalancing authority (<span class="mono">SetStaker</span>, Tag 13) to a bot or multisig address.</p>
+              <div class="liq-inline-form">
+                <input id="poolStakerInput" autocomplete="off" spellcheck="false" placeholder="New staker bot Base58 address" aria-label="New staker bot address" />
+                <button type="button" class="button btn-sm" id="setStakerBtn">Set Staker Bot</button>
+              </div>
+            </div>
           </section>
+          </div>
 
-          <!-- Bottom: Connected Wallet Native Stake Accounts -->
-          <section class="stake-card stake-accounts-card" aria-labelledby="accountsTitle">
+          <!-- Native Stake Accounts moved into My Stakes tab -->
+          <section data-tab-panel="positions" class="stake-card stake-accounts-card" aria-labelledby="accountsTitle" hidden>
             <div class="stake-card-head" style="margin-bottom:14px">
               <div>
                 <h2 id="accountsTitle">Your Native Stake Accounts</h2>

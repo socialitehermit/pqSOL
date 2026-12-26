@@ -55,7 +55,8 @@
 //!   [49]       val_len (1..=160)
 //!   [50..210]  val ([u8; 160], UTF-8, zero padded)
 //!   [210]      bump
-//!   [211..216] reserved padding (zeroed)
+//!   [211]      roa_verified (0 = unverified, 1 = verified via Tag 20 RoA)
+//!   [212..216] reserved padding (zeroed)
 //!
 //! `NameListing` (104 bytes, discriminator `PQLST001`)
 //!   [0..8]     discriminator
@@ -129,6 +130,9 @@ pub const RECORD_TYPE_AVATAR: u8 = 8;
 pub const RECORD_TYPE_BIO: u8 = 9;
 pub const RECORD_TYPE_EMAIL: u8 = 10;
 pub const RECORD_TYPE_CONTENT_HASH: u8 = 11;
+
+pub const ROA_UNVERIFIED: u8 = 0;
+pub const ROA_VERIFIED: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NamesConfig {
@@ -348,6 +352,7 @@ pub struct ProfileRecord {
     pub val_len: u8,
     pub val: [u8; MAX_RECORD_VALUE_LEN],
     pub bump: u8,
+    pub roa_verified: u8,
 }
 
 impl ProfileRecord {
@@ -374,6 +379,7 @@ impl ProfileRecord {
             val_len,
             val: d[50..210].try_into().unwrap(),
             bump: d[210],
+            roa_verified: d[211],
         })
     }
 
@@ -397,12 +403,17 @@ impl ProfileRecord {
         d[49] = self.val_len;
         d[50..210].copy_from_slice(&self.val);
         d[210] = self.bump;
-        d[211..PROFILE_RECORD_SIZE].fill(0);
+        d[211] = self.roa_verified;
+        d[212..PROFILE_RECORD_SIZE].fill(0);
         Ok(())
     }
 
     pub fn value_bytes(&self) -> &[u8] {
         &self.val[..self.val_len as usize]
+    }
+
+    pub fn is_roa_verified(&self) -> bool {
+        (self.roa_verified & ROA_VERIFIED) != 0
     }
 }
 

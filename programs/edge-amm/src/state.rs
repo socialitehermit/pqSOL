@@ -72,6 +72,9 @@ pub const PQ_FEE_SHARE_SEED: &[u8] = b"pq-fee-share";
 pub const POOL_CREATOR_VAULT_SEED: &[u8] = b"pool-creator-vault";
 pub const PQ_CASHBACK_SEED: &[u8] = b"pq-cashback";
 pub const PQ_BLOCK0_TAX_SEED: &[u8] = b"pq-block0-tax";
+pub const PQ_HOLDER_REWARDS_SEED: &[u8] = b"pq-holder-rewards";
+pub const PQ_USER_VOL_SEED: &[u8] = b"pq-user-vol";
+pub const PQ_INCENTIVE_VAULT_SEED: &[u8] = b"pq-incentive-vault";
 
 pub const CONFIG_DISCRIMINATOR: [u8; 8] = *b"EDGAMM01";
 pub const POOL_DISCRIMINATOR: [u8; 8] = *b"EDGPOL01";
@@ -79,6 +82,7 @@ pub const CREATOR_FEE_DISCRIMINATOR: [u8; 8] = *b"PQCFEE01";
 pub const AMM_POOL_DISCRIMINATOR: [u8; 8] = *b"PQPSWP01";
 pub const FEE_SHARE_DISCRIMINATOR: [u8; 8] = *b"PQFSHR01";
 pub const BLOCK0_TAX_DISCRIMINATOR: [u8; 8] = *b"PQB0TX01";
+pub const USER_VOLUME_DISCRIMINATOR: [u8; 8] = *b"PQVOL001";
 
 pub const CONFIG_SIZE: usize = 146;
 pub const POOL_SIZE: usize = 396;
@@ -88,6 +92,8 @@ pub const MAX_FEE_SHARES: usize = 5;
 pub const FEE_SHARE_ENTRY_SIZE: usize = 34; // recipient(32) + share_bps(2)
 pub const FEE_SHARE_SIZE: usize = 256;
 pub const BLOCK0_TAX_SIZE: usize = 64;
+pub const USER_VOLUME_SIZE: usize = 80;
+pub const MAX_HOLDER_REWARD_RECIPIENTS: usize = 8;
 
 pub const MAX_BLOCK0_EXTRA_BURN_BPS: u16 = 5_000;
 pub const MAX_BLOCK0_WINDOW_SLOTS: u8 = 10;
@@ -286,11 +292,13 @@ impl Pool {
         Ok(())
     }
 
-    // Extension fields stored in `pad[0..6]` (keeps `POOL_SIZE == 396` unchanged):
+    // Extension fields stored in `pad[0..8]` (keeps `POOL_SIZE == 396` unchanged):
     //   pad[0..2]: creator_fee_bps (u16 LE)
     //   pad[2]:    fee_sharing_active (0 or 1)
     //   pad[3..5]: block0_extra_burn_bps (u16 LE)
     //   pad[5]:    block0_window_slots (u8)
+    //   pad[6]:    holder_rewards_active (0 or 1)
+    //   pad[7]:    fee_authority_locked (0 or 1)
     pub fn creator_fee_bps(&self) -> u16 {
         u16::from_le_bytes([self.pad[0], self.pad[1]])
     }
@@ -322,6 +330,22 @@ impl Pool {
         self.pad[3] = le[0];
         self.pad[4] = le[1];
         self.pad[5] = window_slots;
+    }
+
+    pub fn holder_rewards_active(&self) -> bool {
+        self.pad[6] != 0
+    }
+
+    pub fn set_holder_rewards_active(&mut self, active: bool) {
+        self.pad[6] = u8::from(active);
+    }
+
+    pub fn fee_authority_locked(&self) -> bool {
+        self.pad[7] != 0
+    }
+
+    pub fn set_fee_authority_locked(&mut self, locked: bool) {
+        self.pad[7] = u8::from(locked);
     }
 }
 
@@ -517,10 +541,12 @@ impl AmmPool {
         Ok(())
     }
 
-    // Extension fields stored in `reserved[0..4]` (keeps `AMM_POOL_SIZE == 288` unchanged):
+    // Extension fields stored in `reserved[0..6]` (keeps `AMM_POOL_SIZE == 288` unchanged):
     //   reserved[0]:    fee_sharing_active (0 or 1)
     //   reserved[1..3]: block0_extra_burn_bps (u16 LE)
     //   reserved[3]:    block0_window_slots (u8)
+    //   reserved[4]:    holder_rewards_active (0 or 1)
+    //   reserved[5]:    fee_authority_locked (0 or 1)
     pub fn fee_sharing_active(&self) -> bool {
         self.reserved[0] != 0
     }
@@ -542,6 +568,22 @@ impl AmmPool {
         self.reserved[1] = le[0];
         self.reserved[2] = le[1];
         self.reserved[3] = window_slots;
+    }
+
+    pub fn holder_rewards_active(&self) -> bool {
+        self.reserved[4] != 0
+    }
+
+    pub fn set_holder_rewards_active(&mut self, active: bool) {
+        self.reserved[4] = u8::from(active);
+    }
+
+    pub fn fee_authority_locked(&self) -> bool {
+        self.reserved[5] != 0
+    }
+
+    pub fn set_fee_authority_locked(&mut self, locked: bool) {
+        self.reserved[5] = u8::from(locked);
     }
 }
 
@@ -717,6 +759,70 @@ pub fn cashback_pda(program_id: &Pubkey, trader: &Pubkey) -> (Pubkey, u8) {
 
 pub fn block0_tax_pda(program_id: &Pubkey, pool: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[PQ_BLOCK0_TAX_SEED, pool.as_ref()], program_id)
+}
+
+/// `UserVolumeAccumulator` (80 bytes, discriminator `PQVOL001`)
+///   [0..8]   discriminator
+///   [8..40]  trader
+///   [40..48] total_volume (u64 LE)
+///   [48..56] total_claimed (u64 LE)
+///   [56..64] claimable_lamports (u64 LE)
+///   [64..72] last_slot (u64 LE)
+///   [72]     bump
+///   [73..80] pad ([u8; 7])
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserVolumeAccumulator {
+    pub trader: Pubkey,
+    pub total_volume: u64,
+    pub total_claimed: u64,
+    pub claimable_lamports: u64,
+    pub last_slot: u64,
+    pub bump: u8,
+    pub pad: [u8; 7],
+}
+
+impl UserVolumeAccumulator {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < USER_VOLUME_SIZE || d[0..8] != USER_VOLUME_DISCRIMINATOR {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            trader: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            total_volume: u64::from_le_bytes(d[40..48].try_into().unwrap()),
+            total_claimed: u64::from_le_bytes(d[48..56].try_into().unwrap()),
+            claimable_lamports: u64::from_le_bytes(d[56..64].try_into().unwrap()),
+            last_slot: u64::from_le_bytes(d[64..72].try_into().unwrap()),
+            bump: d[72],
+            pad: d[73..80].try_into().unwrap(),
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < USER_VOLUME_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        d[0..8].copy_from_slice(&USER_VOLUME_DISCRIMINATOR);
+        d[8..40].copy_from_slice(self.trader.as_ref());
+        d[40..48].copy_from_slice(&self.total_volume.to_le_bytes());
+        d[48..56].copy_from_slice(&self.total_claimed.to_le_bytes());
+        d[56..64].copy_from_slice(&self.claimable_lamports.to_le_bytes());
+        d[64..72].copy_from_slice(&self.last_slot.to_le_bytes());
+        d[72] = self.bump;
+        d[73..80].copy_from_slice(&self.pad);
+        Ok(())
+    }
+}
+
+pub fn holder_rewards_vault_pda(program_id: &Pubkey, pool: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[PQ_HOLDER_REWARDS_SEED, pool.as_ref()], program_id)
+}
+
+pub fn user_volume_pda(program_id: &Pubkey, trader: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[PQ_USER_VOL_SEED, trader.as_ref()], program_id)
+}
+
+pub fn incentive_vault_pda(program_id: &Pubkey, trader: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[PQ_INCENTIVE_VAULT_SEED, trader.as_ref()], program_id)
 }
 
 #[cfg(test)]
@@ -1127,6 +1233,15 @@ mod tests {
         assert_eq!(unpacked.block0_extra_burn_bps(), 2_500);
         assert_eq!(unpacked.block0_window_slots(), 6);
         assert_eq!(&unpacked.pad[6..10], &[0u8; 4]);
+        assert!(!unpacked.holder_rewards_active());
+        assert!(!unpacked.fee_authority_locked());
+        p.set_holder_rewards_active(true);
+        p.set_fee_authority_locked(true);
+        p.pack(&mut buf).unwrap();
+        let unpacked2 = Pool::unpack(&buf).unwrap();
+        assert!(unpacked2.holder_rewards_active());
+        assert!(unpacked2.fee_authority_locked());
+        assert_eq!(&unpacked2.pad[8..10], &[0u8; 2]);
 
         let mut ap = AmmPool {
             mint: Pubkey::new_from_array([1u8; 32]),
@@ -1163,6 +1278,50 @@ mod tests {
         assert_eq!(ap_unpacked.block0_extra_burn_bps(), 1_250);
         assert_eq!(ap_unpacked.block0_window_slots(), 4);
         assert_eq!(&ap_unpacked.reserved[4..42], &[0u8; 38]);
+    }
+
+    #[test]
+    fn user_volume_accumulator_and_item2_pdas() {
+        assert_eq!(USER_VOLUME_SIZE, 80);
+        let trader = Pubkey::new_from_array([33u8; 32]);
+        let pool = Pubkey::new_from_array([44u8; 32]);
+        let pid = Pubkey::new_from_array([9u8; 32]);
+        let acc = UserVolumeAccumulator {
+            trader,
+            total_volume: 1_000_000_000_000,
+            total_claimed: 250_000_000,
+            claimable_lamports: 750_000_000,
+            last_slot: 55_555,
+            bump: 249,
+            pad: [0u8; 7],
+        };
+        let mut buf = vec![0u8; USER_VOLUME_SIZE];
+        acc.pack(&mut buf).unwrap();
+        assert_eq!(&buf[0..8], b"PQVOL001");
+        assert_eq!(&buf[8..40], trader.as_ref());
+        assert_eq!(&buf[40..48], &1_000_000_000_000u64.to_le_bytes());
+        assert_eq!(&buf[48..56], &250_000_000u64.to_le_bytes());
+        assert_eq!(&buf[56..64], &750_000_000u64.to_le_bytes());
+        assert_eq!(&buf[64..72], &55_555u64.to_le_bytes());
+        assert_eq!(buf[72], 249);
+        assert_eq!(UserVolumeAccumulator::unpack(&buf).unwrap(), acc);
+        assert_eq!(
+            UserVolumeAccumulator::unpack(&buf[..79]),
+            Err(ProgramError::InvalidAccountData)
+        );
+
+        assert_eq!(
+            holder_rewards_vault_pda(&pid, &pool),
+            Pubkey::find_program_address(&[b"pq-holder-rewards", pool.as_ref()], &pid)
+        );
+        assert_eq!(
+            user_volume_pda(&pid, &trader),
+            Pubkey::find_program_address(&[b"pq-user-vol", trader.as_ref()], &pid)
+        );
+        assert_eq!(
+            incentive_vault_pda(&pid, &trader),
+            Pubkey::find_program_address(&[b"pq-incentive-vault", trader.as_ref()], &pid)
+        );
     }
 }
 

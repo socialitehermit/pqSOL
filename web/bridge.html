@@ -22,158 +22,178 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" />
     <link rel="stylesheet" href="/fonts.css?v=20261226l" />
-    <link rel="stylesheet" href="/style.css?v=20261226o" />
-    <link rel="stylesheet" href="/apps-redesign.css?v=20261226t" />
-    <script defer src="/shared.js?v=20261226l"></script>
+    <link rel="stylesheet" href="/style.css?v=20261226w" />
+    <link rel="stylesheet" href="/apps-redesign.css?v=20261226y" />
+    <script defer src="/shared.js?v=20261226y"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226l"></script>
-    <script defer src="/bridge.js?v=20261226l"></script>
+    <script defer src="/wallet-core.js?v=20261226y"></script>
+    <script defer src="/bridge.js?v=20261226y"></script>
   </head>
   <body class="page-bridge app-standalone app-product app-torus">
     <div class="site">
       <header class="wrap"></header>
       <div id="mintStrip" class="solc-strip"></div>
       <main class="page">
-        <!-- app.debridge.com — Clinical flat dark swap/bridge stack (zero AI glow, zero marketing fluff) -->
-        <div class="debridge-wrap">
-          <div class="debridge-top-row">
-            <div class="debridge-tabs" role="group" aria-label="Bridge direction">
-              <button type="button" id="dirDeposit" aria-pressed="true">Deposit → PQSOL</button>
-              <button type="button" id="dirReturn" aria-pressed="false">Return → Mainnet</button>
+        <!-- TorusBridge own product navigation under shared PQSOL header -->
+        <nav class="app-subbar is-dark-db" data-app-tabs aria-label="TorusBridge navigation">
+          <div class="wrap app-subbar-inner">
+            <a class="app-subbar-brand" href="/" data-goto-tab="bridge">
+              <img src="/assets/ecosystem/span.svg?v=20261226k" width="26" height="26" alt="" />
+              <span>TorusBridge</span>
+            </a>
+            <div class="app-subbar-tabs" role="tablist">
+              <button type="button" role="tab" data-tab="bridge" class="is-active" aria-selected="true">Bridge</button>
+              <button type="button" role="tab" data-tab="claim" aria-selected="false">Claim Deposit</button>
+              <button type="button" role="tab" data-tab="transfers" aria-selected="false">Transfers</button>
+              <button type="button" role="tab" data-tab="reserves" aria-selected="false">Reserves</button>
             </div>
-            <div class="debridge-tools">
-              <a class="debridge-tool-btn" href="/network#reserves" title="Live vault reserves">Reserves</a>
-              <a class="debridge-tool-btn" href="/docs/torus-bridge/overview" title="Bridge documentation">Docs</a>
-              <button type="button" class="debridge-tool-btn" id="refreshBridge" title="Refresh reserve data">↻</button>
+            <div class="app-subbar-right">
+              <a href="https://docs.pqsol.xyz/docs/torus-bridge/overview">Docs ↗</a>
             </div>
           </div>
+        </nav>
 
-          <form id="transferForm" class="debridge-form" novalidate>
-            <!-- Source Panel (You pay) -->
-            <div class="db-card">
+        <div class="wrap db-shell">
+          <!-- TAB 1: Bridge (wide 2-col desk, fits in ONE viewport, zero conga line) -->
+          <div data-tab-panel="bridge" class="db-desk">
+            <div class="db-desk-main">
+              <div class="debridge-top-row">
+                <div class="debridge-tabs" role="group" aria-label="Bridge direction">
+                  <button type="button" id="dirDeposit" aria-pressed="true">Deposit → PQSOL</button>
+                  <button type="button" id="dirReturn" aria-pressed="false">Return → Mainnet</button>
+                </div>
+                <div class="debridge-tools">
+                  <button type="button" class="debridge-tool-btn" id="refreshBridge" title="Refresh reserve data">Refresh</button>
+                </div>
+              </div>
+
+              <form id="transferForm" class="debridge-form" novalidate>
+                <div class="db-card">
+                  <div class="db-card-head">
+                    <span class="db-card-label">You pay</span>
+                    <span class="db-card-sub" id="srcSub">Solana Mainnet · 6 decimals</span>
+                  </div>
+                  <div class="db-input-well">
+                    <div class="db-asset-chip">
+                      <img id="srcIcon" src="/assets/solana.svg" width="22" height="22" alt="" />
+                      <div>
+                        <b id="srcTitle">Solana Mainnet</b>
+                        <span>PQSOL</span>
+                      </div>
+                    </div>
+                    <input id="bridgeAmount" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount to send in PQSOL" required />
+                  </div>
+                  <p class="db-micro-hint" id="amountHint">Minimum 1 PQSOL. Up to 6 decimals.</p>
+                </div>
+
+                <div class="db-flip-seam">
+                  <button type="button" class="db-flip-btn" id="flipDir" aria-label="Flip bridge direction" title="Flip direction">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 4v16m0 0-4-4m4 4 4-4M17 20V4m0 0-4 4m4-4 4 4"/></svg>
+                  </button>
+                </div>
+
+                <div class="db-card">
+                  <div class="db-card-head">
+                    <span class="db-card-label">You receive</span>
+                    <span class="db-card-sub" id="dstSub">PQSOL L1 · 9 decimals</span>
+                  </div>
+                  <div class="db-input-well is-readonly">
+                    <div class="db-asset-chip">
+                      <img id="dstIcon" src="/assets/edge-mark.svg" width="22" height="22" alt="" />
+                      <div>
+                        <b id="dstTitle">PQSOL</b>
+                        <span>1:1 native</span>
+                      </div>
+                    </div>
+                    <strong class="db-output-val" id="youReceive">0</strong>
+                  </div>
+                </div>
+
+                <div class="db-card db-wallet-card">
+                  <div id="depositFields" class="db-fields">
+                    <div class="db-signer-row">
+                      <div class="db-signer-info">
+                        <span class="db-card-label">Solana wallet</span>
+                        <div id="mainnetWalletAddress" class="mono tiny">Not connected</div>
+                      </div>
+                      <button type="button" class="db-small-btn" id="connectMainnetBtn">Connect wallet</button>
+                    </div>
+                    <div id="mainnetWalletList" class="wallet-list" hidden></div>
+                    <p class="db-micro-hint" id="mainnetWalletNote">Use Phantom or Solflare on Mainnet. Need a receiving address? <a href="https://lattice.pqsol.xyz/">Open Lattice Wallet</a>.</p>
+                    <label class="db-addr-field">
+                      <span>PQSOL recipient address</span>
+                      <input id="edgenetRecipient" autocomplete="off" spellcheck="false" required placeholder="Base58 PQSOL address" />
+                    </label>
+                  </div>
+
+                  <div id="returnFields" class="db-fields" hidden>
+                    <div class="db-signer-row">
+                      <div class="db-signer-info">
+                        <span class="db-card-label">PQSOL wallet</span>
+                        <div id="edgenetWalletAddress" class="mono tiny">Not connected</div>
+                      </div>
+                      <a class="db-small-btn" href="https://lattice.pqsol.xyz/">Manage wallet</a>
+                    </div>
+                    <p class="db-micro-hint" id="edgenetWalletNote">Sign the return from your PQSOL wallet.</p>
+                    <label class="db-addr-field">
+                      <span>Solana Mainnet recipient address</span>
+                      <input id="mainnetRecipient" autocomplete="off" spellcheck="false" required placeholder="Base58 Solana Mainnet address" />
+                    </label>
+                  </div>
+                </div>
+
+                <p class="error-text" id="bridgeError" role="alert" hidden></p>
+                <div id="bridgeResult" class="result-box" hidden></div>
+
+                <button type="submit" class="db-submit-btn" id="bridgeSubmit">Deposit PQSOL → PQSOL L1</button>
+                <button type="button" class="db-secondary-btn" id="bridgeReset" hidden>Start new transfer</button>
+              </form>
+            </div>
+
+            <!-- Right column: Clean live order & vault summary beside the widget -->
+            <aside class="db-desk-side">
+              <div class="db-side-panel">
+                <div class="db-card-head">
+                  <span class="db-card-label">Transfer summary</span>
+                  <span class="db-solvency" id="solvencyBadge">1 : 1</span>
+                </div>
+                <div class="db-kv-list">
+                  <div><span>Rate</span><b>1 SPL = 1 Native PQSOL</b></div>
+                  <div><span>You send</span><b id="youSend">—</b></div>
+                  <div><span>Exact units</span><b id="youUnits">—</b></div>
+                  <div><span>Vault reserve</span><b class="mono" id="reserveNative">—</b></div>
+                </div>
+                <p class="db-side-status" id="bridgeModeNote" role="status">Check the recipient address before you sign.</p>
+              </div>
+
+              <div class="db-side-panel">
+                <div class="db-card-head">
+                  <span class="db-card-label">Settlement progress</span>
+                  <span class="db-card-sub" id="bridgeHopMode">Deposit</span>
+                </div>
+                <ol class="settle-rail db-rail" id="bridgeSettleRail" aria-label="Transfer progress">
+                  <li class="settle-step" data-step="0"><div class="settle-step-top"><i class="settle-dot"></i></div><b>Prepare</b><small>Waiting</small></li>
+                  <li class="settle-step" data-step="1"><div class="settle-step-top"><i class="settle-dot"></i></div><b>Sign</b><small>Wallet</small></li>
+                  <li class="settle-step" data-step="2"><div class="settle-step-top"><i class="settle-dot"></i></div><b>Finalize</b><small>Source</small></li>
+                  <li class="settle-step" data-step="3"><div class="settle-step-top"><i class="settle-dot"></i></div><b>Settle</b><small>1:1 release</small></li>
+                </ol>
+              </div>
+
+              <div class="db-side-links">
+                <button type="button" class="db-link-btn" data-goto-tab="claim">Claim a pending deposit →</button>
+                <button type="button" class="db-link-btn" data-goto-tab="reserves">Inspect vault reserves &amp; route →</button>
+              </div>
+            </aside>
+          </div>
+
+          <!-- TAB 2: Claim pending Mainnet deposit -->
+          <section data-tab-panel="claim" class="db-subpage" hidden>
+            <div class="db-card" id="claimDetails" style="max-width:560px">
               <div class="db-card-head">
-                <span class="db-card-label">You pay</span>
-                <span class="db-card-sub" id="srcSub">SPL $PQSOL · 6 decimals</span>
+                <h2 style="margin:0;font-size:18px;color:#fff">Claim a Mainnet deposit</h2>
               </div>
-              <div class="db-input-well">
-                <div class="db-asset-chip">
-                  <img id="srcIcon" src="/assets/solana.svg" width="22" height="22" alt="" />
-                  <div>
-                    <b id="srcTitle">Solana Mainnet</b>
-                    <span>PQSOL</span>
-                  </div>
-                </div>
-                <input id="bridgeAmount" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Amount to send in PQSOL" required />
-              </div>
-              <p class="db-micro-hint" id="amountHint">Minimum 1 $PQSOL. Enter up to 6 decimal places.</p>
-            </div>
-
-            <!-- Centered square flip trigger overlapping the seam (deBridge exact pattern) -->
-            <div class="db-flip-seam">
-              <button type="button" class="db-flip-btn" id="flipDir" aria-label="Flip bridge direction" title="Flip direction">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 4v16m0 0-4-4m4 4 4-4M17 20V4m0 0-4 4m4-4 4 4"/></svg>
-              </button>
-            </div>
-
-            <!-- Destination Panel (You receive) -->
-            <div class="db-card">
-              <div class="db-card-head">
-                <span class="db-card-label">You receive</span>
-                <span class="db-card-sub" id="dstSub">Native $PQSOL · 9 decimals</span>
-              </div>
-              <div class="db-input-well is-readonly">
-                <div class="db-asset-chip">
-                  <img id="dstIcon" src="/assets/edge-mark.svg" width="22" height="22" alt="" />
-                  <div>
-                    <b id="dstTitle">PQSOL</b>
-                    <span>1:1 native</span>
-                  </div>
-                </div>
-                <strong class="db-output-val" id="youReceive">0</strong>
-              </div>
-            </div>
-
-            <!-- Signer & Recipient Panel -->
-            <div class="db-card db-wallet-card">
-              <div id="depositFields" class="db-fields">
-                <div class="db-signer-row">
-                  <div class="db-signer-info">
-                    <span class="db-card-label">Solana Mainnet wallet</span>
-                    <div id="mainnetWalletAddress" class="mono tiny">Not connected</div>
-                  </div>
-                  <button type="button" class="db-small-btn" id="connectMainnetBtn">Connect wallet</button>
-                </div>
-                <div id="mainnetWalletList" class="wallet-list" hidden></div>
-                <p class="db-micro-hint" id="mainnetWalletNote">Sign on Mainnet with Phantom or Solflare. Need a PQSOL address? <a href="/wallet">Open Lattice Wallet</a>.</p>
-                <label class="db-addr-field">
-                  <span>PQSOL recipient address</span>
-                  <input id="edgenetRecipient" autocomplete="off" spellcheck="false" required placeholder="Base58 PQSOL address" />
-                </label>
-              </div>
-
-              <div id="returnFields" class="db-fields" hidden>
-                <div class="db-signer-row">
-                  <div class="db-signer-info">
-                    <span class="db-card-label">PQSOL wallet</span>
-                    <div id="edgenetWalletAddress" class="mono tiny">Not connected</div>
-                  </div>
-                  <a class="db-small-btn" href="/wallet">Manage wallet</a>
-                </div>
-                <p class="db-micro-hint" id="edgenetWalletNote">Sign the return on PQSOL. Wallet Standard users don’t need to switch networks.</p>
-                <label class="db-addr-field">
-                  <span>Solana Mainnet recipient address</span>
-                  <input id="mainnetRecipient" autocomplete="off" spellcheck="false" required placeholder="Base58 Solana Mainnet address" />
-                </label>
-              </div>
-            </div>
-
-            <!-- Compact 1-line Route & Rate Strip (deBridge style) -->
-            <div class="db-summary-strip" aria-live="polite">
-              <div class="db-summary-row">
-                <span class="db-rate-pill">1 SPL = 1 Native</span>
-                <span class="db-summary-meta">Send: <b id="youSend">—</b> · Units: <b id="youUnits">—</b></span>
-              </div>
-              <ol class="settle-rail db-rail" id="bridgeSettleRail" aria-label="Transfer progress">
-                <li class="settle-step" data-step="0"><div class="settle-step-top"><i class="settle-dot"></i><span>01</span></div><b>Prepare</b><small>Waiting</small></li>
-                <li class="settle-step" data-step="1"><div class="settle-step-top"><i class="settle-dot"></i><span>02</span></div><b>Sign</b><small>Approval</small></li>
-                <li class="settle-step" data-step="2"><div class="settle-step-top"><i class="settle-dot"></i><span>03</span></div><b>Finalize</b><small>Source</small></li>
-                <li class="settle-step" data-step="3"><div class="settle-step-top"><i class="settle-dot"></i><span>04</span></div><b>Settle</b><small>1:1 release</small></li>
-              </ol>
-            </div>
-
-            <p class="error-text" id="bridgeError" role="alert" hidden></p>
-            <div id="bridgeResult" class="result-box" hidden></div>
-
-            <button type="submit" class="db-submit-btn" id="bridgeSubmit">Deposit $PQSOL → PQSOL</button>
-            <button type="button" class="db-secondary-btn" id="bridgeReset" hidden>Start new transfer</button>
-          </form>
-
-          <!-- Clean collapsible utility panels below (Reserve, Claim, Route, History) -->
-          <div class="db-below">
-            <div class="db-status-line">
-              <span id="bridgeModeNote" role="status">Check the recipient address before you sign.</span>
-              <span class="db-solvency" id="solvencyBadge">1 : 1</span>
-            </div>
-
-            <details class="db-accordion">
-              <summary>
-                <span>Live vault reserve</span>
-                <b class="mono" id="reserveNative">—</b>
-              </summary>
-              <div class="db-accordion-body">
-                <p class="db-micro-hint" style="margin:0 0 10px">Native $PQSOL remaining in the <a id="bridgeVaultLink" href="/network#reserves">Bridge Vault PDA</a>.</p>
-                <div class="facts" id="bridgeFacts"></div>
-                <div style="margin-top:10px"><a class="db-micro-link" href="/bridge-programs.json" target="_blank" rel="noopener">Program IDs (JSON) ↗</a></div>
-              </div>
-            </details>
-
-            <details class="db-accordion" id="claimDetails">
-              <summary>
-                <span>Claim pending Mainnet deposit by tx signature</span>
-                <span class="db-chev">▾</span>
-              </summary>
-              <form id="claimForm" class="db-accordion-body stack" novalidate>
-                <p class="db-micro-hint" style="margin:0">Paste your Solana Mainnet lock tx signature and PQSOL recipient address to poll finality and trigger the 2-of-2 native $PQSOL release.</p>
+              <p class="db-micro-hint" style="margin:0 0 14px">If you already locked PQSOL on Solana Mainnet and closed the tab, paste the Mainnet transaction signature and your PQSOL address to complete release.</p>
+              <form id="claimForm" class="stack" novalidate>
                 <label class="db-addr-field"><span>Mainnet tx signature</span>
                   <input id="claimLockSig" autocomplete="off" spellcheck="false" required placeholder="Base58 Solana Mainnet transaction signature" />
                 </label>
@@ -182,38 +202,68 @@
                 </label>
                 <p class="error-text" id="claimError" role="alert" hidden></p>
                 <div id="claimResult" class="result-box" hidden></div>
-                <button type="submit" class="db-submit-btn" style="height:40px;font-size:13.5px" id="claimSubmit">Claim deposit on PQSOL</button>
+                <button type="submit" class="db-submit-btn" id="claimSubmit">Claim deposit on PQSOL</button>
               </form>
-            </details>
+            </div>
+          </section>
 
-            <details class="db-accordion">
-              <summary>
-                <span>Routing &amp; 2-of-2 XMSS-SHA256 verification</span>
-                <span class="db-chev" id="bridgeHopMode">Deposit · 4 hops</span>
-              </summary>
-              <div class="db-accordion-body stack">
-                <p class="db-micro-hint" style="margin:0"><strong>Deposit.</strong> Mainnet PQ PDA locks SPL $PQSOL (zero Ed25519 custody). Two OS-isolated signers co-sign <code>edge-bridge::ReleaseToEdgenet</code> (2-of-2 ML-DSA-44 V2) with replay protection via <code>ProcessedDeposit</code>.</p>
-                <p class="db-micro-hint" style="margin:0"><strong>Return.</strong> Native $PQSOL returns via ML-DSA-44 V2. Mainnet PDA verifies 2-of-2 256-bit XMSS-SHA256 signatures on-chain before unlocking SPL 1:1.</p>
-                <section class="hop-map" id="bridgeHopMap" aria-label="Interactive settlement route">
-                  <div class="hop-nodes" id="bridgeHopNodes" role="group" aria-label="Bridge settlement hops">
-                    <button type="button" class="hop-node is-active" data-hop="0" aria-pressed="true"><span class="hop-node-step">01</span><b>Solana</b><small>SPL · 6 dec</small></button>
-                    <button type="button" class="hop-node" data-hop="1" aria-pressed="false"><span class="hop-node-step">02</span><b>XMSS PDA</b><small>2-of-2 vault</small></button>
-                    <button type="button" class="hop-node" data-hop="2" aria-pressed="false"><span class="hop-node-step">03</span><b>edge-bridge</b><small>ML-DSA-44</small></button>
-                    <button type="button" class="hop-node" data-hop="3" aria-pressed="false"><span class="hop-node-step">04</span><b>PQSOL</b><small>Native · 9 dec</small></button>
-                  </div>
-                  <div class="hop-detail" id="bridgeHopDetail" aria-live="polite">Select any hop above to inspect the live on-chain account and verification rule.</div>
-                </section>
-              </div>
-            </details>
-
-            <section class="db-history-card" aria-labelledby="historyTitle">
-              <div class="db-card-head" style="margin-bottom:10px">
-                <span class="db-card-label" id="historyTitle">Recent transfers</span>
+          <!-- TAB 3: Recent Transfers -->
+          <section data-tab-panel="transfers" class="db-subpage" hidden>
+            <div class="db-card">
+              <div class="db-card-head" style="margin-bottom:14px">
+                <h2 id="historyTitle" style="margin:0;font-size:18px;color:#fff">Recent bridge transfers</h2>
                 <button type="button" class="db-small-btn" id="refreshHistory">Refresh</button>
               </div>
               <div id="bridgeHistory" class="history-list"><div class="loading">Loading transfers…</div></div>
-            </section>
-          </div>
+            </div>
+          </section>
+
+          <!-- TAB 4: Live Vault Reserves & Settlement Route (stays right inside TorusBridge!) -->
+          <section data-tab-panel="reserves" class="db-subpage db-reserves-grid" hidden>
+            <div class="db-card">
+              <div class="db-card-head">
+                <h2 style="margin:0;font-size:18px;color:#fff">Bridge Vault Reserves</h2>
+                <a class="db-small-btn" href="/bridge-programs.json" target="_blank" rel="noopener">Program IDs JSON ↗</a>
+              </div>
+              <p class="db-micro-hint" style="margin:0 0 14px">Every PQSOL unlocked on PQSOL L1 is backed 1:1 by locked SPL PQSOL on Solana Mainnet. Full network telemetry is on <a id="bridgeVaultLink" href="https://pqnode.pqsol.xyz/#reserves">PQNode ↗</a>.</p>
+              <div class="facts" id="bridgeFacts"></div>
+            </div>
+
+            <div class="db-card">
+              <div class="db-card-head">
+                <h2 style="margin:0;font-size:18px;color:#fff">How TorusBridge settles</h2>
+              </div>
+              <p class="db-micro-hint" style="margin:0 0 10px"><strong>Deposits:</strong> Your SPL PQSOL locks in the Mainnet vault. Two independent signers authorize release of the exact same amount on PQSOL L1.</p>
+              <p class="db-micro-hint" style="margin:0 0 14px"><strong>Returns:</strong> Your native PQSOL returns to the L1 vault, and the Mainnet vault verifies both post-quantum signatures on-chain before unlocking SPL 1:1.</p>
+              <section class="hop-map" id="bridgeHopMap" aria-label="Interactive settlement route">
+                <div class="hop-nodes" id="bridgeHopNodes" role="group" aria-label="Bridge settlement hops">
+                  <button type="button" class="hop-node is-active" data-hop="0" aria-pressed="true"><b>Solana</b><small>SPL · 6 dec</small></button>
+                  <button type="button" class="hop-node" data-hop="1" aria-pressed="false"><b>Mainnet Vault</b><small>2-of-2 PQ</small></button>
+                  <button type="button" class="hop-node" data-hop="2" aria-pressed="false"><b>Bridge L1</b><small>ML-DSA-44</small></button>
+                  <button type="button" class="hop-node" data-hop="3" aria-pressed="false"><b>Your Wallet</b><small>Native · 9 dec</small></button>
+                </div>
+                <div class="hop-detail" id="bridgeHopDetail" aria-live="polite">Select any step above to inspect the live account.</div>
+              </section>
+            </div>
+
+            <div class="db-card">
+              <div class="db-card-head">
+                <h2 style="margin:0;font-size:18px;color:#fff">Registered Bridge Assets (Native + SPL)</h2>
+                <span class="badge badge-neutral" id="bridgeAssetsCount">1</span>
+              </div>
+              <p class="db-micro-hint" style="margin:0 0 12px">Native $PQSOL plus graduated LocusPad &amp; SPL tokens registered on-chain via <code>edge-bridge</code> Tag 5–7.</p>
+              <div class="facts" id="bridgeAssetsList"><div class="loading">Loading assets…</div></div>
+            </div>
+
+            <div class="db-card">
+              <div class="db-card-head">
+                <h2 style="margin:0;font-size:18px;color:#fff">Guardian Quorum (N-of-M)</h2>
+                <span class="badge badge-pq" id="bridgeGuardianMode">2-of-2 PQ</span>
+              </div>
+              <p class="db-micro-hint" style="margin:0 0 12px">On-chain <code>GuardianSet</code> PDA (Tag 8) supports upgrading from 2-of-2 ML-DSA-44 / XMSS signers up to a 7-guardian independent quorum without redeploying.</p>
+              <div class="facts" id="bridgeGuardianFacts"><div class="loading">Loading guardians…</div></div>
+            </div>
+          </section>
         </div>
       </main>
       <footer class="wrap"></footer>

@@ -5,9 +5,11 @@
 //! initial buy.
 
 use crate::state::{
-    AmmPool, FeeShare, MarketConfig, Pool, BPS_DENOMINATOR, MAX_FEE_SHARES, MINIMUM_LIQUIDITY,
+    AmmPool, FeeShare, MarketConfig, Pool, BPS_DENOMINATOR, MAX_FEE_SHARES,
+    MAX_HOLDER_REWARD_RECIPIENTS, MINIMUM_LIQUIDITY,
 };
 use crate::EdgeAmmError;
+use solana_program::pubkey::Pubkey;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FeeSplit {
@@ -650,6 +652,67 @@ pub fn vault_withdrawable_above_rent(current_lamports: u64, rent_min: u64) -> u6
     current_lamports.saturating_sub(rent_min)
 }
 
+/// Validates fee-authority transfer/CTO/lock authorization.
+/// Returns `(next_creator, next_locked)`.
+pub fn resolve_fee_authority_update(
+    caller: &Pubkey,
+    pool_creator: &Pubkey,
+    config_authority: &Pubkey,
+    currently_locked: bool,
+    new_authority: &Pubkey,
+) -> Result<(Pubkey, bool), EdgeAmmError> {
+    let is_cto = caller == config_authority;
+    let is_creator = caller == pool_creator;
+    if !is_cto && !is_creator {
+        return Err(EdgeAmmError::Unauthorized);
+    }
+    if currently_locked && !is_cto {
+        return Err(EdgeAmmError::FeeAuthorityLocked);
+    }
+    if *new_authority == Pubkey::default() {
+        Ok((*pool_creator, true))
+    } else {
+        Ok((*new_authority, false))
+    }
+}
+
+/// Splits `total_lamports` across `1..=8` holders in proportion to `share_bps`
+/// (sum must equal 10_000), assigning any rounding dust to recipient 0.
+pub fn split_holder_rewards(
+    total_lamports: u64,
+    share_bps: &[u16],
+) -> Result<[u64; MAX_HOLDER_REWARD_RECIPIENTS], EdgeAmmError> {
+    let n = share_bps.len();
+    if n == 0 || n > MAX_HOLDER_REWARD_RECIPIENTS {
+        return Err(EdgeAmmError::InvalidFeeShareBps);
+    }
+    let mut sum_bps: u32 = 0;
+    for &b in share_bps {
+        sum_bps = sum_bps
+            .checked_add(b as u32)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+    }
+    if sum_bps != BPS_DENOMINATOR as u32 {
+        return Err(EdgeAmmError::InvalidFeeShareBps);
+    }
+    let mut amounts = [0u64; MAX_HOLDER_REWARD_RECIPIENTS];
+    let mut distributed: u64 = 0;
+    for (i, &b) in share_bps.iter().enumerate() {
+        let amt = bps_of(total_lamports, b)?;
+        amounts[i] = amt;
+        distributed = distributed
+            .checked_add(amt)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+    }
+    let dust = total_lamports
+        .checked_sub(distributed)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    amounts[0] = amounts[0]
+        .checked_add(dust)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    Ok(amounts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1252,6 +1315,52 @@ mod tests {
         assert_eq!(vault_withdrawable_above_rent(0, rent_min), 0);
         assert_eq!(vault_withdrawable_above_rent(rent_min, rent_min), 0);
         assert_eq!(vault_withdrawable_above_rent(rent_min + 500, rent_min), 500);
+    }
+
+    #[test]
+    fn fee_authority_cto_lock_and_holder_reward_distribution_math() {
+        let creator = Pubkey::new_from_array([1u8; 32]);
+        let new_owner = Pubkey::new_from_array([2u8; 32]);
+        let protocol = Pubkey::new_from_array([9u8; 32]);
+        let stranger = Pubkey::new_from_array([5u8; 32]);
+
+        // Creator can hand off when unlocked.
+        assert_eq!(
+            resolve_fee_authority_update(&creator, &creator, &protocol, false, &new_owner),
+            Ok((new_owner, false))
+        );
+        // Creator can lock by passing default pubkey.
+        assert_eq!(
+            resolve_fee_authority_update(&creator, &creator, &protocol, false, &Pubkey::default()),
+            Ok((creator, true))
+        );
+        // Creator cannot reassign once locked.
+        assert_eq!(
+            resolve_fee_authority_update(&creator, &creator, &protocol, true, &new_owner),
+            Err(EdgeAmmError::FeeAuthorityLocked)
+        );
+        // Protocol CTO can reassign even when locked.
+        assert_eq!(
+            resolve_fee_authority_update(&protocol, &creator, &protocol, true, &new_owner),
+            Ok((new_owner, false))
+        );
+        // Stranger rejected.
+        assert_eq!(
+            resolve_fee_authority_update(&stranger, &creator, &protocol, false, &new_owner),
+            Err(EdgeAmmError::Unauthorized)
+        );
+
+        // Holder rewards 8-way pro-rata split with rounding dust to index 0.
+        let bps = [1250u16; 8];
+        let out = split_holder_rewards(10_003, &bps).unwrap();
+        assert_eq!(out[0], 1253); // 1250 + 3 dust
+        assert_eq!(&out[1..8], &[1250u64; 7]);
+        assert_eq!(out.iter().sum::<u64>(), 10_003);
+
+        // Bad sum & bad count rejected.
+        assert_eq!(split_holder_rewards(100, &[9_999]), Err(EdgeAmmError::InvalidFeeShareBps));
+        assert_eq!(split_holder_rewards(100, &[]), Err(EdgeAmmError::InvalidFeeShareBps));
+        assert_eq!(split_holder_rewards(100, &[1000; 9]), Err(EdgeAmmError::InvalidFeeShareBps));
     }
 }
 

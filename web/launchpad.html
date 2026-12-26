@@ -22,12 +22,12 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" />
     <link rel="stylesheet" href="/fonts.css?v=20261226l" />
-    <link rel="stylesheet" href="/style.css?v=20261226o" />
-    <link rel="stylesheet" href="/apps-redesign.css?v=20261226t" />
-    <script defer src="/shared.js?v=20261226x"></script>
+    <link rel="stylesheet" href="/style.css?v=20261226w" />
+    <link rel="stylesheet" href="/apps-redesign.css?v=20261226y" />
+    <script defer src="/shared.js?v=20261226y"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226x"></script>
-    <script defer src="/launchpad.js?v=20261226x"></script>
+    <script defer src="/wallet-core.js?v=20261226y"></script>
+    <script defer src="/launchpad.js?v=20261226y"></script>
     <style>
       body.app-locus .pq-wire-pill {
         border-color: rgba(78, 242, 184, 0.32) !important;
@@ -296,11 +296,14 @@
                 <div class="lp-profile-kpis" id="profileKpis" hidden>
                   <div class="lp-profile-kpi"><span>Creator Fees</span><b id="profileCreatorFees">0 PQSOL</b></div>
                   <div class="lp-profile-kpi is-mint"><span>Cashback</span><b id="profileCashback">0 PQSOL</b></div>
+                  <div class="lp-profile-kpi"><span>Trading Volume</span><b id="profileVolume">0 PQSOL</b></div>
+                  <div class="lp-profile-kpi is-mint"><span>Vol. Incentives</span><b id="profileIncentives">0 PQSOL</b></div>
                   <div class="lp-profile-kpi"><span>Coins Created</span><b id="profileCoinsCount">0</b></div>
                   <div class="lp-profile-kpi"><span>Comments / Likes</span><b id="profileSocialCount">0 / 0</b></div>
                 </div>
-                <div class="actions" style="margin-top:10px;display:flex;gap:8px">
+                <div class="actions" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
                   <button type="button" class="button button-primary btn-sm full" id="claimCashbackBtn" disabled>Claim Cashback</button>
+                  <button type="button" class="button btn-sm full" id="claimIncentivesBtn" disabled>Claim Volume Incentives</button>
                   <button type="button" class="button btn-sm" id="refreshProfileBtn">↻</button>
                 </div>
                 <p class="error-text" id="profileError" role="alert" hidden></p>

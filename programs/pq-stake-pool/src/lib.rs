@@ -4,20 +4,25 @@
 //! `solana-program/stake-pool` & Marinade, built natively for Agave 5 SBPFv3
 //! and 1-signer SIMD-0759 ML-DSA-44 transactions.
 //!
-//! Instruction tags (`0..=12`, ALL 1 ML-DSA-44 signer <= 4,928 B):
-//!   0  InitPool               [0, deposit_fee_bps:u16, withdrawal_fee_bps:u16]
-//!   1  DepositPqsol           [1, lamports_in:u64, min_pool_tokens_out:u64]
-//!   2  WithdrawInstant        [2, pool_tokens_in:u64, min_lamports_out:u64]
-//!   3  OrderUnstake           [3, ticket_id:u64, pool_tokens_in:u64] (escrows lamports in ticket PDA)
-//!   4  ClaimUnstake           [4, ticket_id:u64] (pays from ticket PDA + refunds rent)
-//!   5  InjectRewards          [5, lamports_in:u64]
-//!   6  UpdateConfig           [6, deposit_fee_bps:u16, withdrawal_fee_bps:u16, paused:u8]
-//!   7  RotateManager          [7, new_manager:32]
-//!   8  InitValidatorList      [8]
-//!   9  AddValidatorToPool     [9]
-//!   10 IncreaseValidatorStake [10, lamports:u64] or [10, lamports:u64, transient_seed:u64]
-//!   11 DecreaseValidatorStake [11]
-//!   12 HarvestValidatorStake  [12, lamports:u64]
+//! Instruction tags (`0..=17`, ALL 1 ML-DSA-44 signer <= 4,928 B):
+//!   0  InitPool                   [0, deposit_fee_bps:u16, withdrawal_fee_bps:u16]
+//!   1  DepositPqsol               [1, lamports_in:u64, min_pool_tokens_out:u64]
+//!   2  WithdrawInstant            [2, pool_tokens_in:u64, min_lamports_out:u64]
+//!   3  OrderUnstake               [3, ticket_id:u64, pool_tokens_in:u64] (escrows lamports in ticket PDA)
+//!   4  ClaimUnstake               [4, ticket_id:u64] (pays from ticket PDA + refunds rent)
+//!   5  InjectRewards              [5, lamports_in:u64]
+//!   6  UpdateConfig               [6, deposit_fee_bps:u16, withdrawal_fee_bps:u16, paused:u8]
+//!   7  RotateManager              [7, new_manager:32]
+//!   8  InitValidatorList          [8]
+//!   9  AddValidatorToPool         [9]
+//!   10 IncreaseValidatorStake     [10, lamports:u64] or [10, lamports:u64, transient_seed:u64]
+//!   11 DecreaseValidatorStake     [11]
+//!   12 HarvestValidatorStake      [12, lamports:u64]
+//!   13 SetStaker                  [13, new_staker:32]
+//!   14 UpdateValidatorListBalance [14, transient_seed:u64]
+//!   15 RemoveValidatorFromPool    [15]
+//!   16 DepositStake               [16, min_pool_tokens_out:u64]
+//!   17 WithdrawStake              [17, pool_tokens_in:u64, min_lamports_out:u64]
 //!
 //! Curve independence: SIMD-0759 ML-DSA-44 signers are off-curve System-owned
 //! PDAs. This program never checks `is_on_curve` anywhere.
@@ -36,7 +41,7 @@ use solana_program::{
     stake::{
         instruction as stake_ix,
         program::ID as STAKE_PROGRAM_ID,
-        state::{Authorized, Lockup},
+        state::{Authorized, Lockup, StakeAuthorize},
     },
     system_instruction, system_program,
     sysvar::Sysvar,
@@ -44,11 +49,12 @@ use solana_program::{
 
 pub mod state;
 use state::{
-    config_pda, mint_pda, reserve_pda, ticket_pda, transient_stake_pda, validator_list_pda,
-    validator_stake_pda, DelayedUnstakeTicket, StakePoolConfig, StakePoolError, ValidatorList,
-    ValidatorStatus, CONFIG_SIZE, MAX_FEE_BPS, MAX_VALIDATORS, SEED_CONFIG, SEED_MINT, SEED_PREFIX,
-    SEED_RESERVE, SEED_TICKET, SEED_TRANSIENT, SEED_VALIDATORS, SEED_VSTAKE, STAKE_ACCOUNT_SPACE,
-    STPQSOL_DECIMALS, TICKET_SIZE, UNSTAKE_COOLDOWN_EPOCHS, VALIDATOR_LIST_SIZE,
+    config_pda, mint_pda, reserve_pda, staker_role_pda, ticket_pda, transient_stake_pda,
+    validator_list_pda, validator_stake_pda, DelayedUnstakeTicket, StakePoolConfig, StakePoolError,
+    StakerRole, ValidatorList, ValidatorStatus, CONFIG_SIZE, MAX_FEE_BPS, MAX_VALIDATORS,
+    SEED_CONFIG, SEED_MINT, SEED_PREFIX, SEED_RESERVE, SEED_STAKER, SEED_TICKET, SEED_TRANSIENT,
+    SEED_VALIDATORS, SEED_VSTAKE, STAKE_ACCOUNT_SPACE, STAKER_ROLE_SIZE, STPQSOL_DECIMALS,
+    TICKET_SIZE, UNSTAKE_COOLDOWN_EPOCHS, VALIDATOR_LIST_SIZE,
 };
 
 pub const TAG_INIT_POOL: u8 = 0;
@@ -64,6 +70,11 @@ pub const TAG_ADD_VALIDATOR_TO_POOL: u8 = 9;
 pub const TAG_INCREASE_VALIDATOR_STAKE: u8 = 10;
 pub const TAG_DECREASE_VALIDATOR_STAKE: u8 = 11;
 pub const TAG_HARVEST_VALIDATOR_STAKE: u8 = 12;
+pub const TAG_SET_STAKER: u8 = 13;
+pub const TAG_UPDATE_VALIDATOR_LIST_BALANCE: u8 = 14;
+pub const TAG_REMOVE_VALIDATOR_FROM_POOL: u8 = 15;
+pub const TAG_DEPOSIT_STAKE: u8 = 16;
+pub const TAG_WITHDRAW_STAKE: u8 = 17;
 
 entrypoint!(process_instruction);
 
@@ -89,6 +100,13 @@ pub fn process_instruction(
         TAG_INCREASE_VALIDATOR_STAKE => ix_increase_validator_stake(program_id, accounts, rest),
         TAG_DECREASE_VALIDATOR_STAKE => ix_decrease_validator_stake(program_id, accounts, rest),
         TAG_HARVEST_VALIDATOR_STAKE => ix_harvest_validator_stake(program_id, accounts, rest),
+        TAG_SET_STAKER => ix_set_staker(program_id, accounts, rest),
+        TAG_UPDATE_VALIDATOR_LIST_BALANCE => {
+            ix_update_validator_list_balance(program_id, accounts, rest)
+        }
+        TAG_REMOVE_VALIDATOR_FROM_POOL => ix_remove_validator_from_pool(program_id, accounts, rest),
+        TAG_DEPOSIT_STAKE => ix_deposit_stake(program_id, accounts, rest),
+        TAG_WITHDRAW_STAKE => ix_withdraw_stake(program_id, accounts, rest),
         _ => Err(StakePoolError::InvalidInstruction.into()),
     }
 }
@@ -282,6 +300,55 @@ fn require_manager(cfg: &StakePoolConfig, signer: &AccountInfo) -> ProgramResult
         return Err(StakePoolError::Unauthorized.into());
     }
     Ok(())
+}
+
+/// Authorizes either `cfg.manager` OR the delegated `StakerRole.staker` when
+/// the canonical `staker_role_pda` is provided as an optional trailing account.
+fn require_manager_or_staker(
+    program_id: &Pubkey,
+    cfg: &StakePoolConfig,
+    signer: &AccountInfo,
+    staker_role_ai: Option<&AccountInfo>,
+) -> ProgramResult {
+    if !signer.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    if signer.key == &cfg.manager {
+        return Ok(());
+    }
+    if let Some(role_ai) = staker_role_ai {
+        if role_ai.owner != program_id {
+            return Err(StakePoolError::InvalidAccountOwner.into());
+        }
+        let (expected_pda, expected_bump) = staker_role_pda(program_id);
+        if role_ai.key != &expected_pda {
+            return Err(StakePoolError::InvalidPda.into());
+        }
+        let role = StakerRole::unpack(&role_ai.data.borrow())?;
+        if role.bump != expected_bump {
+            return Err(StakePoolError::InvalidPda.into());
+        }
+        if role.staker != Pubkey::default() && signer.key == &role.staker {
+            return Ok(());
+        }
+    }
+    Err(StakePoolError::Unauthorized.into())
+}
+
+pub fn check_manager_or_staker_pubkey(
+    cfg: &StakePoolConfig,
+    staker_role: Option<&StakerRole>,
+    signer: &Pubkey,
+) -> Result<(), StakePoolError> {
+    if *signer == cfg.manager {
+        return Ok(());
+    }
+    if let Some(role) = staker_role {
+        if role.staker != Pubkey::default() && *signer == role.staker {
+            return Ok(());
+        }
+    }
+    Err(StakePoolError::Unauthorized)
 }
 
 fn transfer_from_reserve<'a>(
@@ -1235,14 +1302,15 @@ fn ix_add_validator_to_pool(
     parse_add_validator_to_pool(data)?;
 
     let mut it = accounts.iter();
-    let manager_ai = next_account_info(&mut it)?;
+    let authority_ai = next_account_info(&mut it)?;
     let config_ai = next_account_info(&mut it)?;
     let vlist_ai = next_account_info(&mut it)?;
     let vote_ai = next_account_info(&mut it)?;
     let vstake_ai = next_account_info(&mut it)?;
+    let staker_role_ai = it.next();
 
     let cfg = load_config(program_id, config_ai)?;
-    require_manager(&cfg, manager_ai)?;
+    require_manager_or_staker(program_id, &cfg, authority_ai, staker_role_ai)?;
     let mut vlist = load_validator_list(program_id, vlist_ai)?;
 
     let (expected_vstake, _vstake_bump) = validator_stake_pda(program_id, vote_ai.key);
@@ -1297,7 +1365,13 @@ fn ix_increase_validator_stake(
     require_system_program(system_ai)?;
 
     let cfg = load_config(program_id, config_ai)?;
-    require_manager(&cfg, manager_ai)?;
+    let next_opt = it.next();
+    let (transient_ai_opt, staker_role_ai_opt) = if transient_seed_opt.is_some() {
+        (next_opt, it.next())
+    } else {
+        (None, next_opt)
+    };
+    require_manager_or_staker(program_id, &cfg, manager_ai, staker_role_ai_opt)?;
     check_reserve_vault(reserve_ai, &cfg)?;
     let mut vlist = load_validator_list(program_id, vlist_ai)?;
 
@@ -1384,8 +1458,8 @@ fn ix_increase_validator_stake(
     // a deterministic transient stake PDA (["pq-stake-pool", "transient", vote, seed_le8])
     // matching upstream solana-program/stake-pool.
     let transient_seed = transient_seed_opt.ok_or(StakePoolError::StakeAlreadyDelegated)?;
-    let transient_ai = next_account_info(&mut it)
-        .map_err(|_| ProgramError::from(StakePoolError::InvalidTransientStake))?;
+    let transient_ai = transient_ai_opt
+        .ok_or_else(|| ProgramError::from(StakePoolError::InvalidTransientStake))?;
     let (expected_transient, transient_bump) =
         transient_stake_pda(program_id, vote_ai.key, transient_seed);
     if transient_ai.key != &expected_transient {
@@ -1471,17 +1545,18 @@ fn ix_decrease_validator_stake(
     parse_decrease_validator_stake(data)?;
 
     let mut it = accounts.iter();
-    let manager_ai = next_account_info(&mut it)?;
+    let authority_ai = next_account_info(&mut it)?;
     let config_ai = next_account_info(&mut it)?;
     let vlist_ai = next_account_info(&mut it)?;
     let vote_ai = next_account_info(&mut it)?;
     let vstake_ai = next_account_info(&mut it)?;
     let clock_ai = next_account_info(&mut it)?;
     let stake_program_ai = next_account_info(&mut it)?;
+    let staker_role_ai = it.next();
 
     require_stake_program(stake_program_ai)?;
     let cfg = load_config(program_id, config_ai)?;
-    require_manager(&cfg, manager_ai)?;
+    require_manager_or_staker(program_id, &cfg, authority_ai, staker_role_ai)?;
     let mut vlist = load_validator_list(program_id, vlist_ai)?;
 
     let (expected_vstake, _vstake_bump) = validator_stake_pda(program_id, vote_ai.key);
@@ -1533,7 +1608,7 @@ fn ix_harvest_validator_stake(
     }
 
     let mut it = accounts.iter();
-    let manager_ai = next_account_info(&mut it)?;
+    let authority_ai = next_account_info(&mut it)?;
     let config_ai = next_account_info(&mut it)?;
     let vlist_ai = next_account_info(&mut it)?;
     let reserve_ai = next_account_info(&mut it)?;
@@ -1542,10 +1617,11 @@ fn ix_harvest_validator_stake(
     let clock_ai = next_account_info(&mut it)?;
     let stake_history_ai = next_account_info(&mut it)?;
     let stake_program_ai = next_account_info(&mut it)?;
+    let staker_role_ai = it.next();
 
     require_stake_program(stake_program_ai)?;
     let mut cfg = load_config(program_id, config_ai)?;
-    require_manager(&cfg, manager_ai)?;
+    require_manager_or_staker(program_id, &cfg, authority_ai, staker_role_ai)?;
     check_reserve_vault(reserve_ai, &cfg)?;
     let mut vlist = load_validator_list(program_id, vlist_ai)?;
 
@@ -1594,6 +1670,624 @@ fn ix_harvest_validator_stake(
         lamports,
         new_active,
         surplus
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Complete Parity Parsers & Pure State Transitions (Tags 13..=17)
+// ---------------------------------------------------------------------------
+
+pub fn parse_set_staker(data: &[u8]) -> Result<Pubkey, StakePoolError> {
+    if data.len() != 32 {
+        return Err(StakePoolError::InvalidInstruction);
+    }
+    read_pubkey(data, 0).map_err(|_| StakePoolError::InvalidInstruction)
+}
+
+pub fn parse_update_validator_list_balance(data: &[u8]) -> Result<u64, StakePoolError> {
+    if data.len() != 8 {
+        return Err(StakePoolError::InvalidInstruction);
+    }
+    read_u64(data, 0).map_err(|_| StakePoolError::InvalidInstruction)
+}
+
+pub fn parse_remove_validator_from_pool(data: &[u8]) -> Result<(), StakePoolError> {
+    if !data.is_empty() {
+        return Err(StakePoolError::InvalidInstruction);
+    }
+    Ok(())
+}
+
+pub fn parse_deposit_stake(data: &[u8]) -> Result<u64, StakePoolError> {
+    if data.len() != 8 {
+        return Err(StakePoolError::InvalidInstruction);
+    }
+    read_u64(data, 0).map_err(|_| StakePoolError::InvalidInstruction)
+}
+
+pub fn parse_withdraw_stake(data: &[u8]) -> Result<(u64, u64), StakePoolError> {
+    if data.len() != 16 {
+        return Err(StakePoolError::InvalidInstruction);
+    }
+    let pool_tokens_in = read_u64(data, 0).map_err(|_| StakePoolError::InvalidInstruction)?;
+    let min_lamports_out = read_u64(data, 8).map_err(|_| StakePoolError::InvalidInstruction)?;
+    Ok((pool_tokens_in, min_lamports_out))
+}
+
+pub fn apply_update_validator_balance(
+    cfg: &mut StakePoolConfig,
+    list: &mut ValidatorList,
+    vote_account: &Pubkey,
+    merged_lamports: u64,
+    vstake_lamports_after: u64,
+    epoch: u64,
+) -> Result<(u64, u64), StakePoolError> {
+    let idx = list
+        .find_index(vote_account)
+        .ok_or(StakePoolError::ValidatorNotFound)?;
+    let entry = &mut list.entries[idx];
+    let moved = merged_lamports.min(entry.transient_stake_lamports);
+    entry.transient_stake_lamports = entry
+        .transient_stake_lamports
+        .checked_sub(moved)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+    entry.active_stake_lamports = entry
+        .active_stake_lamports
+        .checked_add(moved)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+
+    let surplus = if vstake_lamports_after > entry.active_stake_lamports {
+        let s = vstake_lamports_after - entry.active_stake_lamports;
+        entry.active_stake_lamports = vstake_lamports_after;
+        s
+    } else {
+        0
+    };
+    if entry.active_stake_lamports > 0 {
+        entry.status = ValidatorStatus::Active as u8;
+    }
+    entry.last_update_epoch = epoch;
+
+    if surplus > 0 {
+        cfg.total_lamports = cfg
+            .total_lamports
+            .checked_add(surplus)
+            .ok_or(StakePoolError::ArithmeticOverflow)?;
+        cfg.total_rewards_injected = cfg
+            .total_rewards_injected
+            .checked_add(surplus)
+            .ok_or(StakePoolError::ArithmeticOverflow)?;
+    }
+    cfg.last_update_epoch = epoch;
+    Ok((entry.active_stake_lamports, surplus))
+}
+
+pub fn apply_remove_validator(
+    list: &mut ValidatorList,
+    vote_account: &Pubkey,
+) -> Result<usize, StakePoolError> {
+    let idx = list
+        .find_index(vote_account)
+        .ok_or(StakePoolError::ValidatorNotFound)?;
+    let entry = &list.entries[idx];
+    if entry.active_stake_lamports != 0 || entry.transient_stake_lamports != 0 {
+        return Err(StakePoolError::ValidatorHasStake);
+    }
+    list.entries.swap_remove(idx);
+    list.count = list.entries.len() as u32;
+    Ok(idx)
+}
+
+pub fn apply_deposit_stake(
+    cfg: &mut StakePoolConfig,
+    list: &mut ValidatorList,
+    vote_account: &Pubkey,
+    deposited_lamports: u64,
+    min_pool_tokens_out: u64,
+    epoch: u64,
+) -> Result<(u64, u64), StakePoolError> {
+    let idx = list
+        .find_index(vote_account)
+        .ok_or(StakePoolError::ValidatorNotFound)?;
+    let (net_tokens, fee_tokens) =
+        apply_deposit(cfg, deposited_lamports, min_pool_tokens_out, epoch)?;
+    let entry = &mut list.entries[idx];
+    entry.active_stake_lamports = entry
+        .active_stake_lamports
+        .checked_add(deposited_lamports)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+    entry.last_update_epoch = epoch;
+    entry.status = ValidatorStatus::Active as u8;
+    Ok((net_tokens, fee_tokens))
+}
+
+pub fn apply_withdraw_stake(
+    cfg: &mut StakePoolConfig,
+    list: &mut ValidatorList,
+    vote_account: &Pubkey,
+    pool_tokens_in: u64,
+    min_lamports_out: u64,
+    epoch: u64,
+) -> Result<(u64, u64), StakePoolError> {
+    let idx = list
+        .find_index(vote_account)
+        .ok_or(StakePoolError::ValidatorNotFound)?;
+    let quote = {
+        let is_final = pool_tokens_in == cfg.pool_token_supply;
+        if pool_tokens_in == 0 {
+            return Err(StakePoolError::ZeroAmount);
+        }
+        if pool_tokens_in > cfg.pool_token_supply {
+            return Err(StakePoolError::InsufficientReserve);
+        }
+        cfg.quote_withdraw(pool_tokens_in, !is_final)?
+    };
+    if list.entries[idx].active_stake_lamports < quote.net_lamports {
+        return Err(StakePoolError::InsufficientValidatorStake);
+    }
+    let (net_lamports, fee_lamports) =
+        apply_withdraw_instant(cfg, pool_tokens_in, min_lamports_out, epoch)?;
+    let entry = &mut list.entries[idx];
+    entry.active_stake_lamports = entry
+        .active_stake_lamports
+        .checked_sub(net_lamports)
+        .ok_or(StakePoolError::InsufficientValidatorStake)?;
+    if entry.active_stake_lamports == 0 && entry.transient_stake_lamports == 0 {
+        entry.status = ValidatorStatus::Inactive as u8;
+    }
+    entry.last_update_epoch = epoch;
+    Ok((net_lamports, fee_lamports))
+}
+
+// ---------------------------------------------------------------------------
+// Tag 13: SetStaker (Manager only; creates/updates StakerRole PDA)
+// [13, new_staker:32]
+// ---------------------------------------------------------------------------
+
+fn ix_set_staker(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    let new_staker = parse_set_staker(data)?;
+    if new_staker == Pubkey::default() {
+        return Err(StakePoolError::InvalidStaker.into());
+    }
+
+    let mut it = accounts.iter();
+    let manager_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+    let staker_role_ai = next_account_info(&mut it)?;
+    let system_ai = next_account_info(&mut it)?;
+
+    require_system_program(system_ai)?;
+    let cfg = load_config(program_id, config_ai)?;
+    require_manager(&cfg, manager_ai)?;
+
+    let (expected_pda, bump) = staker_role_pda(program_id);
+    if staker_role_ai.key != &expected_pda {
+        return Err(StakePoolError::InvalidPda.into());
+    }
+
+    if staker_role_ai.owner == &system_program::ID && staker_role_ai.data_is_empty() {
+        let bump_arr = [bump];
+        create_pda_account(
+            manager_ai,
+            staker_role_ai,
+            system_ai,
+            program_id,
+            STAKER_ROLE_SIZE,
+            &[SEED_PREFIX, SEED_STAKER, &bump_arr],
+        )?;
+    } else if staker_role_ai.owner != program_id {
+        return Err(StakePoolError::InvalidAccountOwner.into());
+    }
+
+    let role = StakerRole {
+        staker: new_staker,
+        bump,
+    };
+    role.pack(&mut staker_role_ai.try_borrow_mut_data()?)?;
+
+    msg!("PQ_STAKE_SET_STAKER:{}", new_staker);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 14: UpdateValidatorListBalance (Permissionless crank: merge transient
+//         stake & credit staking reward surplus to total_lamports)
+// [14, transient_seed:u64]
+// ---------------------------------------------------------------------------
+
+fn ix_update_validator_list_balance(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    let transient_seed = parse_update_validator_list_balance(data)?;
+
+    let mut it = accounts.iter();
+    let authority_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+    let vlist_ai = next_account_info(&mut it)?;
+    let vote_ai = next_account_info(&mut it)?;
+    let vstake_ai = next_account_info(&mut it)?;
+    let transient_ai = next_account_info(&mut it)?;
+    let clock_ai = next_account_info(&mut it)?;
+    let stake_history_ai = next_account_info(&mut it)?;
+    let stake_program_ai = next_account_info(&mut it)?;
+
+    if !authority_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    require_stake_program(stake_program_ai)?;
+
+    let mut cfg = load_config(program_id, config_ai)?;
+    let mut vlist = load_validator_list(program_id, vlist_ai)?;
+
+    let (expected_vstake, _vstake_bump) = validator_stake_pda(program_id, vote_ai.key);
+    if vstake_ai.key != &expected_vstake || vstake_ai.owner != &STAKE_PROGRAM_ID {
+        return Err(StakePoolError::InvalidPda.into());
+    }
+    let (expected_transient, _t_bump) =
+        transient_stake_pda(program_id, vote_ai.key, transient_seed);
+    if transient_ai.key != &expected_transient {
+        return Err(StakePoolError::InvalidPda.into());
+    }
+    if vlist.find_index(vote_ai.key).is_none() {
+        return Err(StakePoolError::ValidatorNotFound.into());
+    }
+
+    let mut merged_lamports = 0u64;
+    if transient_ai.owner == &STAKE_PROGRAM_ID && transient_ai.lamports() > 0 {
+        merged_lamports = transient_ai.lamports();
+        let cfg_bump_arr = [cfg.config_bump];
+        let cfg_seeds: &[&[u8]] = &[SEED_PREFIX, SEED_CONFIG, &cfg_bump_arr];
+        let merge_ixs = stake_ix::merge(vstake_ai.key, transient_ai.key, config_ai.key);
+        invoke_signed(
+            &merge_ixs[0],
+            &[
+                vstake_ai.clone(),
+                transient_ai.clone(),
+                clock_ai.clone(),
+                stake_history_ai.clone(),
+                config_ai.clone(),
+                stake_program_ai.clone(),
+            ],
+            &[cfg_seeds],
+        )?;
+    }
+
+    let epoch = Clock::get()?.epoch;
+    let (active_after, surplus) = apply_update_validator_balance(
+        &mut cfg,
+        &mut vlist,
+        vote_ai.key,
+        merged_lamports,
+        vstake_ai.lamports(),
+        epoch,
+    )?;
+    vlist.pack(&mut vlist_ai.try_borrow_mut_data()?)?;
+    cfg.pack(&mut config_ai.try_borrow_mut_data()?)?;
+
+    msg!(
+        "PQ_STAKE_VLIST_UPDATE:{}:{}:{}",
+        vote_ai.key,
+        active_after,
+        surplus
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 15: RemoveValidatorFromPool (Manager or delegated Staker; 0 stake only)
+// [15]
+// ---------------------------------------------------------------------------
+
+fn ix_remove_validator_from_pool(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    parse_remove_validator_from_pool(data)?;
+
+    let mut it = accounts.iter();
+    let authority_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+    let vlist_ai = next_account_info(&mut it)?;
+    let vote_ai = next_account_info(&mut it)?;
+    let staker_role_ai = it.next();
+
+    let cfg = load_config(program_id, config_ai)?;
+    require_manager_or_staker(program_id, &cfg, authority_ai, staker_role_ai)?;
+    let mut vlist = load_validator_list(program_id, vlist_ai)?;
+
+    apply_remove_validator(&mut vlist, vote_ai.key)?;
+    vlist.pack(&mut vlist_ai.try_borrow_mut_data()?)?;
+
+    msg!("PQ_STAKE_VALIDATOR_REMOVE:{}", vote_ai.key);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 16: DepositStake (Convert active native stake -> stPQSOL, 0 epoch wait)
+// [16, min_pool_tokens_out:u64]
+// ---------------------------------------------------------------------------
+
+fn ix_deposit_stake(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    let min_pool_tokens_out = parse_deposit_stake(data)?;
+
+    let mut it = accounts.iter();
+    let user_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+    let vlist_ai = next_account_info(&mut it)?;
+    let mint_ai = next_account_info(&mut it)?;
+    let user_token_ai = next_account_info(&mut it)?;
+    let user_stake_ai = next_account_info(&mut it)?;
+    let vote_ai = next_account_info(&mut it)?;
+    let vstake_ai = next_account_info(&mut it)?;
+    let clock_ai = next_account_info(&mut it)?;
+    let stake_history_ai = next_account_info(&mut it)?;
+    let stake_program_ai = next_account_info(&mut it)?;
+    let token_program_ai = next_account_info(&mut it)?;
+
+    if !user_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    require_stake_program(stake_program_ai)?;
+    require_token_program(token_program_ai)?;
+
+    let mut cfg = load_config(program_id, config_ai)?;
+    check_pool_mint(mint_ai, &cfg)?;
+    check_token_account(user_token_ai, &cfg.pool_mint)?;
+    let mut vlist = load_validator_list(program_id, vlist_ai)?;
+
+    let (expected_vstake, _vstake_bump) = validator_stake_pda(program_id, vote_ai.key);
+    if vstake_ai.key != &expected_vstake || vstake_ai.owner != &STAKE_PROGRAM_ID {
+        return Err(StakePoolError::InvalidPda.into());
+    }
+    if user_stake_ai.owner != &STAKE_PROGRAM_ID {
+        return Err(StakePoolError::InvalidAccountOwner.into());
+    }
+    if vlist.find_index(vote_ai.key).is_none() {
+        return Err(StakePoolError::ValidatorNotFound.into());
+    }
+
+    let deposited_lamports = user_stake_ai.lamports();
+    if deposited_lamports == 0 {
+        return Err(StakePoolError::ZeroAmount.into());
+    }
+
+    let epoch = Clock::get()?.epoch;
+    let (net_tokens, _fee_tokens) = apply_deposit_stake(
+        &mut cfg,
+        &mut vlist,
+        vote_ai.key,
+        deposited_lamports,
+        min_pool_tokens_out,
+        epoch,
+    )?;
+
+    // Transfer stake authorities from user -> config PDA, then merge into vstake PDA.
+    let auth_staker_ix = stake_ix::authorize(
+        user_stake_ai.key,
+        user_ai.key,
+        config_ai.key,
+        StakeAuthorize::Staker,
+        None,
+    );
+    invoke(
+        &auth_staker_ix,
+        &[
+            user_stake_ai.clone(),
+            clock_ai.clone(),
+            user_ai.clone(),
+            stake_program_ai.clone(),
+        ],
+    )?;
+    let auth_withdrawer_ix = stake_ix::authorize(
+        user_stake_ai.key,
+        user_ai.key,
+        config_ai.key,
+        StakeAuthorize::Withdrawer,
+        None,
+    );
+    invoke(
+        &auth_withdrawer_ix,
+        &[
+            user_stake_ai.clone(),
+            clock_ai.clone(),
+            user_ai.clone(),
+            stake_program_ai.clone(),
+        ],
+    )?;
+
+    let cfg_bump_arr = [cfg.config_bump];
+    let cfg_seeds: &[&[u8]] = &[SEED_PREFIX, SEED_CONFIG, &cfg_bump_arr];
+    let merge_ixs = stake_ix::merge(vstake_ai.key, user_stake_ai.key, config_ai.key);
+    invoke_signed(
+        &merge_ixs[0],
+        &[
+            vstake_ai.clone(),
+            user_stake_ai.clone(),
+            clock_ai.clone(),
+            stake_history_ai.clone(),
+            config_ai.clone(),
+            stake_program_ai.clone(),
+        ],
+        &[cfg_seeds],
+    )?;
+
+    // Mint net stPQSOL to user's ATA.
+    let mint_ix = spl_token::instruction::mint_to(
+        &spl_token::ID,
+        mint_ai.key,
+        user_token_ai.key,
+        config_ai.key,
+        &[],
+        net_tokens,
+    )?;
+    invoke_signed(
+        &mint_ix,
+        &[
+            mint_ai.clone(),
+            user_token_ai.clone(),
+            config_ai.clone(),
+            token_program_ai.clone(),
+        ],
+        &[cfg_seeds],
+    )?;
+
+    vlist.pack(&mut vlist_ai.try_borrow_mut_data()?)?;
+    cfg.pack(&mut config_ai.try_borrow_mut_data()?)?;
+
+    msg!(
+        "PQ_STAKE_DEPOSIT_STAKE:{}:{}:{}:{}",
+        user_ai.key,
+        vote_ai.key,
+        deposited_lamports,
+        net_tokens
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 17: WithdrawStake (Burn stPQSOL -> split live stake account to user)
+// [17, pool_tokens_in:u64, min_lamports_out:u64]
+// ---------------------------------------------------------------------------
+
+fn ix_withdraw_stake(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    let (pool_tokens_in, min_lamports_out) = parse_withdraw_stake(data)?;
+
+    let mut it = accounts.iter();
+    let user_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+    let vlist_ai = next_account_info(&mut it)?;
+    let mint_ai = next_account_info(&mut it)?;
+    let user_token_ai = next_account_info(&mut it)?;
+    let vote_ai = next_account_info(&mut it)?;
+    let vstake_ai = next_account_info(&mut it)?;
+    let dest_stake_ai = next_account_info(&mut it)?;
+    let clock_ai = next_account_info(&mut it)?;
+    let stake_program_ai = next_account_info(&mut it)?;
+    let token_program_ai = next_account_info(&mut it)?;
+    let system_ai = next_account_info(&mut it)?;
+
+    if !user_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    require_stake_program(stake_program_ai)?;
+    require_token_program(token_program_ai)?;
+    require_system_program(system_ai)?;
+
+    let mut cfg = load_config(program_id, config_ai)?;
+    check_pool_mint(mint_ai, &cfg)?;
+    check_token_account(user_token_ai, &cfg.pool_mint)?;
+    let mut vlist = load_validator_list(program_id, vlist_ai)?;
+
+    let (expected_vstake, _vstake_bump) = validator_stake_pda(program_id, vote_ai.key);
+    if vstake_ai.key != &expected_vstake || vstake_ai.owner != &STAKE_PROGRAM_ID {
+        return Err(StakePoolError::InvalidPda.into());
+    }
+
+    let epoch = Clock::get()?.epoch;
+    let (net_lamports, _fee_lamports) = apply_withdraw_stake(
+        &mut cfg,
+        &mut vlist,
+        vote_ai.key,
+        pool_tokens_in,
+        min_lamports_out,
+        epoch,
+    )?;
+
+    // Burn user's stPQSOL.
+    let burn_ix = spl_token::instruction::burn(
+        &spl_token::ID,
+        user_token_ai.key,
+        mint_ai.key,
+        user_ai.key,
+        &[],
+        pool_tokens_in,
+    )?;
+    invoke(
+        &burn_ix,
+        &[
+            user_token_ai.clone(),
+            mint_ai.clone(),
+            user_ai.clone(),
+            token_program_ai.clone(),
+        ],
+    )?;
+
+    // Split from vstake_ai into dest_stake_ai. If dest_stake_ai is still System-owned
+    // (and signed), run allocate + assign first; if already a 200-byte uninitialized
+    // Stake account, run only the StakeInstruction::Split CPI (keeps 1-signer V2 tx!).
+    let split_ixs = stake_ix::split(vstake_ai.key, config_ai.key, net_lamports, dest_stake_ai.key);
+    if dest_stake_ai.owner == &system_program::ID {
+        if !dest_stake_ai.is_signer {
+            return Err(ProgramError::MissingRequiredSignature);
+        }
+        invoke(&split_ixs[0], &[dest_stake_ai.clone(), system_ai.clone()])?;
+        invoke(&split_ixs[1], &[dest_stake_ai.clone(), system_ai.clone()])?;
+    } else if dest_stake_ai.owner != &STAKE_PROGRAM_ID {
+        return Err(StakePoolError::InvalidAccountOwner.into());
+    }
+
+    let cfg_bump_arr = [cfg.config_bump];
+    let cfg_seeds: &[&[u8]] = &[SEED_PREFIX, SEED_CONFIG, &cfg_bump_arr];
+    invoke_signed(
+        &split_ixs[2],
+        &[
+            vstake_ai.clone(),
+            dest_stake_ai.clone(),
+            config_ai.clone(),
+            stake_program_ai.clone(),
+        ],
+        &[cfg_seeds],
+    )?;
+
+    // Transfer both staker and withdrawer authorities on split stake account to user.
+    let auth_staker_ix = stake_ix::authorize(
+        dest_stake_ai.key,
+        config_ai.key,
+        user_ai.key,
+        StakeAuthorize::Staker,
+        None,
+    );
+    invoke_signed(
+        &auth_staker_ix,
+        &[
+            dest_stake_ai.clone(),
+            clock_ai.clone(),
+            config_ai.clone(),
+            stake_program_ai.clone(),
+        ],
+        &[cfg_seeds],
+    )?;
+    let auth_withdrawer_ix = stake_ix::authorize(
+        dest_stake_ai.key,
+        config_ai.key,
+        user_ai.key,
+        StakeAuthorize::Withdrawer,
+        None,
+    );
+    invoke_signed(
+        &auth_withdrawer_ix,
+        &[
+            dest_stake_ai.clone(),
+            clock_ai.clone(),
+            config_ai.clone(),
+            stake_program_ai.clone(),
+        ],
+        &[cfg_seeds],
+    )?;
+
+    vlist.pack(&mut vlist_ai.try_borrow_mut_data()?)?;
+    cfg.pack(&mut config_ai.try_borrow_mut_data()?)?;
+
+    msg!(
+        "PQ_STAKE_WITHDRAW_STAKE:{}:{}:{}:{}",
+        user_ai.key,
+        vote_ai.key,
+        pool_tokens_in,
+        net_lamports
     );
     Ok(())
 }
@@ -2115,5 +2809,117 @@ mod tests {
             settle_ticket_lamports(ticket_amount - 1, ticket_amount).unwrap_err(),
             StakePoolError::InsufficientReserve
         );
+    }
+
+    #[test]
+    fn staker_role_pack_unpack_and_authorization() {
+        let pid = test_program_id();
+        let cfg = make_cfg(0, 10);
+        let staker = Pubkey::new_from_array([88u8; 32]);
+        let stranger = Pubkey::new_from_array([89u8; 32]);
+        let (_, bump) = staker_role_pda(&pid);
+        let role = StakerRole { staker, bump };
+
+        let mut buf = [0u8; STAKER_ROLE_SIZE];
+        assert_eq!(buf.len(), 48);
+        role.pack(&mut buf).unwrap();
+        assert_eq!(&buf[0..8], state::DISC_STAKER_ROLE);
+        assert_eq!(StakerRole::unpack(&buf).unwrap(), role);
+
+        // Manager authorized with or without StakerRole
+        assert!(check_manager_or_staker_pubkey(&cfg, None, &cfg.manager).is_ok());
+        assert!(check_manager_or_staker_pubkey(&cfg, Some(&role), &cfg.manager).is_ok());
+        // Delegated staker authorized only with StakerRole
+        assert_eq!(
+            check_manager_or_staker_pubkey(&cfg, None, &staker).unwrap_err(),
+            StakePoolError::Unauthorized
+        );
+        assert!(check_manager_or_staker_pubkey(&cfg, Some(&role), &staker).is_ok());
+        // Stranger rejected
+        assert_eq!(
+            check_manager_or_staker_pubkey(&cfg, Some(&role), &stranger).unwrap_err(),
+            StakePoolError::Unauthorized
+        );
+
+        // Bad discriminator fails
+        buf[0] ^= 1;
+        assert!(StakerRole::unpack(&buf).is_err());
+    }
+
+    #[test]
+    fn tags_13_through_17_parsers_and_lifecycle_math() {
+        let pid = test_program_id();
+        let new_staker = Pubkey::new_from_array([12u8; 32]);
+        assert_eq!(parse_set_staker(new_staker.as_ref()).unwrap(), new_staker);
+        assert_eq!(
+            parse_set_staker(&[1, 2]).unwrap_err(),
+            StakePoolError::InvalidInstruction
+        );
+
+        assert_eq!(
+            parse_update_validator_list_balance(&99u64.to_le_bytes()).unwrap(),
+            99
+        );
+        assert!(parse_remove_validator_from_pool(&[]).is_ok());
+        assert_eq!(
+            parse_deposit_stake(&500u64.to_le_bytes()).unwrap(),
+            500
+        );
+        let mut ws_buf = [0u8; 16];
+        ws_buf[0..8].copy_from_slice(&1_000u64.to_le_bytes());
+        ws_buf[8..16].copy_from_slice(&900u64.to_le_bytes());
+        assert_eq!(parse_withdraw_stake(&ws_buf).unwrap(), (1_000, 900));
+
+        // Setup pool + 2 validators
+        let mut cfg = make_cfg(0, 10);
+        let vote1 = Pubkey::new_from_array([31u8; 32]);
+        let vote2 = Pubkey::new_from_array([32u8; 32]);
+        let (stake1, _) = validator_stake_pda(&pid, &vote1);
+        let (stake2, _) = validator_stake_pda(&pid, &vote2);
+        let mut list = ValidatorList::new(MAX_VALIDATORS as u32);
+        list.add_validator(vote1, stake1, 10).unwrap();
+        list.add_validator(vote2, stake2, 10).unwrap();
+
+        // DepositStake into vote1 (10 PQSOL -> 10 stPQSOL)
+        let (minted, _) =
+            apply_deposit_stake(&mut cfg, &mut list, &vote1, 10_000_000_000, 10_000_000_000, 11)
+                .unwrap();
+        assert_eq!(minted, 10_000_000_000);
+        assert_eq!(list.entries[0].active_stake_lamports, 10_000_000_000);
+
+        // Add transient stake to vote1, then crank UpdateValidatorListBalance with 2 PQSOL reward surplus
+        apply_increase_validator_stake_transient(&mut list, &vote1, 5_000_000_000, 12).unwrap();
+        let (active_after, surplus) = apply_update_validator_balance(
+            &mut cfg,
+            &mut list,
+            &vote1,
+            5_000_000_000,
+            17_000_000_000, // 10 + 5 + 2 surplus
+            13,
+        )
+        .unwrap();
+        assert_eq!(active_after, 17_000_000_000);
+        assert_eq!(surplus, 2_000_000_000);
+        assert_eq!(list.entries[0].transient_stake_lamports, 0);
+        assert_eq!(cfg.total_lamports, 12_000_000_000);
+        assert_eq!(cfg.total_rewards_injected, 2_000_000_000);
+
+        // Remove vote1 MUST fail while active stake > 0
+        assert_eq!(
+            apply_remove_validator(&mut list, &vote1).unwrap_err(),
+            StakePoolError::ValidatorHasStake
+        );
+        // Remove vote2 (0 active, 0 transient) succeeds
+        apply_remove_validator(&mut list, &vote2).unwrap();
+        assert_eq!(list.count, 1);
+
+        // WithdrawStake: burn 5 stPQSOL at 1.2x rate -> gross 6 PQSOL, fee 0.1% (6M), net 5.994 PQSOL
+        let (net_lamports, fee_lamports) =
+            apply_withdraw_stake(&mut cfg, &mut list, &vote1, 5_000_000_000, 5_900_000_000, 14)
+                .unwrap();
+        assert_eq!(fee_lamports, 6_000_000);
+        assert_eq!(net_lamports, 5_994_000_000);
+        assert_eq!(list.entries[0].active_stake_lamports, 11_006_000_000);
+        assert_eq!(cfg.pool_token_supply, 5_000_000_000);
     }
 }

@@ -31,35 +31,46 @@ import {
   SUBDOMAIN_DISCRIMINATOR,
   SUBDOMAIN_SIZE,
   TAG_ACCEPT_OFFER,
+  TAG_BURN_NAME,
   TAG_BUY_LISTED_NAME,
   TAG_CANCEL_LISTING,
   TAG_CANCEL_OFFER,
   TAG_CLEAR_REVERSE,
   TAG_CREATE_SUBDOMAIN,
   TAG_DELETE_RECORD,
+  TAG_DELETE_SUBDOMAIN,
   TAG_LIST_NAME,
   TAG_MAKE_OFFER,
   TAG_SET_RECORD,
+  TAG_TRANSFER_SUBDOMAIN,
   TAG_UPDATE_SUBDOMAIN,
+  TAG_VERIFY_RECORD_ROA,
   buildAcceptOfferIx,
+  buildBurnNameIx,
   buildBuyListedNameIx,
   buildCancelListingIx,
   buildCancelOfferIx,
   buildClearReverseIx,
   buildCreateSubdomainIx,
   buildDeleteRecordIx,
+  buildDeleteSubdomainIx,
   buildListNameIx,
   buildMakeOfferIx,
   buildSetRecordIx,
+  buildTransferSubdomainIx,
   buildUpdateSubdomainIx,
+  buildVerifyRecordRoaIx,
+  classifyMarketplaceCategory,
   createSnsPqRouter,
   decodeAcceptOfferIx,
+  decodeBurnNameIx,
   decodeBuyListedNameIx,
   decodeCancelListingIx,
   decodeCancelOfferIx,
   decodeClearReverseIx,
   decodeCreateSubdomainIx,
   decodeDeleteRecordIx,
+  decodeDeleteSubdomainIx,
   decodeListNameIx,
   decodeMakeOfferIx,
   decodeNameListing,
@@ -67,12 +78,15 @@ import {
   decodeProfileRecord,
   decodeSetRecordIx,
   decodeSubdomainRecord,
+  decodeTransferSubdomainIx,
   decodeUpdateSubdomainIx,
+  decodeVerifyRecordRoaIx,
   deriveNameListingPda,
   deriveNameOfferPda,
   deriveOfferEscrowPda,
   deriveProfileRecordPda,
   deriveSubdomainPda,
+  matchesMarketplaceCategory,
   normalizeRecordType,
   parsePqDomain,
   resolvePqProfile,
@@ -118,7 +132,7 @@ function makeSubAccount(parentPda, sub, owner, target, { createdAt = 1_750_000_2
   return { pda, info: { owner: PROGRAM_ID, lamports: 2_144_640, data: buf } };
 }
 
-function makeProfileRecordAccount(domainPda, recordType, value, { updatedAt = 1_750_000_300 } = {}) {
+function makeProfileRecordAccount(domainPda, recordType, value, { updatedAt = 1_750_000_300, roaVerified = false } = {}) {
   const [pda, bump] = PublicKey.findProgramAddressSync(
     [Buffer.from("pq-rec"), domainPda.toBuffer(), Buffer.from([recordType])],
     PROGRAM_ID,
@@ -133,6 +147,7 @@ function makeProfileRecordAccount(domainPda, recordType, value, { updatedAt = 1_
   buf[49] = valBuf.length;
   valBuf.copy(buf, 50);
   buf[210] = bump;
+  buf[211] = roaVerified ? 1 : 0;
   return { pda, info: { owner: PROGRAM_ID, lamports: 2_394_240, data: buf } };
 }
 
@@ -952,6 +967,194 @@ test("marketplace Express routes list active listings/offers and build Tags 11..
       body: "{}",
     });
     assert.equal(badAction.status, 400);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("Item 4: Tags 17..20 roundtrip, V2 1-signer wire sizes <= 4,928 B, RoA profile exposure & category filters", async () => {
+  const ownerKp = kpFromSeedByte(80);
+  const subOwnerKp = kpFromSeedByte(81);
+  const targetKp = kpFromSeedByte(82);
+  const recentBlockhash = Buffer.alloc(32, 0xcc);
+  const MAX_V2_SINGLE_SIGNER_BYTES = 4928;
+  const maxName = "q".repeat(MAX_NAME_LEN);
+  const maxSub = "s".repeat(MAX_NAME_LEN);
+
+  // Builders & decoders
+  const burnIx = buildBurnNameIx({
+    programId: PROGRAM_ID,
+    owner: ownerKp.address,
+    name: maxName,
+  });
+  assert.deepEqual(decodeBurnNameIx(burnIx.data), {
+    tag: TAG_BURN_NAME,
+    name: maxName,
+  });
+  assert.equal(burnIx.keys.length, 4);
+  assert.equal(burnIx.keys[3].isWritable, false);
+
+  const xferSubIx = buildTransferSubdomainIx({
+    programId: PROGRAM_ID,
+    signer: subOwnerKp.address,
+    parent: maxName,
+    sub: maxSub,
+    newOwner: targetKp.address,
+  });
+  assert.deepEqual(decodeTransferSubdomainIx(xferSubIx.data), {
+    tag: TAG_TRANSFER_SUBDOMAIN,
+    parent: maxName,
+    sub: maxSub,
+    newOwner: targetKp.address.toBase58(),
+  });
+  assert.equal(xferSubIx.keys.length, 3);
+
+  const delSubIx = buildDeleteSubdomainIx({
+    programId: PROGRAM_ID,
+    signer: ownerKp.address,
+    parent: maxName,
+    sub: maxSub,
+  });
+  assert.deepEqual(decodeDeleteSubdomainIx(delSubIx.data), {
+    tag: TAG_DELETE_SUBDOMAIN,
+    parent: maxName,
+    sub: maxSub,
+  });
+  assert.equal(delSubIx.keys.length, 3);
+
+  const roaIx = buildVerifyRecordRoaIx({
+    programId: PROGRAM_ID,
+    targetSigner: targetKp.address,
+    domain: `${maxSub}.${maxName}.pq`,
+    recordType: "PQSOL",
+  });
+  assert.deepEqual(decodeVerifyRecordRoaIx(roaIx.data), {
+    tag: TAG_VERIFY_RECORD_ROA,
+    recordType: 0,
+    recordName: "PQSOL",
+  });
+  assert.equal(roaIx.keys.length, 3);
+
+  // Validation guards
+  assert.throws(() => buildTransferSubdomainIx({ programId: PROGRAM_ID, signer: ownerKp.address, parent: "alice", sub: "pay", newOwner: PublicKey.default }));
+  assert.throws(() => buildVerifyRecordRoaIx({ programId: PROGRAM_ID, targetSigner: targetKp.address, domain: "alice.pq", recordType: "URL" }));
+  assert.throws(() => buildBurnNameIx({ programId: PROGRAM_ID, owner: ownerKp.address, name: "pay.alice.pq" }));
+
+  // Measure V2 1-signer ML-DSA-44 wire sizes
+  const cases = [
+    ["BurnName (32B)", burnIx, ownerKp],
+    ["TransferSubdomain (32+32)", xferSubIx, subOwnerKp],
+    ["DeleteSubdomain (32+32)", delSubIx, ownerKp],
+    ["VerifyRecordRoa", roaIx, targetKp],
+  ];
+  const measured = {};
+  for (const [label, ix, signer] of cases) {
+    const tx = buildSignedV2Transaction({
+      feePayer: signer.address,
+      recentBlockhash,
+      instructions: [ix],
+      signers: [signer],
+    });
+    measured[label] = tx.wireBytes.length;
+    assert.ok(
+      tx.wireBytes.length <= MAX_V2_SINGLE_SIGNER_BYTES,
+      `${label} wire size ${tx.wireBytes.length} exceeds ${MAX_V2_SINGLE_SIGNER_BYTES}`,
+    );
+  }
+  console.log("Item 4 V2 1-signer ML-DSA-44 wire sizes:", JSON.stringify(measured));
+
+  // Category classification helpers
+  assert.equal(classifyMarketplaceCategory("pq"), "short");
+  assert.equal(classifyMarketplaceCategory("1234"), "short");
+  assert.equal(classifyMarketplaceCategory("123456"), "digits");
+  assert.equal(classifyMarketplaceCategory("satoshi"), "letters");
+  assert.equal(classifyMarketplaceCategory("web3-pq"), "mixed");
+  assert.equal(matchesMarketplaceCategory("123", "short"), true);
+  assert.equal(matchesMarketplaceCategory("123", "digits"), true);
+  assert.equal(matchesMarketplaceCategory("123", "letters"), false);
+  assert.throws(() => matchesMarketplaceCategory("alice", "bogus"));
+
+  // Express routes: RoA profile + build/burn-name, transfer-subdomain, delete-subdomain, verify-record-roa + category filters
+  const nowSec = Math.floor(Date.now() / 1000);
+  const map = new Map();
+  const aliceName = makeRootAccount("alice", ownerKp.address, targetKp.address);
+  const pqRecVerified = makeProfileRecordAccount(aliceName.pda, 0, targetKp.address.toBase58(), { roaVerified: true });
+  const urlRecUnverified = makeProfileRecordAccount(aliceName.pda, 2, "https://alice.pq", { roaVerified: false });
+  assert.equal(decodeProfileRecord(pqRecVerified.info.data).roaVerified, true);
+  assert.equal(decodeProfileRecord(urlRecUnverified.info.data).roaVerified, false);
+  map.set(aliceName.pda.toBase58(), aliceName.info);
+  map.set(pqRecVerified.pda.toBase58(), pqRecVerified.info);
+  map.set(urlRecUnverified.pda.toBase58(), urlRecUnverified.info);
+
+  const listingsToSeed = [
+    ["pq", 10],
+    ["12345", 20],
+    ["satoshi", 30],
+    ["web3-pq", 40],
+  ];
+  for (const [name, age] of listingsToSeed) {
+    const rec = makeRootAccount(name, ownerKp.address, ownerKp.address);
+    const lst = makeListingAccount(rec.pda, ownerKp.address, 2_000_000_000n, { createdAt: nowSec - age, expiresAt: 0 });
+    map.set(rec.pda.toBase58(), rec.info);
+    map.set(lst.pda.toBase58(), lst.info);
+  }
+
+  const app = express();
+  app.use(createSnsPqRouter({ rpc: makeMarketplaceMockRpc(map), programId: PROGRAM_ID }));
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const spec = await (await fetch(`${base}/api/sns/spec`)).json();
+    assert.equal(spec.tags[17], "BurnName");
+    assert.equal(spec.tags[20], "VerifyRecordRoa");
+    assert.deepEqual(spec.marketplaceCategories, ["all", "short", "digits", "letters"]);
+
+    // GET /api/sns/profile/:domain exposes roaVerified per record and verifiedRecords map
+    const prof = await (await fetch(`${base}/api/sns/profile/alice.pq`)).json();
+    assert.deepEqual(prof.verifiedRecords, { PQSOL: true });
+    const pqEntry = prof.recordEntries.find((e) => e.name === "PQSOL");
+    const urlEntry = prof.recordEntries.find((e) => e.name === "URL");
+    assert.equal(pqEntry.roaVerified, true);
+    assert.equal(urlEntry.roaVerified, false);
+
+    // Marketplace ?category=all|short|digits|letters
+    const allRes = await (await fetch(`${base}/api/sns/marketplace/listings?category=all`)).json();
+    assert.equal(allRes.count, 4);
+    assert.equal(allRes.listings.find((l) => l.name === "pq").category, "short");
+    assert.equal(allRes.listings.find((l) => l.name === "12345").category, "digits");
+    assert.equal(allRes.listings.find((l) => l.name === "satoshi").category, "letters");
+    assert.equal(allRes.listings.find((l) => l.name === "web3-pq").category, "mixed");
+
+    const shortRes = await (await fetch(`${base}/api/sns/marketplace/listings?category=short`)).json();
+    assert.deepEqual(shortRes.listings.map((l) => l.name), ["pq"]);
+    const digitsRes = await (await fetch(`${base}/api/sns/marketplace/listings?category=digits`)).json();
+    assert.deepEqual(digitsRes.listings.map((l) => l.name), ["12345"]);
+    const lettersRes = await (await fetch(`${base}/api/sns/marketplace/listings?category=letters`)).json();
+    assert.deepEqual(lettersRes.listings.map((l) => l.name), ["pq", "satoshi"]);
+    const badCat = await fetch(`${base}/api/sns/marketplace/listings?category=invalid`);
+    assert.equal(badCat.status, 400);
+
+    // POST /api/sns/build/{burn-name,transfer-subdomain,delete-subdomain,verify-record-roa}
+    const buildActions = [
+      ["burn-name", TAG_BURN_NAME, { owner: ownerKp.address.toBase58(), name: "alice" }, 4],
+      ["transfer-subdomain", TAG_TRANSFER_SUBDOMAIN, { signer: subOwnerKp.address.toBase58(), domain: "pay.alice.pq", newOwner: targetKp.address.toBase58() }, 3],
+      ["delete-subdomain", TAG_DELETE_SUBDOMAIN, { signer: ownerKp.address.toBase58(), domain: "pay.alice.pq" }, 3],
+      ["verify-record-roa", TAG_VERIFY_RECORD_ROA, { targetSigner: targetKp.address.toBase58(), domain: "alice.pq", recordType: "PQSOL" }, 3],
+    ];
+    for (const [action, expectedTag, payload, keyCount] of buildActions) {
+      const r = await fetch(`${base}/api/sns/build/${action}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(r.status, 200, `${action} failed`);
+      const body = await r.json();
+      assert.equal(body.tag, expectedTag);
+      assert.equal(body.keys.length, keyCount);
+    }
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

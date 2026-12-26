@@ -41,6 +41,7 @@ import {
   buildMultisigCreateIx,
 } from "./squads.js";
 import { STAKE_PROGRAM_ID } from "./staking.js";
+import { deriveStPqsolMintPda, STPQSOL_DECIMALS } from "./stake-pool.js";
 import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { httpError, normalizeEdgenetTxSig, toPublicKey, wrap } from "./util.js";
 
@@ -104,6 +105,11 @@ const AMM_TAGS = Object.freeze({
   15: "DistributeSharedCreatorFees",
   16: "AccrueOrClaimCashback",
   17: "ConfigureBlock0Tax",
+  18: "TransferFeeAuthority",
+  19: "EnableHolderRewards",
+  20: "DistributeHolderRewards",
+  21: "InitOrSyncVolumeAccumulator",
+  22: "ClaimVolumeIncentives",
 });
 
 const ESCROW_TAGS = Object.freeze({
@@ -120,6 +126,9 @@ const ESCROW_TAGS = Object.freeze({
   10: "CreateAirdrop",
   11: "ClaimAirdrop",
   12: "ClawbackAirdrop",
+  13: "UpdateStreamRate",
+  14: "CreateVestedAirdrop",
+  15: "ClaimVestedAirdrop",
 });
 
 const NAMES_TAGS = Object.freeze({
@@ -140,6 +149,10 @@ const NAMES_TAGS = Object.freeze({
   14: "MakeOffer",
   15: "CancelOffer",
   16: "AcceptOffer",
+  17: "BurnName",
+  18: "TransferSubdomain",
+  19: "DeleteSubdomain",
+  20: "VerifyRecordRoa",
 });
 
 const SQUADS_TAGS = Object.freeze({
@@ -164,6 +177,8 @@ const SQUADS_TAGS = Object.freeze({
   18: "BatchAddTransaction",
   19: "BatchExecuteTransaction",
   20: "ProposalClose",
+  21: "VaultTransactionAccountsClose",
+  22: "BatchAccountsClose",
 });
 
 const STAKE_POOL_TAGS = Object.freeze({
@@ -180,6 +195,11 @@ const STAKE_POOL_TAGS = Object.freeze({
   10: "IncreaseValidatorStake",
   11: "DecreaseValidatorStake",
   12: "HarvestValidatorStake",
+  13: "SetStaker",
+  14: "UpdateValidatorListBalance",
+  15: "RemoveValidatorFromPool",
+  16: "DepositStake",
+  17: "WithdrawStake",
 });
 
 const MAINNET_VAULT_TAGS = Object.freeze({
@@ -1590,6 +1610,248 @@ function computeProgramStatsFromDb(db, directory) {
   };
 }
 
+function csvEscape(val) {
+  const s = val === null || val === undefined ? "" : String(val);
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function queryAddressActivityFromDb(db, addressStr, { type = "all", limit = 50 } = {}) {
+  const safeLimit = Math.min(200, Math.max(1, Number(limit) || 50));
+  if (!db || typeof db.prepare !== "function") {
+    return { hasDb: false, items: [] };
+  }
+
+  const items = [];
+  if (type !== "transfers") {
+    let tradeRows = [];
+    try {
+      tradeRows = db
+        .prepare(
+          `SELECT mint, side, trader, edge_amount, token_amount, fee, signature, slot, block_time
+             FROM trades_cache
+            WHERE trader = ?
+            ORDER BY COALESCE(block_time, 0) DESC, id DESC
+            LIMIT ?`,
+        )
+        .all(addressStr, safeLimit);
+    } catch {
+      tradeRows = [];
+    }
+    for (const r of tradeRows) {
+      items.push({
+        type: "defi",
+        side: String(r.side || "swap"),
+        signature: String(r.signature || ""),
+        slot: Number(r.slot ?? 0),
+        blockTime: r.block_time === null || r.block_time === undefined ? null : Number(r.block_time),
+        mint: String(r.mint || ""),
+        amountEdge: String(r.edge_amount ?? "0"),
+        amountToken: String(r.token_amount ?? "0"),
+        fee: String(r.fee ?? "0"),
+        status: "success",
+        counterparty: null,
+        counterpartyHandle: null,
+      });
+    }
+  }
+
+  if (type !== "defi") {
+    let txRows = [];
+    try {
+      txRows = db
+        .prepare(
+          `SELECT a.signature, a.slot, a.block_time, a.err_json, t.status, t.fee, t.version, t.is_post_quantum, t.summary_json
+             FROM tx_archive_accounts a
+             LEFT JOIN tx_archive t ON t.signature = a.signature
+            WHERE a.account = ?
+            ORDER BY a.slot DESC
+            LIMIT ?`,
+        )
+        .all(addressStr, safeLimit);
+    } catch {
+      txRows = [];
+    }
+    const seenSigs = new Set(items.map((it) => it.signature));
+    for (const r of txRows) {
+      const sig = String(r.signature || "");
+      if (type === "all" && seenSigs.has(sig)) continue;
+      let summary = {};
+      try {
+        summary = JSON.parse(r.summary_json || "{}");
+      } catch {
+        summary = {};
+      }
+      const counterparty =
+        typeof summary.counterparty === "string" && summary.counterparty
+          ? summary.counterparty
+          : typeof summary.to === "string" && summary.to !== addressStr
+            ? summary.to
+            : typeof summary.from === "string" && summary.from !== addressStr
+              ? summary.from
+              : null;
+      items.push({
+        type: "transfer",
+        side: String(summary.side || (Number(r.is_post_quantum) === 1 ? "v2-tx" : "tx")),
+        signature: sig,
+        slot: Number(r.slot ?? 0),
+        blockTime: r.block_time === null || r.block_time === undefined ? null : Number(r.block_time),
+        mint: summary.mint ? String(summary.mint) : null,
+        amountEdge: summary.amountLamports !== undefined ? String(summary.amountLamports) : null,
+        amountToken: summary.amountToken !== undefined ? String(summary.amountToken) : null,
+        fee: String(r.fee ?? summary.fee ?? 0),
+        status: r.status || (r.err_json && r.err_json !== "null" ? "failed" : "success"),
+        counterparty,
+        counterpartyHandle: null,
+        isPostQuantum: Number(r.is_post_quantum ?? 0) === 1 || String(r.version ?? "") === "2",
+      });
+    }
+  }
+
+  items.sort((a, b) => {
+    const btDiff = (b.blockTime ?? 0) - (a.blockTime ?? 0);
+    if (btDiff !== 0) return btDiff;
+    return (b.slot ?? 0) - (a.slot ?? 0);
+  });
+
+  return { hasDb: true, items: items.slice(0, safeLimit) };
+}
+
+function queryTokenLeaderboard(db, resolved) {
+  const byMint = new Map();
+
+  // Always include canonical stPQSOL liquid staking token when configured.
+  if (resolved.stakePoolProgramId) {
+    try {
+      const [mintPda] = deriveStPqsolMintPda(resolved.stakePoolProgramId);
+      const mintStr = mintPda.toBase58();
+      byMint.set(mintStr, {
+        mint: mintStr,
+        symbol: "stPQSOL",
+        name: "Liquid Staked PQSOL",
+        imageUrl: "/stpqsol.png",
+        decimals: STPQSOL_DECIMALS,
+        type: "stPQSOL",
+        tradeCount: 0,
+        volumeEdgeLamports: 0n,
+      });
+    } catch {
+      // Ignore malformed stakePoolProgramId override.
+    }
+  }
+
+  const hasDb = Boolean(db && typeof db.prepare === "function");
+  if (!hasDb) {
+    const tokens = Array.from(byMint.values()).map((t, idx) => ({
+      rank: idx + 1,
+      mint: t.mint,
+      symbol: t.symbol,
+      name: t.name,
+      imageUrl: t.imageUrl,
+      decimals: t.decimals,
+      type: t.type,
+      tradeCount: t.tradeCount,
+      volumeEdge: Number(t.volumeEdgeLamports) / 1e9,
+    }));
+    return { hasDb: false, count: tokens.length, tokens };
+  }
+
+  const ensureMeme = (mint) => {
+    let entry = byMint.get(mint);
+    if (!entry) {
+      entry = {
+        mint,
+        symbol: null,
+        name: null,
+        imageUrl: null,
+        decimals: 6,
+        type: "meme",
+        tradeCount: 0,
+        volumeEdgeLamports: 0n,
+      };
+      byMint.set(mint, entry);
+    }
+    return entry;
+  };
+
+  try {
+    const known = db.prepare("SELECT mint FROM known_markets").all();
+    for (const row of known) {
+      if (row.mint) ensureMeme(String(row.mint));
+    }
+  } catch {
+    // Table may not exist on partial DB.
+  }
+
+  try {
+    const metaRows = db
+      .prepare("SELECT id, name, symbol, image_url, document FROM token_metadata")
+      .all();
+    for (const row of metaRows) {
+      let doc = {};
+      try {
+        doc = JSON.parse(row.document || "{}");
+      } catch {
+        doc = {};
+      }
+      const mint = String(doc.mint || row.id || "");
+      if (!mint) continue;
+      const entry = ensureMeme(mint);
+      if (entry.type !== "stPQSOL") {
+        entry.name = row.name || entry.name;
+        entry.symbol = row.symbol || entry.symbol;
+        entry.imageUrl = row.image_url || entry.imageUrl;
+        if (Number.isInteger(doc.decimals)) entry.decimals = doc.decimals;
+      }
+    }
+  } catch {
+    // Table may not exist on partial DB.
+  }
+
+  try {
+    const trades = db.prepare("SELECT mint, edge_amount FROM trades_cache").all();
+    for (const row of trades) {
+      if (!row.mint) continue;
+      const entry = ensureMeme(String(row.mint));
+      entry.tradeCount += 1;
+      try {
+        entry.volumeEdgeLamports += BigInt(row.edge_amount ?? 0);
+      } catch {
+        // Ignore unparseable amount string.
+      }
+    }
+  } catch {
+    // Table may not exist on partial DB.
+  }
+
+  const tokens = Array.from(byMint.values())
+    .sort((a, b) => {
+      if (a.type === "stPQSOL" && b.type !== "stPQSOL") return -1;
+      if (b.type === "stPQSOL" && a.type !== "stPQSOL") return 1;
+      if (b.volumeEdgeLamports !== a.volumeEdgeLamports) {
+        return b.volumeEdgeLamports > a.volumeEdgeLamports ? 1 : -1;
+      }
+      if (b.tradeCount !== a.tradeCount) return b.tradeCount - a.tradeCount;
+      return a.mint.localeCompare(b.mint);
+    })
+    .map((t, idx) => ({
+      rank: idx + 1,
+      mint: t.mint,
+      symbol: t.symbol || `${t.mint.slice(0, 4)}…`,
+      name: t.name || t.mint,
+      imageUrl: t.imageUrl,
+      decimals: t.decimals,
+      type: t.type,
+      tradeCount: t.tradeCount,
+      volumeEdge: Number(t.volumeEdgeLamports) / 1e9,
+      volumeEdgeLamports: t.volumeEdgeLamports.toString(),
+    }));
+
+  return { hasDb: true, count: tokens.length, tokens };
+}
+
 /* ------------------------------------------------------------------ */
 /* 4. WebSocket Firehose (/ws/explorer)                                */
 /* ------------------------------------------------------------------ */
@@ -1877,6 +2139,91 @@ export function createPqMetricsRouter({ rpc, programIds = {}, db = null } = {}) 
 
   router.get("/api/pq/program-stats", (_req, res) => {
     res.json(computeProgramStatsFromDb(db, directory));
+  });
+
+  router.get(
+    "/api/pq/address-activity/:address",
+    wrap(async (req, res) => {
+      const addrKey = toPublicKey(req.params.address, "address");
+      const addrStr = addrKey.toBase58();
+      const rawType = String(req.query.type || "all").trim().toLowerCase();
+      if (rawType !== "all" && rawType !== "transfers" && rawType !== "defi") {
+        throw httpError(400, "type must be 'all', 'transfers', or 'defi'");
+      }
+      const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+      const format = String(req.query.format || "json").trim().toLowerCase();
+      if (format !== "json" && format !== "csv") {
+        throw httpError(400, "format must be 'json' or 'csv'");
+      }
+
+      const { hasDb, items } = queryAddressActivityFromDb(db, addrStr, {
+        type: rawType,
+        limit,
+      });
+
+      let handles = {};
+      if (resolved.namesProgramId && rpc) {
+        try {
+          const candidates = [addrStr];
+          for (const it of items) {
+            if (it.counterparty) candidates.push(it.counterparty);
+          }
+          const unique = [...new Set(candidates)].slice(0, REVERSE_BATCH_MAX);
+          handles = await reverseResolveBatch(rpc, resolved.namesProgramId, unique);
+        } catch {
+          handles = {};
+        }
+      }
+
+      const activity = items.map((it) => ({
+        ...it,
+        counterpartyHandle: it.counterparty ? handles[it.counterparty] || null : null,
+      }));
+
+      if (format === "csv") {
+        const header =
+          "timestamp,slot,type,side,signature,mint,amountEdge,amountToken,fee,status,counterparty,counterpartyHandle";
+        const rows = activity.map((it) =>
+          [
+            it.blockTime !== null ? new Date(it.blockTime * 1000).toISOString() : "",
+            it.slot,
+            it.type,
+            it.side,
+            it.signature,
+            it.mint ?? "",
+            it.amountEdge ?? "",
+            it.amountToken ?? "",
+            it.fee ?? "",
+            it.status,
+            it.counterparty ?? "",
+            it.counterpartyHandle ?? "",
+          ]
+            .map(csvEscape)
+            .join(","),
+        );
+        const short = addrStr.slice(0, 8);
+        res.set("Content-Type", "text/csv; charset=utf-8");
+        res.set(
+          "Content-Disposition",
+          `attachment; filename="pqsol-activity-${short}.csv"`,
+        );
+        res.send([header, ...rows].join("\n") + "\n");
+        return;
+      }
+
+      res.json({
+        hasDb,
+        address: addrStr,
+        handle: handles[addrStr] || null,
+        type: rawType,
+        count: activity.length,
+        activity,
+      });
+    }),
+  );
+
+  router.get("/api/pq/tokens", (_req, res) => {
+    res.json(queryTokenLeaderboard(db, resolved));
   });
 
   router.use((err, _req, res, _next) => {

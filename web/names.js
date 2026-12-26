@@ -50,6 +50,7 @@
     // Marketplace state
     listings: [],
     listingsSort: 'recent',
+    listingsCategory: 'all',
     listingsLoaded: false,
     activeOffersDomain: '',
     activeOffersData: null,
@@ -464,12 +465,18 @@
 
   /* ---------------- rendering: marketplace ---------------- */
 
+  function categoryBadge(cat) {
+    const c = String(cat || 'mixed').toLowerCase();
+    const label = c === 'short' ? '1–4 Chars' : c === 'digits' ? 'Digits' : c === 'letters' ? 'Letters' : c;
+    return `<span class="pqns-cat-pill">${escapeHtml(label)}</span>`;
+  }
+
   function renderListings() {
     $('tabListingsCount').textContent = String(state.listings.length);
     const host = $('marketListingsGrid');
     if (!host) return;
     if (!state.listings.length) {
-      host.innerHTML = '<div class="empty" style="grid-column:1/-1">No active .pq domain listings right now. List one of your owned names in Overview → Manage.</div>';
+      host.innerHTML = '<div class="empty" style="grid-column:1/-1">No active .pq domain listings match this filter.</div>';
       return;
     }
     const me = walletAddress();
@@ -481,7 +488,10 @@
       return `<article class="pqns-listing-card">
         <div class="between">
           <div>
-            <div class="label">${l.expired ? 'Expired listing' : 'Fixed-price listing'}</div>
+            <div class="row" style="gap:6px;align-items:center">
+              <div class="label">${l.expired ? 'Expired listing' : 'Fixed-price listing'}</div>
+              ${l.category ? categoryBadge(l.category) : ''}
+            </div>
             <h3 class="mono" style="margin:4px 0 0">${escapeHtml(l.fqdn)}</h3>
           </div>
           <div class="pqns-price-tag">${escapeHtml(l.pricePqsol)} <small>$PQSOL</small></div>
@@ -508,7 +518,7 @@
   async function refreshListings() {
     setError('marketError', '');
     try {
-      const res = await apiGet(`/api/sns/marketplace/listings?sort=${encodeURIComponent(state.listingsSort)}`);
+      const res = await apiGet(`/api/sns/marketplace/listings?sort=${encodeURIComponent(state.listingsSort)}&category=${encodeURIComponent(state.listingsCategory)}`);
       state.listings = Array.isArray(res?.listings) ? res.listings : [];
       state.listingsLoaded = true;
       renderListings();
@@ -629,6 +639,8 @@
           <input type="text" data-sub-target-edit="${escapeHtml(s.sub)}" placeholder="New target address (optional)" />
           <input type="text" data-sub-owner-edit="${escapeHtml(s.sub)}" placeholder="New owner address (optional)" />
           <button type="button" class="button button-primary btn-sm" data-sub-update="${escapeHtml(s.sub)}">Update</button>
+          <button type="button" class="button btn-sm" data-sub-transfer="${escapeHtml(s.sub)}">Transfer</button>
+          <button type="button" class="button btn-danger btn-sm" data-sub-delete="${escapeHtml(s.sub)}">Delete (reclaim rent)</button>
         </div>` : ''}
       </article>`;
     }).join('');
@@ -687,17 +699,24 @@
     grid.innerHTML = RECORD_DEFS.map((def) => {
       const entry = entriesByType.get(def.id);
       const val = entry?.value || '';
+      const isAddrRec = def.id === 0 || def.id === 1;
+      const roaVerified = isAddrRec && Boolean(entry?.roaVerified);
+      const canVerifyRoa = isAddrRec && Boolean(entry) && !roaVerified && me && me === val;
       return `<article class="pqns-record-card${entry ? ' is-set' : ''}">
         <div class="between">
           <b>${escapeHtml(def.label)}</b>
-          <span class="badge">${entry ? `Type #${def.id} · Set` : `Type #${def.id}`}</span>
+          <div class="row" style="gap:6px;align-items:center">
+            ${roaVerified ? '<span class="badge badge-roa">RoA Verified ✓</span>' : ''}
+            <span class="badge">${entry ? `Type #${def.id} · Set` : `Type #${def.id}`}</span>
+          </div>
         </div>
         <div class="pqns-inline-row">
           <input type="text" data-rec-input="${def.id}" value="${escapeHtml(val)}" placeholder="${escapeHtml(def.placeholder)}" ${canEdit ? '' : 'disabled'} />
         </div>
-        ${canEdit ? `<div class="actions tight">
-          <button type="button" class="button button-primary btn-sm" data-rec-save="${def.id}">Save</button>
-          ${entry ? `<button type="button" class="button btn-danger btn-sm" data-rec-delete="${def.id}">Delete</button>` : ''}
+        ${(canEdit || canVerifyRoa) ? `<div class="actions tight">
+          ${canEdit ? `<button type="button" class="button button-primary btn-sm" data-rec-save="${def.id}">Save</button>` : ''}
+          ${canVerifyRoa ? `<button type="button" class="button button-primary btn-sm" data-rec-verify="${def.id}">Verify RoA ✓</button>` : ''}
+          ${(canEdit && entry) ? `<button type="button" class="button btn-danger btn-sm" data-rec-delete="${def.id}">Delete</button>` : ''}
         </div>` : ''}
       </article>`;
     }).join('');
@@ -1041,7 +1060,35 @@
     } finally { state.busy = false; }
   });
 
+  // Burn domain (Tag 17)
+  $('burnNameBtn').addEventListener('click', async () => {
+    if (state.busy) return;
+    const sel = selectedOwnedName();
+    const addr = walletAddress();
+    if (!sel || !addr) { setError('manageError', 'Select an owned name and connect your wallet.'); return; }
+    const fqdn = sel.fqdn || `${sel.name}.pq`;
+    if (!confirm(`Permanently burn ${fqdn} and reclaim its rent lamports? This cannot be undone.`)) return;
+    state.busy = true;
+    setError('manageError', '');
+    try {
+      const sent = await sendSnsApiAction('/api/sns/build/burn-name', { owner: addr, name: sel.name }, addr);
+      toast(`${fqdn} burned — rent reclaimed`, 'success');
+      setResult('manageResult', `<b>${escapeHtml(fqdn)} permanently burned</b><br>Tx ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a>`);
+      await Promise.allSettled([refreshOverview({ silent: true }), refreshListings()]);
+      Edge.refreshHeaderBalance();
+    } catch (err) {
+      setError('manageError', err?.message || 'Could not burn domain.');
+    } finally { state.busy = false; }
+  });
+
   // Marketplace tab wiring
+  $('marketCategoryBar').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-category]');
+    if (!btn) return;
+    state.listingsCategory = btn.dataset.category;
+    document.querySelectorAll('#marketCategoryBar [data-category]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+    refreshListings();
+  });
   $('marketSortBar').addEventListener('click', (event) => {
     const btn = event.target.closest('[data-sort]');
     if (!btn) return;
@@ -1215,6 +1262,56 @@
   });
 
   $('subdomainsListHost').addEventListener('click', async (event) => {
+    const transferBtn = event.target.closest('[data-sub-transfer]');
+    if (transferBtn && !state.busy) {
+      const sub = transferBtn.dataset.subTransfer;
+      const addr = walletAddress();
+      if (!addr || !state.subdomainsParent) return;
+      const newOwner = (document.querySelector(`[data-sub-owner-edit="${sub}"]`)?.value || '').trim();
+      if (!isValidAddress(newOwner)) { setError('subListError', 'Enter a valid base58 new owner address to transfer.'); return; }
+      state.busy = true;
+      transferBtn.disabled = true;
+      setError('subListError', '');
+      try {
+        const sent = await sendSnsApiAction('/api/sns/build/transfer-subdomain', {
+          signer: addr,
+          parent: state.subdomainsParent,
+          sub,
+          newOwner,
+        }, addr);
+        setResult('subUpdateResult', `<b>Transferred ${escapeHtml(sub)}.${escapeHtml(state.subdomainsParent)}.pq</b><br>New owner ${copyPill(newOwner, { mono: true })}<br>Tx ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a>`);
+        toast('Subdomain transferred', 'success');
+        await loadSubdomainsForParent(state.subdomainsParent);
+      } catch (err) {
+        setError('subListError', err?.message || 'Could not transfer subdomain.');
+      } finally { state.busy = false; transferBtn.disabled = false; }
+      return;
+    }
+    const delBtn = event.target.closest('[data-sub-delete]');
+    if (delBtn && !state.busy) {
+      const sub = delBtn.dataset.subDelete;
+      const addr = walletAddress();
+      if (!addr || !state.subdomainsParent) return;
+      const fqdn = `${sub}.${state.subdomainsParent}.pq`;
+      if (!confirm(`Delete subdomain ${fqdn} and reclaim its rent lamports?`)) return;
+      state.busy = true;
+      delBtn.disabled = true;
+      setError('subListError', '');
+      try {
+        const sent = await sendSnsApiAction('/api/sns/build/delete-subdomain', {
+          signer: addr,
+          parent: state.subdomainsParent,
+          sub,
+        }, addr);
+        setResult('subUpdateResult', `<b>Deleted ${escapeHtml(fqdn)} — rent reclaimed</b><br>Tx ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a>`);
+        toast(`Deleted ${fqdn}`, 'success');
+        await loadSubdomainsForParent(state.subdomainsParent);
+        Edge.refreshHeaderBalance();
+      } catch (err) {
+        setError('subListError', err?.message || 'Could not delete subdomain.');
+      } finally { state.busy = false; delBtn.disabled = false; }
+      return;
+    }
     const btn = event.target.closest('[data-sub-update]');
     if (!btn || state.busy) return;
     const sub = btn.dataset.subUpdate;
@@ -1249,6 +1346,28 @@
   // Profile records tab wiring
   $('loadProfileBtn').addEventListener('click', () => loadProfileForDomain($('recordsDomainInput').value));
   $('recordsGridHost').addEventListener('click', async (event) => {
+    const verifyBtn = event.target.closest('[data-rec-verify]');
+    if (verifyBtn && !state.busy && state.profileDomain) {
+      const rt = Number(verifyBtn.dataset.recVerify);
+      const addr = walletAddress();
+      if (!addr) { setError('recordsError', 'Connect the target wallet first.'); return; }
+      state.busy = true;
+      verifyBtn.disabled = true;
+      setError('recordsError', '');
+      try {
+        const sent = await sendSnsApiAction('/api/sns/build/verify-record-roa', {
+          targetSigner: addr,
+          domain: state.profileDomain,
+          recordType: rt,
+        }, addr);
+        setResult('recordsResult', `<b>RoA Verified ✓ for Record #${rt} on ${escapeHtml(state.profileDomain)}</b><br>Tx ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a>`);
+        toast('RoA verified!', 'success');
+        await loadProfileForDomain(state.profileDomain);
+      } catch (err) {
+        setError('recordsError', err?.message || 'Could not verify RoA.');
+      } finally { state.busy = false; verifyBtn.disabled = false; }
+      return;
+    }
     const saveBtn = event.target.closest('[data-rec-save]');
     if (saveBtn && !state.busy && state.profileDomain) {
       const rt = Number(saveBtn.dataset.recSave);

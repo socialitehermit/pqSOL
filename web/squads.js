@@ -760,12 +760,17 @@
         summary = `Batch of ${entry.transaction.size} tx(s) · executed ${entry.transaction.executedTransactionIndex}/${entry.transaction.size}`;
       }
 
+      const staleTxIndex = BigInt(state.multisig?.staleTransactionIndex ?? 0);
+      const isStale = BigInt(idx) <= staleTxIndex;
+      const isTerminal = status === 2 || status === 5 || status === 6;
+
       const canActivate = status === 0;
       const canVote = status === 1;
       const canCancel = status === 0 || status === 1 || status === 3;
       const canExecVault = (status === 3 || status === 4) && entry.transactionType === 'VaultTransaction';
       const canExecConfig = (status === 3 || status === 4) && entry.transactionType === 'ConfigTransaction';
-      const canClose = status === 2 || status === 5 || status === 6;
+      const canCloseVaultTx = (isTerminal || isStale || isClosed) && entry.transactionType === 'VaultTransaction' && Boolean(entry.transaction);
+      const canCloseProposal = Boolean(p) && (isTerminal || isStale) && !canCloseVaultTx;
 
       return `
         <article class="sq-item-card">
@@ -773,6 +778,7 @@
             <div class="sq-item-title">
               <span>Proposal #${escapeHtml(idx)}</span>
               ${isClosed ? '<span class="sq-pill slate">Closed (Rent Reclaimed)</span>' : statusPill(status, p.statusName)}
+              ${isStale && !isTerminal && !isClosed ? '<span class="sq-pill amber">Stale</span>' : ''}
               ${entry.transactionType ? `<span class="sq-pill">${escapeHtml(entry.transactionType)}</span>` : ''}
             </div>
             <span class="sq-addr-mono" style="font-size:11.5px;color:var(--sq-subtle)">${escapeHtml(shortAddr(entry.proposalAddress, 6, 4))}</span>
@@ -795,11 +801,19 @@
             ${canCancel ? `<button type="button" class="sq-btn sm ghost" data-prop-action="cancel" data-tx-index="${escapeHtml(idx)}">Cancel</button>` : ''}
             ${canExecVault ? `<button type="button" class="sq-btn sm primary" data-prop-action="execute" data-tx-index="${escapeHtml(idx)}">Execute Vault Tx</button>` : ''}
             ${canExecConfig ? `<button type="button" class="sq-btn sm primary" data-prop-action="config-tx-execute" data-tx-index="${escapeHtml(idx)}">Execute Config Tx</button>` : ''}
-            ${canClose ? `<button type="button" class="sq-btn sm ghost" data-prop-action="proposal-close" data-tx-index="${escapeHtml(idx)}">Close &amp; Reclaim Rent</button>` : ''}
+            ${canCloseVaultTx ? `<button type="button" class="sq-btn sm ghost" data-prop-action="vault-tx-close" data-tx-index="${escapeHtml(idx)}">Close Tx + Proposal</button>` : ''}
+            ${canCloseProposal ? `<button type="button" class="sq-btn sm ghost" data-prop-action="proposal-close" data-tx-index="${escapeHtml(idx)}">Close &amp; Reclaim Rent</button>` : ''}
             <a class="sq-btn sm ghost" href="${escapeHtml(addressLink(entry.transactionAddress))}" target="_blank" rel="noopener">Account ↗</a>
           </div>
         </article>`;
     }).join('');
+  }
+
+  function resolveRentRecipient(fallback) {
+    if (state.multisig?.rentCollector && state.multisig.rentCollector !== DEFAULT_PUBKEY) {
+      return state.multisig.rentCollector;
+    }
+    return state.multisig?.creator || fallback;
   }
 
   async function runProposalAction(action, txIndex, multisigOverride = null) {
@@ -810,10 +824,8 @@
       if (!multisig) throw new Error('No multisig selected.');
 
       let body;
-      if (action === 'proposal-close') {
-        const rentRecipient = (state.multisig?.rentCollector && state.multisig.rentCollector !== DEFAULT_PUBKEY)
-          ? state.multisig.rentCollector
-          : member;
+      if (action === 'proposal-close' || action === 'vault-tx-close') {
+        const rentRecipient = resolveRentRecipient(member);
         body = {
           closer: member,
           multisig,
@@ -1105,13 +1117,20 @@
       const nextExecIdx = executed + 1;
       const canExecNext = p && (Number(p.status) === 3 || Number(p.status) === 4) && nextExecIdx <= size;
       const canAddTx = !p || Number(p.status) === 0 || Number(p.status) === 1;
+      const staleTxIndex = BigInt(state.multisig?.staleTransactionIndex ?? 0);
+      const isStale = BigInt(entry.index) <= staleTxIndex;
+      const isTerminal = p && (Number(p.status) === 2 || Number(p.status) === 5 || Number(p.status) === 6);
+      const canCloseBatch = Boolean(isTerminal || isStale || !p);
 
       const txsHtml = (entry.transactions || []).map((t) => {
         const done = Number(t.txIdx) <= executed;
         return `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;background:rgba(17,24,39,0.7);border:1px solid var(--sq-border);margin-top:6px;font-size:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;background:rgba(17,24,39,0.7);border:1px solid var(--sq-border);margin-top:6px;font-size:12px;flex-wrap:wrap">
             <span style="font-family:var(--mono);color:#cbd5e1">Tx #${escapeHtml(t.txIdx)}: ${escapeHtml(describeStoredInstructions(t.instructions))}</span>
-            ${done ? '<span class="sq-pill green">Executed</span>' : (canExecNext && Number(t.txIdx) === nextExecIdx ? `<button type="button" class="sq-btn sm primary" data-batch-exec="${escapeHtml(entry.index)}" data-batch-tx-idx="${escapeHtml(t.txIdx)}">Execute #${escapeHtml(t.txIdx)}</button>` : '<span class="sq-pill slate">Queued</span>')}
+            <div style="display:flex;gap:6px;align-items:center">
+              ${done ? '<span class="sq-pill green">Executed</span>' : (canExecNext && Number(t.txIdx) === nextExecIdx ? `<button type="button" class="sq-btn sm primary" data-batch-exec="${escapeHtml(entry.index)}" data-batch-tx-idx="${escapeHtml(t.txIdx)}">Execute #${escapeHtml(t.txIdx)}</button>` : '<span class="sq-pill slate">Queued</span>')}
+              ${canCloseBatch ? `<button type="button" class="sq-btn sm ghost" data-batch-close="${escapeHtml(entry.index)}" data-batch-tx-idx="${escapeHtml(t.txIdx)}">Close Batch Tx #${escapeHtml(t.txIdx)}</button>` : ''}
+            </div>
           </div>`;
       }).join('');
 
@@ -1121,12 +1140,18 @@
             <div class="sq-item-title">
               <span>Batch #${escapeHtml(entry.index)}</span>
               ${p ? statusPill(p.status, p.statusName) : '<span class="sq-pill slate">No Proposal</span>'}
+              ${isStale && !isTerminal ? '<span class="sq-pill amber">Stale</span>' : ''}
               <span class="sq-pill cyan">${executed}/${size} executed</span>
             </div>
             <span class="sq-addr-mono" style="font-size:11.5px;color:var(--sq-subtle)">Vault #${escapeHtml(b.vaultIndex)}</span>
           </div>
 
           <div>${txsHtml || '<div class="sq-card-sub">No transactions added yet.</div>'}</div>
+
+          ${canCloseBatch ? `
+          <div class="sq-item-actions">
+            <button type="button" class="sq-btn sm ghost" data-batch-close="${escapeHtml(entry.index)}" data-batch-tx-idx="0">Close Batch + Proposal</button>
+          </div>` : ''}
 
           ${canAddTx ? `
           <div class="sq-divider" style="margin:8px 0"></div>
@@ -1228,6 +1253,38 @@
       setAlert('wsNotice', resultSigHtml(`Batch #${batchIndex} Tx #${txIdx} executed`, res.signature), 'ok');
       await refreshWorkspace();
     } catch (err) {
+      setAlert('wsError', errText(err), 'error');
+    }
+  }
+
+  async function handleBatchClose(batchIndex, batchTxIdx) {
+    clearWsAlerts();
+    setAlert('batchError', '');
+    setAlert('batchResult', '');
+    try {
+      const closer = requireWallet();
+      if (!state.selectedAddress) throw new Error('No multisig selected.');
+      const slot = Number(batchTxIdx ?? 0);
+      const rentRecipient = resolveRentRecipient(closer);
+      const res = await buildAndSend({
+        action: 'batch-close',
+        body: {
+          closer,
+          multisig: state.selectedAddress,
+          batchIndex: String(batchIndex),
+          batchTxIdx: slot,
+          rentRecipient,
+        },
+      }, closer);
+      const label = slot === 0
+        ? `Closed Batch #${batchIndex} + Proposal & reclaimed rent`
+        : `Closed Batch #${batchIndex} Tx #${slot} & reclaimed rent`;
+      setAlert('batchResult', resultSigHtml(label, res.signature), 'ok');
+      setAlert('wsNotice', resultSigHtml(label, res.signature), 'ok');
+      if (toast) toast(label, 'ok', 3000);
+      await Promise.all([refreshWorkspace(), loadMemberSquads(true)]);
+    } catch (err) {
+      setAlert('batchError', errText(err), 'error');
       setAlert('wsError', errText(err), 'error');
     }
   }
@@ -1536,8 +1593,15 @@
       }
     });
     $('batchesList')?.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-batch-exec]');
-      if (btn) handleBatchExecuteTx(btn.dataset.batchExec, btn.dataset.batchTxIdx);
+      const execBtn = e.target.closest('[data-batch-exec]');
+      if (execBtn) {
+        handleBatchExecuteTx(execBtn.dataset.batchExec, execBtn.dataset.batchTxIdx);
+        return;
+      }
+      const closeBtn = e.target.closest('[data-batch-close]');
+      if (closeBtn) {
+        handleBatchClose(closeBtn.dataset.batchClose, closeBtn.dataset.batchTxIdx);
+      }
     });
 
     // Spending Limits

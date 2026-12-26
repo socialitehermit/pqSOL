@@ -141,6 +141,7 @@
     creatorFeeBps: 0,
     block0Preset: 'off',
     profile: null,
+    volumeIncentives: null,
     profileBusy: false,
   };
 
@@ -376,29 +377,43 @@
     if (resEl) resEl.hidden = true;
     if (!active || !active.address) {
       state.profile = null;
+      state.volumeIncentives = null;
       $('profileHandleBadge').textContent = 'Wallet';
       $('profileStatus').textContent = 'Connect a wallet to check accrued creator fees and claimable cashback.';
       $('profileKpis').hidden = true;
       $('claimCashbackBtn').disabled = true;
+      if ($('claimIncentivesBtn')) $('claimIncentivesBtn').disabled = true;
       return;
     }
     try {
-      const data = await apiGet(`/api/pump/profile/${encodeURIComponent(active.address)}`);
+      const [profileRes, viRes] = await Promise.allSettled([
+        apiGet(`/api/pump/profile/${encodeURIComponent(active.address)}`),
+        apiGet(`/api/pump/volume-incentives/${encodeURIComponent(active.address)}`),
+      ]);
+      if (profileRes.status !== 'fulfilled') throw profileRes.reason || new Error('Could not load creator profile.');
+      const data = profileRes.value;
+      const vi = viRes.status === 'fulfilled' ? viRes.value : null;
       state.profile = data;
+      state.volumeIncentives = vi;
       const handle = data?.handle ? fmtPq(data.handle) : Edge.fmt.shortAddr(active.address);
       $('profileHandleBadge').textContent = handle;
       $('profileStatus').textContent = `Vault: ${Edge.fmt.shortAddr(data?.accruedCreatorFees?.vaultPda || active.address)}`;
       $('profileCreatorFees').textContent = `${fmt.edge(data?.accruedCreatorFees?.pqsol ?? 0, { maxFrac: 4 })} PQSOL`;
       $('profileCashback').textContent = `${fmt.edge(data?.cashback?.pqsol ?? 0, { maxFrac: 4 })} PQSOL`;
+      if ($('profileVolume')) $('profileVolume').textContent = `${fmt.edge(vi?.totalVolumePqsol ?? 0, { maxFrac: 4 })} PQSOL`;
+      if ($('profileIncentives')) $('profileIncentives').textContent = `${fmt.edge(vi?.claimableAboveRentPqsol ?? 0, { maxFrac: 4 })} PQSOL`;
       $('profileCoinsCount').textContent = String(data?.coinsCreatedCount ?? 0);
       $('profileSocialCount').textContent = `${data?.commentsCount ?? 0} / ${data?.likesReceived ?? 0}`;
       $('profileKpis').hidden = false;
       const cbLamports = Edge.toBigIntInteger(data?.cashback?.lamports ?? 0) ?? 0n;
+      const viLamports = Edge.toBigIntInteger(vi?.claimableAboveRentLamports ?? 0) ?? 0n;
       $('claimCashbackBtn').disabled = state.profileBusy || cbLamports <= 0n;
+      if ($('claimIncentivesBtn')) $('claimIncentivesBtn').disabled = state.profileBusy || viLamports <= 0n;
     } catch (err) {
       $('profileStatus').textContent = err?.message || 'Could not load creator profile.';
       $('profileKpis').hidden = true;
       $('claimCashbackBtn').disabled = true;
+      if ($('claimIncentivesBtn')) $('claimIncentivesBtn').disabled = true;
     }
   }
 
@@ -435,6 +450,42 @@
       btn.textContent = 'Claim Cashback';
       const cbLamports = Edge.toBigIntInteger(state.profile?.cashback?.lamports ?? 0) ?? 0n;
       btn.disabled = cbLamports <= 0n;
+    }
+  }
+
+  async function claimVolumeIncentives() {
+    if (state.profileBusy) return;
+    const active = W.getActive();
+    const errEl = $('profileError');
+    const resEl = $('profileResult');
+    errEl.hidden = true;
+    resEl.hidden = true;
+    if (!active || !active.address) {
+      errEl.textContent = 'Connect a wallet first.';
+      errEl.hidden = false;
+      return;
+    }
+    const btn = $('claimIncentivesBtn');
+    state.profileBusy = true;
+    btn.disabled = true;
+    btn.textContent = 'Claiming…';
+    try {
+      const ix = await apiPost('/api/pump/build/claim-volume-incentives', { trader: active.address });
+      const tx = await Edge.buildTxFromApiInstructions(ix, active.address);
+      const sent = await W.signAndSendEdgenet(tx, { waitFor: 'confirmed', timeoutMs: 35000 });
+      resEl.hidden = false;
+      resEl.className = 'result-box success';
+      resEl.innerHTML = `<b>Volume incentives claimed</b><br>${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a>`;
+      Edge.toast('Volume incentives claimed on PQSOL', 'success');
+      await Promise.all([refreshBalance(), refreshProfile()]);
+    } catch (err) {
+      errEl.textContent = err?.code === 'CANCELLED' ? 'Unlock cancelled.' : (err?.message || 'Volume incentives claim failed.');
+      errEl.hidden = false;
+    } finally {
+      state.profileBusy = false;
+      btn.textContent = 'Claim Volume Incentives';
+      const viLamports = Edge.toBigIntInteger(state.volumeIncentives?.claimableAboveRentLamports ?? 0) ?? 0n;
+      btn.disabled = viLamports <= 0n;
     }
   }
 
@@ -629,6 +680,7 @@
     });
   });
   $('claimCashbackBtn')?.addEventListener('click', claimCashback);
+  $('claimIncentivesBtn')?.addEventListener('click', claimVolumeIncentives);
   $('refreshProfileBtn')?.addEventListener('click', refreshProfile);
   $('initialBuy').addEventListener('input', renderFees);
 

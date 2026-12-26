@@ -176,6 +176,108 @@ export const BRIDGE_ROTATE_AUTHORITY_DATA_SIZE = 65;
 export const MIN_BRIDGE_LAMPORTS = 1_000_000_000n;
 export const LAMPORTS_PER_SPL_RAW = 1000n;
 
+export const BRIDGED_TOKEN_SEED = Buffer.from("bridged-token", "utf8");
+export const BRIDGED_TOKEN_VAULT_SEED = Buffer.from("bridged-token-vault", "utf8");
+export const GUARDIAN_SET_SEED = Buffer.from("guardian-set", "utf8");
+export const BRIDGED_TOKEN_DISCRIMINATOR = Buffer.from("EDGBTC01", "ascii");
+export const GUARDIAN_SET_DISCRIMINATOR = Buffer.from("EDGGRD01", "ascii");
+export const BRIDGED_TOKEN_SIZE = 128;
+export const GUARDIAN_SET_SIZE = 248;
+
+export function deriveBridgedTokenPda(programId, mainnetMint) {
+  return PublicKey.findProgramAddressSync(
+    [BRIDGED_TOKEN_SEED, toPubkey(mainnetMint, "mainnetMint").toBuffer()],
+    toPubkey(programId, "programId"),
+  )[0];
+}
+
+export function deriveBridgedTokenVaultPda(programId, mainnetMint) {
+  return PublicKey.findProgramAddressSync(
+    [BRIDGED_TOKEN_VAULT_SEED, toPubkey(mainnetMint, "mainnetMint").toBuffer()],
+    toPubkey(programId, "programId"),
+  )[0];
+}
+
+export function deriveGuardianSetPda(programId) {
+  return PublicKey.findProgramAddressSync(
+    [GUARDIAN_SET_SEED],
+    toPubkey(programId, "programId"),
+  )[0];
+}
+
+export function decodeBridgedTokenConfig(data) {
+  const buf = assertSizeAndDiscriminator(
+    data,
+    BRIDGED_TOKEN_SIZE,
+    BRIDGED_TOKEN_DISCRIMINATOR,
+    "BridgedTokenConfig",
+  );
+  return {
+    mainnetMint: readPubkey(buf, 8).toBase58(),
+    edgenetMint: readPubkey(buf, 40).toBase58(),
+    maxAmountRaw: buf.readBigUInt64LE(72),
+    totalReleasedRaw: buf.readBigUInt64LE(80),
+    totalReturnedRaw: buf.readBigUInt64LE(88),
+    releaseCount: buf.readBigUInt64LE(96),
+    decimals: buf[104],
+    paused: buf[105] !== 0,
+    bump: buf[106],
+    vaultBump: buf[107],
+  };
+}
+
+export function decodeGuardianSet(data) {
+  const buf = assertSizeAndDiscriminator(
+    data,
+    GUARDIAN_SET_SIZE,
+    GUARDIAN_SET_DISCRIMINATOR,
+    "GuardianSet",
+  );
+  const threshold = buf[8];
+  const count = Math.min(7, buf[9]);
+  const guardians = [];
+  for (let i = 0; i < count; i += 1) {
+    guardians.push(readPubkey(buf, 24 + i * 32).toBase58());
+  }
+  return {
+    threshold,
+    count,
+    bump: buf[10],
+    setIndex: buf.readUInt32LE(12),
+    guardians,
+  };
+}
+
+export function buildReturnSplToMainnetInstruction({
+  programId,
+  user,
+  mainnetMint,
+  userTokenAccount,
+  amountRaw,
+  mainnetRecipient,
+  tokenProgram = TOKEN_PROGRAM_ID,
+} = {}) {
+  const pid = toPubkey(programId, "programId");
+  const userPk = toPubkey(user, "user");
+  const mMintPk = toPubkey(mainnetMint, "mainnetMint");
+  const data = Buffer.alloc(41);
+  data[0] = 7; // ReturnSplToMainnet
+  data.writeBigUInt64LE(toU64(amountRaw, "amountRaw"), 1);
+  toPubkey(mainnetRecipient, "mainnetRecipient").toBuffer().copy(data, 9);
+  return new TransactionInstruction({
+    programId: pid,
+    keys: [
+      { pubkey: userPk, isSigner: true, isWritable: true },
+      { pubkey: deriveBridgeConfigPda(pid), isSigner: false, isWritable: false },
+      { pubkey: deriveBridgedTokenPda(pid, mMintPk), isSigner: false, isWritable: true },
+      { pubkey: deriveBridgedTokenVaultPda(pid, mMintPk), isSigner: false, isWritable: true },
+      { pubkey: toPubkey(userTokenAccount, "userTokenAccount"), isSigner: false, isWritable: true },
+      { pubkey: toPubkey(tokenProgram, "tokenProgram"), isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
+
 export function deriveBridgeConfigPda(programId) {
   return PublicKey.findProgramAddressSync(
     [BRIDGE_CONFIG_SEED],
@@ -875,6 +977,8 @@ export function decodePool(data) {
     feeSharingActive: buffer[388] !== 0,
     block0ExtraBurnBps: buffer.readUInt16LE(389),
     block0WindowSlots: buffer[391],
+    holderRewardsActive: buffer[392] !== 0,
+    feeAuthorityLocked: buffer[393] !== 0,
   };
 }
 

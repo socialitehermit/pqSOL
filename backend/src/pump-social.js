@@ -56,20 +56,32 @@ export const PQ_SOCIAL_TAGS = Object.freeze({
   DISTRIBUTE_SHARED_CREATOR_FEES: 15,
   ACCRUE_OR_CLAIM_CASHBACK: 16,
   CONFIGURE_BLOCK0_TAX: 17,
+  TRANSFER_FEE_AUTHORITY: 18,
+  ENABLE_HOLDER_REWARDS: 19,
+  DISTRIBUTE_HOLDER_REWARDS: 20,
+  INIT_OR_SYNC_VOLUME_ACCUMULATOR: 21,
+  CLAIM_VOLUME_INCENTIVES: 22,
 });
 
 export const PQ_FEE_SHARE_SEED = Buffer.from("pq-fee-share", "utf8");
 export const POOL_CREATOR_VAULT_SEED = Buffer.from("pool-creator-vault", "utf8");
 export const PQ_CASHBACK_SEED = Buffer.from("pq-cashback", "utf8");
 export const PQ_BLOCK0_TAX_SEED = Buffer.from("pq-block0-tax", "utf8");
+export const PQ_HOLDER_REWARDS_SEED = Buffer.from("pq-holder-rewards", "utf8");
+export const PQ_USER_VOL_SEED = Buffer.from("pq-user-vol", "utf8");
+export const PQ_INCENTIVE_VAULT_SEED = Buffer.from("pq-incentive-vault", "utf8");
 
 export const FEE_SHARE_DISCRIMINATOR = Buffer.from("PQFSHR01", "ascii");
 export const BLOCK0_TAX_DISCRIMINATOR = Buffer.from("PQB0TX01", "ascii");
+export const USER_VOLUME_DISCRIMINATOR = Buffer.from("PQVOL001", "ascii");
 
 export const MAX_FEE_SHARES = 5;
 export const FEE_SHARE_ENTRY_SIZE = 34;
 export const FEE_SHARE_SIZE = 256;
 export const BLOCK0_TAX_SIZE = 64;
+export const USER_VOLUME_SIZE = 80;
+export const MAX_HOLDER_REWARD_RECIPIENTS = 8;
+export const SYSTEM_RENT_MIN_LAMPORTS = 890_880n;
 export const BPS_DENOMINATOR = 10_000;
 export const MAX_BLOCK0_EXTRA_BURN_BPS = 5_000;
 export const MAX_BLOCK0_WINDOW_SLOTS = 10;
@@ -210,6 +222,27 @@ export function deriveBlock0TaxPda(programId, pool) {
   )[0];
 }
 
+export function deriveHolderRewardsVaultPda(programId, pool) {
+  return PublicKey.findProgramAddressSync(
+    [PQ_HOLDER_REWARDS_SEED, toPubkey(pool, "pool").toBuffer()],
+    toPubkey(programId, "programId"),
+  )[0];
+}
+
+export function deriveUserVolumePda(programId, trader) {
+  return PublicKey.findProgramAddressSync(
+    [PQ_USER_VOL_SEED, toPubkey(trader, "trader").toBuffer()],
+    toPubkey(programId, "programId"),
+  )[0];
+}
+
+export function deriveIncentiveVaultPda(programId, trader) {
+  return PublicKey.findProgramAddressSync(
+    [PQ_INCENTIVE_VAULT_SEED, toPubkey(trader, "trader").toBuffer()],
+    toPubkey(programId, "programId"),
+  )[0];
+}
+
 /* ------------------------------------------------------------------ */
 /* Validation & state codecs for Tags 14..=17                          */
 /* ------------------------------------------------------------------ */
@@ -341,6 +374,37 @@ export function decodeBlock0TaxConfig(data) {
     windowSlots: buf[42],
     createdSlot: buf.readBigUInt64LE(43),
     bump: buf[51],
+  };
+}
+
+export function encodeUserVolumeAccumulator(acc = {}) {
+  const buf = Buffer.alloc(USER_VOLUME_SIZE);
+  USER_VOLUME_DISCRIMINATOR.copy(buf, 0);
+  toPubkey(acc.trader ?? DEFAULT_PUBKEY, "trader").toBuffer().copy(buf, 8);
+  buf.writeBigUInt64LE(toU64(acc.totalVolume ?? 0n, "totalVolume"), 40);
+  buf.writeBigUInt64LE(toU64(acc.totalClaimed ?? 0n, "totalClaimed"), 48);
+  buf.writeBigUInt64LE(toU64(acc.claimableLamports ?? 0n, "claimableLamports"), 56);
+  buf.writeBigUInt64LE(toU64(acc.lastSlot ?? 0n, "lastSlot"), 64);
+  buf[72] = toU8(acc.bump ?? 0, "bump");
+  return buf;
+}
+
+export function decodeUserVolumeAccumulator(data) {
+  const buf = toBuffer(data, "UserVolumeAccumulator");
+  if (buf.length < USER_VOLUME_SIZE) {
+    throw invalid(`UserVolumeAccumulator must be at least ${USER_VOLUME_SIZE} bytes`);
+  }
+  if (!buf.subarray(0, 8).equals(USER_VOLUME_DISCRIMINATOR)) {
+    throw invalid("UserVolumeAccumulator discriminator mismatch");
+  }
+  return {
+    discriminator: "PQVOL001",
+    trader: new PublicKey(buf.subarray(8, 40)).toBase58(),
+    totalVolume: buf.readBigUInt64LE(40),
+    totalClaimed: buf.readBigUInt64LE(48),
+    claimableLamports: buf.readBigUInt64LE(56),
+    lastSlot: buf.readBigUInt64LE(64),
+    bump: buf[72],
   };
 }
 
@@ -480,6 +544,122 @@ export function decodeConfigureBlock0TaxData(data) {
   };
 }
 
+export function encodeTransferFeeAuthorityData({ newAuthority = DEFAULT_PUBKEY } = {}) {
+  const buf = Buffer.alloc(33);
+  buf[0] = PQ_SOCIAL_TAGS.TRANSFER_FEE_AUTHORITY;
+  toPubkey(newAuthority, "newAuthority").toBuffer().copy(buf, 1);
+  return buf;
+}
+
+export function decodeTransferFeeAuthorityData(data) {
+  const buf = toBuffer(data, "TransferFeeAuthority");
+  if (buf.length !== 33 || buf[0] !== PQ_SOCIAL_TAGS.TRANSFER_FEE_AUTHORITY) {
+    throw invalid("invalid TransferFeeAuthority instruction data");
+  }
+  return {
+    tag: PQ_SOCIAL_TAGS.TRANSFER_FEE_AUTHORITY,
+    newAuthority: new PublicKey(buf.subarray(1, 33)).toBase58(),
+  };
+}
+
+export function encodeEnableHolderRewardsData() {
+  return Buffer.from([PQ_SOCIAL_TAGS.ENABLE_HOLDER_REWARDS]);
+}
+
+export function decodeEnableHolderRewardsData(data) {
+  const buf = toBuffer(data, "EnableHolderRewards");
+  if (buf.length !== 1 || buf[0] !== PQ_SOCIAL_TAGS.ENABLE_HOLDER_REWARDS) {
+    throw invalid("invalid EnableHolderRewards instruction data");
+  }
+  return { tag: PQ_SOCIAL_TAGS.ENABLE_HOLDER_REWARDS };
+}
+
+export function encodeDistributeHolderRewardsData({ shareBps } = {}) {
+  if (!Array.isArray(shareBps) || shareBps.length < 1 || shareBps.length > MAX_HOLDER_REWARD_RECIPIENTS) {
+    throw invalid(`shareBps must contain 1..=${MAX_HOLDER_REWARD_RECIPIENTS} entries`);
+  }
+  let sum = 0;
+  const buf = Buffer.alloc(2 + shareBps.length * 2);
+  buf[0] = PQ_SOCIAL_TAGS.DISTRIBUTE_HOLDER_REWARDS;
+  buf[1] = shareBps.length;
+  for (let i = 0; i < shareBps.length; i += 1) {
+    const b = toU16(shareBps[i], `shareBps[${i}]`);
+    sum += b;
+    buf.writeUInt16LE(b, 2 + i * 2);
+  }
+  if (sum !== BPS_DENOMINATOR) {
+    throw invalid(`sum of shareBps must equal ${BPS_DENOMINATOR}, got ${sum}`);
+  }
+  return buf;
+}
+
+export function decodeDistributeHolderRewardsData(data) {
+  const buf = toBuffer(data, "DistributeHolderRewards");
+  if (buf.length < 2 || buf[0] !== PQ_SOCIAL_TAGS.DISTRIBUTE_HOLDER_REWARDS) {
+    throw invalid("invalid DistributeHolderRewards instruction data");
+  }
+  const numHolders = buf[1];
+  if (numHolders < 1 || numHolders > MAX_HOLDER_REWARD_RECIPIENTS) {
+    throw invalid(`numHolders must be 1..=${MAX_HOLDER_REWARD_RECIPIENTS}`);
+  }
+  if (buf.length !== 2 + numHolders * 2) {
+    throw invalid("DistributeHolderRewards instruction length mismatch");
+  }
+  const shareBps = [];
+  let sum = 0;
+  for (let i = 0; i < numHolders; i += 1) {
+    const b = buf.readUInt16LE(2 + i * 2);
+    sum += b;
+    shareBps.push(b);
+  }
+  if (sum !== BPS_DENOMINATOR) {
+    throw invalid(`sum of shareBps must equal ${BPS_DENOMINATOR}, got ${sum}`);
+  }
+  return {
+    tag: PQ_SOCIAL_TAGS.DISTRIBUTE_HOLDER_REWARDS,
+    numHolders,
+    shareBps,
+  };
+}
+
+export function encodeInitOrSyncVolumeData({
+  volumeDelta = 0n,
+  rewardLamports = 0n,
+} = {}) {
+  const buf = Buffer.alloc(17);
+  buf[0] = PQ_SOCIAL_TAGS.INIT_OR_SYNC_VOLUME_ACCUMULATOR;
+  buf.writeBigUInt64LE(toU64(volumeDelta, "volumeDelta"), 1);
+  buf.writeBigUInt64LE(toU64(rewardLamports, "rewardLamports"), 9);
+  return buf;
+}
+
+export function decodeInitOrSyncVolumeData(data) {
+  const buf = toBuffer(data, "InitOrSyncVolumeAccumulator");
+  if (
+    buf.length !== 17 ||
+    buf[0] !== PQ_SOCIAL_TAGS.INIT_OR_SYNC_VOLUME_ACCUMULATOR
+  ) {
+    throw invalid("invalid InitOrSyncVolumeAccumulator instruction data");
+  }
+  return {
+    tag: PQ_SOCIAL_TAGS.INIT_OR_SYNC_VOLUME_ACCUMULATOR,
+    volumeDelta: buf.readBigUInt64LE(1),
+    rewardLamports: buf.readBigUInt64LE(9),
+  };
+}
+
+export function encodeClaimVolumeIncentivesData() {
+  return Buffer.from([PQ_SOCIAL_TAGS.CLAIM_VOLUME_INCENTIVES]);
+}
+
+export function decodeClaimVolumeIncentivesData(data) {
+  const buf = toBuffer(data, "ClaimVolumeIncentives");
+  if (buf.length !== 1 || buf[0] !== PQ_SOCIAL_TAGS.CLAIM_VOLUME_INCENTIVES) {
+    throw invalid("invalid ClaimVolumeIncentives instruction data");
+  }
+  return { tag: PQ_SOCIAL_TAGS.CLAIM_VOLUME_INCENTIVES };
+}
+
 /* ------------------------------------------------------------------ */
 /* Instruction builders (1-signer ML-DSA-44 compatible)                */
 /* ------------------------------------------------------------------ */
@@ -599,6 +779,168 @@ export function buildConfigureBlock0TaxIx({
   });
 }
 
+export function buildTransferFeeAuthorityIx({
+  programId,
+  authority,
+  pool,
+  newAuthority = DEFAULT_PUBKEY,
+  feeSharePda = null,
+  creatorFeePda = null,
+} = {}) {
+  const pid = toPubkey(programId, "programId");
+  const authPk = toPubkey(authority, "authority");
+  const poolPk = toPubkey(pool, "pool");
+  const keys = [
+    { pubkey: authPk, isSigner: true, isWritable: false },
+    { pubkey: deriveMarketConfigPda(pid), isSigner: false, isWritable: false },
+    { pubkey: poolPk, isSigner: false, isWritable: true },
+  ];
+  if (feeSharePda) {
+    keys.push({ pubkey: toPubkey(feeSharePda, "feeSharePda"), isSigner: false, isWritable: true });
+  }
+  if (creatorFeePda) {
+    keys.push({ pubkey: toPubkey(creatorFeePda, "creatorFeePda"), isSigner: false, isWritable: true });
+  }
+  return new TransactionInstruction({
+    programId: pid,
+    keys,
+    data: encodeTransferFeeAuthorityData({ newAuthority }),
+  });
+}
+
+export function buildEnableHolderRewardsIx({
+  programId,
+  authority,
+  pool,
+} = {}) {
+  const pid = toPubkey(programId, "programId");
+  const authPk = toPubkey(authority, "authority");
+  const poolPk = toPubkey(pool, "pool");
+  return new TransactionInstruction({
+    programId: pid,
+    keys: [
+      { pubkey: authPk, isSigner: true, isWritable: true },
+      { pubkey: deriveMarketConfigPda(pid), isSigner: false, isWritable: false },
+      { pubkey: poolPk, isSigner: false, isWritable: true },
+      { pubkey: deriveHolderRewardsVaultPda(pid, poolPk), isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: encodeEnableHolderRewardsData(),
+  });
+}
+
+export function buildDistributeHolderRewardsIx({
+  programId,
+  cranker,
+  pool,
+  holders,
+} = {}) {
+  const pid = toPubkey(programId, "programId");
+  const crankerPk = toPubkey(cranker, "cranker");
+  const poolPk = toPubkey(pool, "pool");
+  if (!Array.isArray(holders) || holders.length < 1 || holders.length > MAX_HOLDER_REWARD_RECIPIENTS) {
+    throw invalid(`holders must contain 1..=${MAX_HOLDER_REWARD_RECIPIENTS} entries`);
+  }
+  const seen = new Set();
+  const wallets = [];
+  const shareBps = [];
+  for (const h of holders) {
+    const walletPk = toPubkey(h.wallet ?? h.address ?? h.recipient, "holder.wallet");
+    if (walletPk.equals(DEFAULT_PUBKEY)) {
+      throw invalid("holder wallet cannot be default pubkey");
+    }
+    const b58 = walletPk.toBase58();
+    if (seen.has(b58)) throw invalid(`duplicate holder wallet: ${b58}`);
+    seen.add(b58);
+    wallets.push(walletPk);
+    shareBps.push(toU16(h.shareBps ?? h.share_bps, "holder.shareBps"));
+  }
+  return new TransactionInstruction({
+    programId: pid,
+    keys: [
+      { pubkey: crankerPk, isSigner: true, isWritable: false },
+      { pubkey: poolPk, isSigner: false, isWritable: false },
+      { pubkey: deriveHolderRewardsVaultPda(pid, poolPk), isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      ...wallets.map((w) => ({ pubkey: w, isSigner: false, isWritable: true })),
+    ],
+    data: encodeDistributeHolderRewardsData({ shareBps }),
+  });
+}
+
+export function buildInitOrSyncVolumeIx({
+  programId,
+  signer,
+  trader,
+  volumeDelta = 0n,
+  rewardLamports = 0n,
+} = {}) {
+  const pid = toPubkey(programId, "programId");
+  const signerPk = toPubkey(signer ?? trader, "signer");
+  const traderPk = toPubkey(trader, "trader");
+  return new TransactionInstruction({
+    programId: pid,
+    keys: [
+      { pubkey: signerPk, isSigner: true, isWritable: true },
+      { pubkey: traderPk, isSigner: false, isWritable: false },
+      { pubkey: deriveUserVolumePda(pid, traderPk), isSigner: false, isWritable: true },
+      { pubkey: deriveIncentiveVaultPda(pid, traderPk), isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: encodeInitOrSyncVolumeData({ volumeDelta, rewardLamports }),
+  });
+}
+
+export function buildClaimVolumeIncentivesIx({
+  programId,
+  trader,
+} = {}) {
+  const pid = toPubkey(programId, "programId");
+  const traderPk = toPubkey(trader, "trader");
+  return new TransactionInstruction({
+    programId: pid,
+    keys: [
+      { pubkey: traderPk, isSigner: true, isWritable: true },
+      { pubkey: deriveUserVolumePda(pid, traderPk), isSigner: false, isWritable: true },
+      { pubkey: deriveIncentiveVaultPda(pid, traderPk), isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: encodeClaimVolumeIncentivesData(),
+  });
+}
+
+export function computeProRataHolderShares(holders, maxRecipients = MAX_HOLDER_REWARD_RECIPIENTS) {
+  const eligible = (holders || [])
+    .filter((h) => h && !h.isBondingCurve && BigInt(h.amount || 0) > 0n)
+    .map((h) => ({
+      wallet: String(h.owner || h.wallet || h.address),
+      amount: BigInt(h.amount || 0),
+    }))
+    .filter((h) => h.wallet && h.wallet !== DEFAULT_PUBKEY.toBase58());
+
+  // Deduplicate by wallet summing balances.
+  const agg = new Map();
+  for (const h of eligible) {
+    agg.set(h.wallet, (agg.get(h.wallet) || 0n) + h.amount);
+  }
+  const top = [...agg.entries()]
+    .map(([wallet, amount]) => ({ wallet, amount }))
+    .sort((a, b) => (b.amount > a.amount ? 1 : b.amount < a.amount ? -1 : 0))
+    .slice(0, Math.max(1, Math.min(MAX_HOLDER_REWARD_RECIPIENTS, maxRecipients)));
+
+  if (!top.length) return [];
+  const total = top.reduce((s, h) => s + h.amount, 0n);
+  if (total <= 0n) return [];
+  let sumBps = 0;
+  const shares = top.map((h) => {
+    const shareBps = Number((h.amount * BigInt(BPS_DENOMINATOR)) / total);
+    sumBps += shareBps;
+    return { wallet: h.wallet, amount: h.amount.toString(), shareBps };
+  });
+  shares[0].shareBps += BPS_DENOMINATOR - sumBps;
+  return shares;
+}
+
 export function estimateSocialIxWireBytes(programId = null) {
   const pid = programId ? toPubkey(programId) : Keypair.generate().publicKey;
   const signer = Keypair.generate().publicKey;
@@ -683,6 +1025,62 @@ export function estimateSocialIxWireBytes(programId = null) {
         pool,
         extraBurnBps: 2500,
         windowSlots: 5,
+      }),
+    ),
+    transferFeeAuthority: measure(
+      "TransferFeeAuthority",
+      PQ_SOCIAL_TAGS.TRANSFER_FEE_AUTHORITY,
+      signer,
+      buildTransferFeeAuthorityIx({
+        programId: pid,
+        authority: signer,
+        pool,
+        newAuthority: recipients[0],
+      }),
+    ),
+    enableHolderRewards: measure(
+      "EnableHolderRewards",
+      PQ_SOCIAL_TAGS.ENABLE_HOLDER_REWARDS,
+      signer,
+      buildEnableHolderRewardsIx({
+        programId: pid,
+        authority: signer,
+        pool,
+      }),
+    ),
+    distributeHolderRewards8: measure(
+      "DistributeHolderRewards(8)",
+      PQ_SOCIAL_TAGS.DISTRIBUTE_HOLDER_REWARDS,
+      signer,
+      buildDistributeHolderRewardsIx({
+        programId: pid,
+        cranker: signer,
+        pool,
+        holders: Array.from({ length: 8 }, (_, i) => ({
+          wallet: i < 5 ? recipients[i] : Keypair.generate().publicKey,
+          shareBps: 1250,
+        })),
+      }),
+    ),
+    syncVolumeIncentives: measure(
+      "InitOrSyncVolumeAccumulator",
+      PQ_SOCIAL_TAGS.INIT_OR_SYNC_VOLUME_ACCUMULATOR,
+      signer,
+      buildInitOrSyncVolumeIx({
+        programId: pid,
+        signer,
+        trader: recipients[0],
+        volumeDelta: 100_000_000_000n,
+        rewardLamports: 1_000_000_000n,
+      }),
+    ),
+    claimVolumeIncentives: measure(
+      "ClaimVolumeIncentives",
+      PQ_SOCIAL_TAGS.CLAIM_VOLUME_INCENTIVES,
+      signer,
+      buildClaimVolumeIncentivesIx({
+        programId: pid,
+        trader: signer,
       }),
     ),
   };
@@ -2056,7 +2454,165 @@ export function createPumpSocialRouter({
     }),
   );
 
-  /* ---- Instruction builders for Tags 14..=17 ---- */
+  /* ---- Holder Rewards & Volume Incentives ---- */
+
+  router.get(
+    "/api/pump/holder-rewards/:mint",
+    wrap(async (req, res) => {
+      if (!ammProgramId) {
+        throw httpError(503, "edge-amm programId is not configured");
+      }
+      const mintPk = toPubkey(req.params.mint, "mint");
+      const mint = mintPk.toBase58();
+      const poolPda = derivePoolPda(ammProgramId, mintPk);
+      const vaultPda = deriveHolderRewardsVaultPda(ammProgramId, poolPda);
+
+      let pool = null;
+      let vaultLamports = 0n;
+      let holderRewardsActive = false;
+      if (rpc && typeof rpc.getAccountInfo === "function") {
+        const [poolInfo, vaultInfo] = await Promise.all([
+          rpc.getAccountInfo(poolPda),
+          rpc.getAccountInfo(vaultPda),
+        ]);
+        if (poolInfo?.data) {
+          pool = decodePool(poolInfo.data);
+          const rawBuf = Buffer.isBuffer(poolInfo.data)
+            ? poolInfo.data
+            : Buffer.from(poolInfo.data);
+          if (rawBuf.length >= 396) {
+            holderRewardsActive = rawBuf[392] !== 0; // Pool.pad[6]
+          }
+        }
+        vaultLamports = BigInt(vaultInfo?.lamports ?? 0);
+      }
+
+      let rawHolders = [];
+      if (rpc && typeof rpc.getTokenLargestAccounts === "function") {
+        const largestRes = await rpc.getTokenLargestAccounts(mintPk);
+        rawHolders = Array.isArray(largestRes?.value)
+          ? largestRes.value
+          : Array.isArray(largestRes)
+            ? largestRes
+            : [];
+      }
+
+      const ownerByTokenAcct = new Map();
+      const missingOwnerKeys = [];
+      for (const h of rawHolders) {
+        const addr = String(h.address?.toBase58?.() || h.address);
+        if (h.owner) ownerByTokenAcct.set(addr, String(h.owner?.toBase58?.() || h.owner));
+        else missingOwnerKeys.push(addr);
+      }
+      if (missingOwnerKeys.length && rpc && typeof rpc.getMultipleAccountsInfo === "function") {
+        try {
+          const infos = await rpc.getMultipleAccountsInfo(
+            missingOwnerKeys.map((a) => new PublicKey(a)),
+          );
+          for (let i = 0; i < missingOwnerKeys.length; i += 1) {
+            const d = infos?.[i]?.data;
+            if (!d) continue;
+            const buf = Buffer.isBuffer(d) ? d : Buffer.from(d);
+            if (buf.length >= 64) {
+              ownerByTokenAcct.set(
+                missingOwnerKeys[i],
+                new PublicKey(buf.subarray(32, 64)).toBase58(),
+              );
+            }
+          }
+        } catch {
+          /* best effort */
+        }
+      }
+
+      const normalizedHolders = rawHolders.map((h) => {
+        const address = String(h.address?.toBase58?.() || h.address);
+        const owner = ownerByTokenAcct.get(address) || address;
+        const isBondingCurve = Boolean(
+          pool && (address === pool.tokenVault || owner === pool.tokenVault),
+        );
+        return { address, owner, amount: String(h.amount || 0), isBondingCurve };
+      });
+      const shares = computeProRataHolderShares(normalizedHolders, MAX_HOLDER_REWARD_RECIPIENTS);
+      const handles = await safeReverseBatch(
+        rpc,
+        namesProgramId,
+        shares.map((s) => s.wallet),
+      );
+      const distributableLamports =
+        vaultLamports > SYSTEM_RENT_MIN_LAMPORTS
+          ? vaultLamports - SYSTEM_RENT_MIN_LAMPORTS
+          : 0n;
+
+      res.json({
+        mint,
+        poolPda: poolPda.toBase58(),
+        holderRewardsVaultPda: vaultPda.toBase58(),
+        holderRewardsActive,
+        vaultLamports: vaultLamports.toString(),
+        rentReserveLamports: SYSTEM_RENT_MIN_LAMPORTS.toString(),
+        distributableLamports: distributableLamports.toString(),
+        distributablePqsol: lamportsToPqsol(distributableLamports),
+        eligibleCount: shares.length,
+        recipients: shares.map((s) => ({
+          ...s,
+          handle: handles[s.wallet] || null,
+        })),
+      });
+    }),
+  );
+
+  router.get(
+    "/api/pump/volume-incentives/:address",
+    wrap(async (req, res) => {
+      if (!ammProgramId) {
+        throw httpError(503, "edge-amm programId is not configured");
+      }
+      const traderPk = toPubkey(req.params.address, "address");
+      const accumulatorPda = deriveUserVolumePda(ammProgramId, traderPk);
+      const incentiveVaultPda = deriveIncentiveVaultPda(ammProgramId, traderPk);
+
+      let acc = null;
+      let vaultLamports = 0n;
+      if (rpc && typeof rpc.getAccountInfo === "function") {
+        const [accInfo, vaultInfo] = await Promise.all([
+          rpc.getAccountInfo(accumulatorPda),
+          rpc.getAccountInfo(incentiveVaultPda),
+        ]);
+        if (accInfo?.data) {
+          try {
+            acc = decodeUserVolumeAccumulator(accInfo.data);
+          } catch {
+            acc = null;
+          }
+        }
+        vaultLamports = BigInt(vaultInfo?.lamports ?? 0);
+      }
+
+      const claimableAboveRent =
+        vaultLamports > SYSTEM_RENT_MIN_LAMPORTS
+          ? vaultLamports - SYSTEM_RENT_MIN_LAMPORTS
+          : 0n;
+
+      res.json({
+        trader: traderPk.toBase58(),
+        accumulatorPda: accumulatorPda.toBase58(),
+        incentiveVaultPda: incentiveVaultPda.toBase58(),
+        initialized: Boolean(acc),
+        totalVolumeLamports: acc ? acc.totalVolume.toString() : "0",
+        totalVolumePqsol: acc ? lamportsToPqsol(acc.totalVolume) : 0,
+        totalClaimedLamports: acc ? acc.totalClaimed.toString() : "0",
+        totalClaimedPqsol: acc ? lamportsToPqsol(acc.totalClaimed) : 0,
+        claimableLamports: acc ? acc.claimableLamports.toString() : "0",
+        vaultLamports: vaultLamports.toString(),
+        claimableAboveRentLamports: claimableAboveRent.toString(),
+        claimableAboveRentPqsol: lamportsToPqsol(claimableAboveRent),
+        lastSlot: acc ? acc.lastSlot.toString() : "0",
+      });
+    }),
+  );
+
+  /* ---- Instruction builders for Tags 14..=22 ---- */
 
   router.post(
     "/api/pump/build/:action",
@@ -2105,6 +2661,37 @@ export function createPumpSocialRouter({
         case "configure-block0-tax":
           tag = PQ_SOCIAL_TAGS.CONFIGURE_BLOCK0_TAX;
           ix = buildConfigureBlock0TaxIx({ programId: ammProgramId, ...body });
+          break;
+        case "transfer-fee-authority":
+          tag = PQ_SOCIAL_TAGS.TRANSFER_FEE_AUTHORITY;
+          ix = buildTransferFeeAuthorityIx({ programId: ammProgramId, ...body });
+          break;
+        case "revoke-fee-authority":
+          tag = PQ_SOCIAL_TAGS.TRANSFER_FEE_AUTHORITY;
+          ix = buildTransferFeeAuthorityIx({
+            programId: ammProgramId,
+            authority: body.authority,
+            pool: body.pool,
+            newAuthority: DEFAULT_PUBKEY,
+            feeSharePda: body.feeSharePda ?? null,
+            creatorFeePda: body.creatorFeePda ?? null,
+          });
+          break;
+        case "enable-holder-rewards":
+          tag = PQ_SOCIAL_TAGS.ENABLE_HOLDER_REWARDS;
+          ix = buildEnableHolderRewardsIx({ programId: ammProgramId, ...body });
+          break;
+        case "distribute-holder-rewards":
+          tag = PQ_SOCIAL_TAGS.DISTRIBUTE_HOLDER_REWARDS;
+          ix = buildDistributeHolderRewardsIx({ programId: ammProgramId, ...body });
+          break;
+        case "sync-volume-incentives":
+          tag = PQ_SOCIAL_TAGS.INIT_OR_SYNC_VOLUME_ACCUMULATOR;
+          ix = buildInitOrSyncVolumeIx({ programId: ammProgramId, ...body });
+          break;
+        case "claim-volume-incentives":
+          tag = PQ_SOCIAL_TAGS.CLAIM_VOLUME_INCENTIVES;
+          ix = buildClaimVolumeIncentivesIx({ programId: ammProgramId, ...body });
           break;
         default:
           throw httpError(400, `unknown pump build action: ${action}`);

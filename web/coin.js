@@ -33,6 +33,7 @@
     replyParentId: 0,
     commentBusy: false,
     feeShares: [{ recipient: '', shareBps: 10000 }],
+    holderRewards: null,
   };
 
   function parseMint() {
@@ -819,10 +820,79 @@
     }
   }
 
+  function renderFeeAuthorityState() {
+    const badge = $('ctAuthBadge');
+    const transferBtn = $('ctTransferAuthBtn');
+    const revokeBtn = $('ctRevokeAuthBtn');
+    const input = $('ctNewAuthority');
+    const locked = Boolean(state.rawPool?.feeAuthorityLocked ?? state.market?.feeAuthorityLocked);
+    if (badge) {
+      badge.textContent = locked ? 'Locked' : 'Active';
+      badge.className = `badge ${locked ? 'badge-danger' : 'badge-soft-mint'}`;
+    }
+    if (transferBtn) transferBtn.disabled = locked;
+    if (revokeBtn) revokeBtn.disabled = locked;
+    if (input) input.disabled = locked;
+  }
+
+  function renderHolderRewards() {
+    const d = state.holderRewards;
+    const badge = $('ctHrStatusBadge');
+    const vaultEl = $('ctHrVault');
+    const distEl = $('ctHrDistributable');
+    const listEl = $('ctHrRecipients');
+    const enableBtn = $('ctHrEnableBtn');
+    const distBtn = $('ctHrDistributeBtn');
+    if (!badge || !listEl) return;
+
+    const active = Boolean(d?.holderRewardsActive ?? state.rawPool?.holderRewardsActive ?? state.market?.holderRewardsActive);
+    badge.textContent = active ? 'Active' : 'Off';
+    badge.className = `badge ${active ? 'badge-soft-mint' : 'badge-neutral'}`;
+    if (enableBtn) {
+      enableBtn.disabled = active;
+      enableBtn.textContent = active ? 'Holder Rewards Enabled' : 'Enable Holder Rewards (Irreversible)';
+    }
+    if (!d) {
+      if (vaultEl) vaultEl.textContent = '—';
+      if (distEl) distEl.textContent = '0 PQSOL';
+      listEl.innerHTML = '<div class="hint" style="margin:0">Holder rewards data unavailable.</div>';
+      if (distBtn) distBtn.disabled = true;
+      return;
+    }
+    if (vaultEl) {
+      vaultEl.innerHTML = d.holderRewardsVaultPda
+        ? copyPill(d.holderRewardsVaultPda, { short: true, mono: true, title: 'Copy holder rewards vault PDA' })
+        : '—';
+    }
+    if (distEl) distEl.textContent = `${fmt.edge(d.distributablePqsol ?? 0, { maxFrac: 6 })} PQSOL`;
+    const recipients = Array.isArray(d.recipients) ? d.recipients : [];
+    if (!recipients.length) {
+      listEl.innerHTML = '<div class="hint" style="margin:0">No eligible non-curve holders yet.</div>';
+    } else {
+      listEl.innerHTML = recipients.map((r, i) => {
+        const label = r.handle ? fmtPq(r.handle) : fmt.shortAddr(r.wallet);
+        return `<div class="ct-hr-row"><span>#${i + 1} <a href="${addressLink(r.wallet)}" class="mono tiny">${escapeHtml(label)}</a></span><b>${(Number(r.shareBps || 0) / 100).toFixed(2)}%</b></div>`;
+      }).join('');
+    }
+    const distributableRaw = Edge.toBigIntInteger(d.distributableLamports ?? 0) ?? 0n;
+    if (distBtn) distBtn.disabled = !active || distributableRaw <= 0n || !recipients.length;
+  }
+
+  async function fetchHolderRewards() {
+    if (!state.mint) return;
+    try {
+      state.holderRewards = await apiGet(`/api/pump/holder-rewards/${encodeURIComponent(state.mint)}`);
+    } catch {
+      state.holderRewards = null;
+    }
+    renderHolderRewards();
+  }
+
   async function refresh() {
     try {
       await fetchMarket();
-      await Promise.all([refreshBalances(), fetchCandles(), fetchHolders(), fetchComments()]);
+      renderFeeAuthorityState();
+      await Promise.all([refreshBalances(), fetchCandles(), fetchHolders(), fetchComments(), fetchHolderRewards()]);
       computeQuote();
     } catch (err) {
       if (!state.market) {
@@ -886,6 +956,7 @@
         creator: latestPool?.creator || state.market?.creator || undefined,
         creatorFeeBps: latestPool?.creatorFeeBps ?? state.market?.creatorFeeBps ?? 0,
         feeSharingActive: Boolean(latestPool?.feeSharingActive ?? state.market?.feeSharingActive),
+        holderRewardsActive: Boolean(latestPool?.holderRewardsActive ?? state.market?.holderRewardsActive),
         tokenVaultPda: state.tokenVaultPda || undefined,
         burnSinkPda: state.burnSinkPda || undefined,
         treasuryPda: state.treasuryPda || undefined,
@@ -1033,6 +1104,87 @@
       $('ctSetBlock0Btn'),
       'Configure Block-0 Tax'
     );
+  });
+  $('ctHrRefreshBtn')?.addEventListener('click', fetchHolderRewards);
+  $('ctHrEnableBtn')?.addEventListener('click', async () => {
+    const active = W.getActive();
+    const pool = state.poolPda || state.market?.poolPda || '';
+    if (!pool) {
+      $('ctHrError').textContent = 'Pool PDA unavailable.';
+      $('ctHrError').hidden = false;
+      return;
+    }
+    await runCreatorBuildAction(
+      'enable-holder-rewards',
+      { authority: active?.address || '', pool },
+      'ctHrError',
+      'ctHrResult',
+      $('ctHrEnableBtn'),
+      'Enable Holder Rewards (Irreversible)'
+    );
+    await refresh();
+  });
+  $('ctHrDistributeBtn')?.addEventListener('click', async () => {
+    const active = W.getActive();
+    const pool = state.poolPda || state.market?.poolPda || '';
+    const recipients = Array.isArray(state.holderRewards?.recipients) ? state.holderRewards.recipients : [];
+    if (!pool || !recipients.length) {
+      $('ctHrError').textContent = 'No eligible holders loaded for distribution.';
+      $('ctHrError').hidden = false;
+      return;
+    }
+    const holders = recipients.map((r) => ({ wallet: r.wallet, shareBps: Number(r.shareBps) || 0 }));
+    await runCreatorBuildAction(
+      'distribute-holder-rewards',
+      { cranker: active?.address || '', pool, holders },
+      'ctHrError',
+      'ctHrResult',
+      $('ctHrDistributeBtn'),
+      'Distribute Holder Rewards'
+    );
+    await fetchHolderRewards();
+  });
+  $('ctTransferAuthBtn')?.addEventListener('click', async () => {
+    const active = W.getActive();
+    const pool = state.poolPda || state.market?.poolPda || '';
+    const newAuthority = ($('ctNewAuthority')?.value || '').trim();
+    if (!pool) {
+      $('ctAuthError').textContent = 'Pool PDA unavailable.';
+      $('ctAuthError').hidden = false;
+      return;
+    }
+    if (!isValidAddress(newAuthority)) {
+      $('ctAuthError').textContent = 'Enter a valid base58 new fee authority address.';
+      $('ctAuthError').hidden = false;
+      return;
+    }
+    await runCreatorBuildAction(
+      'transfer-fee-authority',
+      { authority: active?.address || '', pool, newAuthority },
+      'ctAuthError',
+      'ctAuthResult',
+      $('ctTransferAuthBtn'),
+      'Transfer Authority'
+    );
+    await refresh();
+  });
+  $('ctRevokeAuthBtn')?.addEventListener('click', async () => {
+    const active = W.getActive();
+    const pool = state.poolPda || state.market?.poolPda || '';
+    if (!pool) {
+      $('ctAuthError').textContent = 'Pool PDA unavailable.';
+      $('ctAuthError').hidden = false;
+      return;
+    }
+    await runCreatorBuildAction(
+      'revoke-fee-authority',
+      { authority: active?.address || '', pool },
+      'ctAuthError',
+      'ctAuthResult',
+      $('ctRevokeAuthBtn'),
+      'Revoke / Lock Authority'
+    );
+    await refresh();
   });
   window.addEventListener('resize', () => {
     if (state.candles.length) drawCandles();

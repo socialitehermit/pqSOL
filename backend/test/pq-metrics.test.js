@@ -40,6 +40,7 @@ import {
   buildProtocolMatrix,
   createPqMetricsRouter,
 } from "../src/pq-metrics.js";
+import { deriveStPqsolMintPda } from "../src/stake-pool.js";
 
 const BLOCKHASH = base58Encode(Buffer.alloc(32, 0x42));
 const BRIDGE_PID = Keypair.generate().publicKey;
@@ -764,6 +765,16 @@ test("M6: updated instruction tag maps decode all newly added AMM, Escrow, Names
     new TransactionInstruction({ programId: STAKE_POOL_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([8]) }),
     new TransactionInstruction({ programId: STAKE_POOL_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([10]) }),
     new TransactionInstruction({ programId: STAKE_POOL_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([12]) }),
+    new TransactionInstruction({ programId: AMM_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([18]) }),
+    new TransactionInstruction({ programId: AMM_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([22]) }),
+    new TransactionInstruction({ programId: ESCROW_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([13]) }),
+    new TransactionInstruction({ programId: ESCROW_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([15]) }),
+    new TransactionInstruction({ programId: NAMES_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([17]) }),
+    new TransactionInstruction({ programId: NAMES_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([20]) }),
+    new TransactionInstruction({ programId: SQUADS_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([21]) }),
+    new TransactionInstruction({ programId: SQUADS_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([22]) }),
+    new TransactionInstruction({ programId: STAKE_POOL_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([13]) }),
+    new TransactionInstruction({ programId: STAKE_POOL_PID, keys: [{ pubkey: pqSigner.address, isSigner: true, isWritable: false }], data: Buffer.from([17]) }),
   ];
 
   const signed = buildSignedV2Transaction({
@@ -788,6 +799,134 @@ test("M6: updated instruction tag maps decode all newly added AMM, Escrow, Names
       "pq-stake-pool:InitValidatorList",
       "pq-stake-pool:IncreaseValidatorStake",
       "pq-stake-pool:HarvestValidatorStake",
+      "edge-amm:TransferFeeAuthority",
+      "edge-amm:ClaimVolumeIncentives",
+      "edge-escrow:UpdateStreamRate",
+      "edge-escrow:ClaimVestedAirdrop",
+      "edge-names:BurnName",
+      "edge-names:VerifyRecordRoa",
+      "pq-squads:VaultTransactionAccountsClose",
+      "pq-squads:BatchAccountsClose",
+      "pq-stake-pool:SetStaker",
+      "pq-stake-pool:WithdrawStake",
     ],
   );
+});
+
+test("Item 7: GET /api/pq/address-activity/:address (JSON + CSV + .pq) and GET /api/pq/tokens leaderboard", async () => {
+  const alice = deriveMlDsa44Keypair(Buffer.alloc(32, 0x71)).address;
+  const bob = Keypair.generate().publicKey;
+  const memeMint = Keypair.generate().publicKey.toBase58();
+  const [stPqsolMint] = deriveStPqsolMintPda(STAKE_POOL_PID);
+
+  const rootBob = makeRootNameAccount("bob", bob, bob);
+  const revBob = makeReverseNameAccount(bob, "bob");
+  const accountMap = new Map([
+    [rootBob.pda.toBase58(), rootBob.info],
+    [revBob.pda.toBase58(), revBob.info],
+  ]);
+  const mockRpc = {
+    async getMultipleAccountsInfo(keys) {
+      return keys.map((k) => accountMap.get(k.toBase58()) ?? null);
+    },
+  };
+
+  const db = openDatabase(":memory:");
+  try {
+    // Seed known_markets, token_metadata, trades_cache, tx_archive
+    db.prepare("INSERT INTO known_markets (mint, discovered_at) VALUES (?, ?)").run(memeMint, 1_750_000_000);
+    db.prepare(
+      `INSERT INTO token_metadata (id, name, symbol, description, uri, image_url, document, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      memeMint,
+      "Quantum Cat",
+      "QCAT",
+      "PQ meme",
+      "https://pqsol.xyz/meta/qcat.json",
+      "/qcat.png",
+      JSON.stringify({ mint: memeMint, decimals: 6 }),
+      1_750_000_000,
+    );
+    db.prepare(
+      `INSERT INTO trades_cache (mint, side, trader, edge_amount, token_amount, fee, signature, slot, log_index, block_time, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      memeMint,
+      "buy",
+      alice.toBase58(),
+      "2500000000",
+      "100000000",
+      "25000000",
+      "dd".repeat(32),
+      200,
+      0,
+      1_750_000_200,
+      1_750_000_200,
+    );
+    upsertTxArchive(
+      {
+        signature: "ee".repeat(32),
+        slot: 201,
+        blockTime: 1_750_000_300,
+        version: "2",
+        isPostQuantum: true,
+        fee: 5000,
+        summary: { side: "transfer", counterparty: bob.toBase58(), amountLamports: "1000000000" },
+        accounts: [alice.toBase58(), bob.toBase58()],
+      },
+      db,
+    );
+
+    const srv = await startServer(createPqMetricsRouter({ rpc: mockRpc, programIds: PROGRAM_IDS, db }));
+    try {
+      // JSON all activity
+      const allRes = await fetch(`${srv.url}/api/pq/address-activity/${alice.toBase58()}`);
+      assert.equal(allRes.status, 200);
+      const allJson = await allRes.json();
+      assert.equal(allJson.hasDb, true);
+      assert.equal(allJson.count, 2);
+      assert.equal(allJson.activity[0].type, "transfer");
+      assert.equal(allJson.activity[0].counterpartyHandle, "bob.pq");
+      assert.equal(allJson.activity[1].type, "defi");
+      assert.equal(allJson.activity[1].side, "buy");
+
+      // Filtered defi only
+      const defiRes = await fetch(`${srv.url}/api/pq/address-activity/${alice.toBase58()}?type=defi`);
+      assert.equal(defiRes.status, 200);
+      const defiJson = await defiRes.json();
+      assert.equal(defiJson.count, 1);
+      assert.equal(defiJson.activity[0].mint, memeMint);
+
+      // CSV export
+      const csvRes = await fetch(`${srv.url}/api/pq/address-activity/${alice.toBase58()}?format=csv`);
+      assert.equal(csvRes.status, 200);
+      assert.match(csvRes.headers.get("content-type") || "", /text\/csv/);
+      assert.match(csvRes.headers.get("content-disposition") || "", /pqsol-activity-/);
+      const csvText = await csvRes.text();
+      assert.ok(csvText.startsWith("timestamp,slot,type,side,signature,"));
+      assert.ok(csvText.includes("bob.pq"));
+      assert.ok(csvText.includes(memeMint));
+
+      // Token leaderboard includes canonical stPQSOL + QCAT meme token
+      const tokRes = await fetch(`${srv.url}/api/pq/tokens`);
+      assert.equal(tokRes.status, 200);
+      const tokJson = await tokRes.json();
+      assert.equal(tokJson.count, 2);
+      const st = tokJson.tokens.find((t) => t.type === "stPQSOL");
+      const meme = tokJson.tokens.find((t) => t.mint === memeMint);
+      assert.ok(st);
+      assert.equal(st.mint, stPqsolMint.toBase58());
+      assert.equal(st.symbol, "stPQSOL");
+      assert.ok(meme);
+      assert.equal(meme.symbol, "QCAT");
+      assert.equal(meme.name, "Quantum Cat");
+      assert.equal(meme.tradeCount, 1);
+      assert.equal(meme.volumeEdge, 2.5);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    db.close();
+  }
 });

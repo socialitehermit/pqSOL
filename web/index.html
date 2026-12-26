@@ -19,8 +19,8 @@
     <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/fonts.css?v=20261226k" />
-    <link rel="stylesheet" href="/style.css?v=20261226o" />
-    <script defer src="/shared.js?v=20261226l"></script>
+    <link rel="stylesheet" href="/style.css?v=20261226w" />
+    <script defer src="/shared.js?v=20261226y"></script>
     <script defer src="/pq-bundle.js"></script>
     <script defer src="/wallet-core.js?v=20261226k"></script>
     <script defer src="/pq-lab.js?v=20261226k"></script>
@@ -34,14 +34,14 @@
           <div class="wrap hero-inner">
             <div class="hero-copy">
               <h1 id="hero-title">Post-quantum Solana.</h1>
-              <p class="hero-lede">A live Agave 5 L1 testing native FIPS-204 ML-DSA-44 transactions (SIMD-0759) at 200ms slots. Bridge $PQSOL 1:1 from Solana Mainnet to launch, trade, or schedule conditional payments.</p>
+              <p class="hero-lede">A live post-quantum Solana L1 running at 200ms slots. Sign with Phantom or Solflare with zero network switching, or create an encrypted quantum wallet right in your browser.</p>
               <div id="homeBlockStrip"></div>
               <div id="mintStrip" class="mint-line"></div>
             </div>
             <div class="hero-actions">
-              <a class="button button-primary" href="/bridge">Bridge $PQSOL <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18l-4-4M21 16H3l4 4"/></svg></a>
-              <a class="button" href="/launchpad">Launch a token <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18"/></svg></a>
-              <a class="button" href="/markets">Browse markets <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v3m0 9v5m7-16v8m0 6v3m7-18v4m0 6v5"/><rect x="3" y="6" width="4" height="9" rx="1"/><rect x="10" y="12" width="4" height="6" rx="1"/><rect x="17" y="7" width="4" height="6" rx="1"/></svg></a>
+              <a class="button button-primary" href="https://torus.pqsol.xyz/">Bridge PQSOL <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18l-4-4M21 16H3l4 4"/></svg></a>
+              <a class="button" href="https://lattice.pqsol.xyz/">Open Lattice Wallet <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 8V5a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V6"/><path d="M21 12h-5a2 2 0 0 0 0 4h5"/></svg></a>
+              <a class="button" href="https://basis.pqsol.xyz/">Browse markets <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3v3m0 9v5m7-16v8m0 6v3m7-18v4m0 6v5"/><rect x="3" y="6" width="4" height="9" rx="1"/><rect x="10" y="12" width="4" height="6" rx="1"/><rect x="17" y="7" width="4" height="6" rx="1"/></svg></a>
             </div>
           </div>
         </section>
@@ -54,17 +54,17 @@
           <div class="fee-split">
             <div>
               <h3>80% permanent burn</h3>
-              <p>The <a id="homeBurn" href="/network#fees">BurnSink PDA</a> has no withdrawal path.</p>
+              <p>Sent to the <a id="homeBurn" href="https://pqnode.pqsol.xyz/#fees">on-chain burn sink</a> with no withdrawal key.</p>
             </div>
             <div>
               <h3>20% protocol treasury</h3>
-              <p>Track receipts in the <a id="homeTreasury" href="/network#programs">Treasury PDA</a>.</p>
+              <p>Funds stakers and validators via the <a id="homeTreasury" href="https://pqnode.pqsol.xyz/#eco-fee-loop">70 / 27 / 3 fee loop</a>.</p>
             </div>
           </div>
           <div class="fee-total">
             <span>Protocol fee burn split</span>
             <strong>80% / 20%</strong>
-            <div class="burn-sub">Live burned: <b id="statBurned">—</b> · <a href="/network#fees">Check on-chain</a></div>
+            <div class="burn-sub">Live burned: <b id="statBurned">—</b> · <a href="https://pqnode.pqsol.xyz/#fees">Check on-chain</a></div>
           </div>
         </section>
 

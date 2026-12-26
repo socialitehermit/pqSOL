@@ -330,8 +330,155 @@
     }
   }
 
+  function safeImageUrl(url) {
+    if (typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('/')) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
+    } catch {}
+    return '';
+  }
+
+  function tokenAvatarHtml(t) {
+    const isSt = t?.type === 'stPQSOL';
+    const sym = String(t?.symbol || '?').replace(/[^\w$]/g, '');
+    const initials = (sym.slice(0, 2) || 'T').toUpperCase();
+    const imgUrl = safeImageUrl(t?.imageUrl);
+    if (imgUrl) {
+      return `<span class="pqscan-tok-avatar${isSt ? ' is-st' : ''}"><img src="${escapeHtml(imgUrl)}" alt="" loading="lazy" onerror="this.remove();this.parentNode.textContent='${escapeHtml(initials)}'" /></span>`;
+    }
+    return `<span class="pqscan-tok-avatar${isSt ? ' is-st' : ''}">${escapeHtml(initials)}</span>`;
+  }
+
+  function renderTokensTableHtml(tokens) {
+    if (!tokens.length) {
+      return '<div class="empty">No tokens indexed yet.</div>';
+    }
+    return `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th class="num">#</th><th>Token</th><th>Type</th><th>Mint</th><th class="num">Trades</th><th class="num">Volume ($PQSOL)</th><th>Action</th></tr></thead><tbody>${tokens
+      .map((t) => {
+        const isSt = t.type === 'stPQSOL';
+        const mint = String(t.mint || '');
+        const volNum = Number(t.volumeEdge ?? 0);
+        const volText = Number.isFinite(volNum) ? volNum.toLocaleString('en-US', { minimumFractionDigits: volNum > 0 && volNum < 0.01 ? 4 : 2, maximumFractionDigits: volNum < 1 ? 4 : 2 }) : '0.00';
+        const badge = isSt
+          ? '<span class="badge badge-pq">stPQSOL</span>'
+          : '<span class="badge badge-neutral">Token</span>';
+        const actionHref = isSt ? '/stake' : `/coin/${encodeURIComponent(mint)}`;
+        const actionLabel = isSt ? 'Stake ↗' : 'Trade ↗';
+        return `<tr>
+          <td class="num mono muted">${fmt.num(t.rank ?? 0)}</td>
+          <td><div class="pqscan-tok-cell">${tokenAvatarHtml(t)}<div><strong>${escapeHtml(t.symbol || 'Token')}</strong><div class="tiny muted">${escapeHtml(t.name || mint)}</div></div></div></td>
+          <td>${badge}</td>
+          <td>${isValidAddress(mint) ? `${copyPill(mint, { short: true, mono: true })} <a class="tiny" href="${addressLink(mint)}">Explorer ↗</a>` : escapeHtml(mint || '—')}</td>
+          <td class="num mono">${fmt.num(t.tradeCount ?? 0)}</td>
+          <td class="num mono">${escapeHtml(volText)} PQSOL</td>
+          <td><a class="pqscan-app-link${isSt ? ' is-stake' : ''}" href="${actionHref}">${actionLabel}</a></td>
+        </tr>`;
+      })
+      .join('')}</tbody></table></div>`;
+  }
+
+  async function loadTokensPreview(token) {
+    const host = $('pq-tokens-preview');
+    if (!host) return;
+    try {
+      const data = await apiGet('/api/pq/tokens');
+      if (token !== currentToken) return;
+      const all = Array.isArray(data?.tokens) ? data.tokens : [];
+      const top = all.slice(0, 6);
+      host.innerHTML = `
+        <section class="pqscan-section" aria-labelledby="pqTokensPreviewTitle">
+          <div class="pqscan-section-head">
+            <div>
+              <h2 id="pqTokensPreviewTitle">Top Tokens</h2>
+              <p>Liquid staked <code>stPQSOL</code> and indexed SPL tokens ranked by on-chain <code>$PQSOL</code> trading volume.</p>
+            </div>
+            <div class="row">
+              <span class="badge badge-neutral">${fmt.num(data?.count ?? all.length)} tokens</span>
+              <a class="pqscan-app-link" href="/explorer/tokens">View all tokens →</a>
+            </div>
+          </div>
+          ${renderTokensTableHtml(top)}
+        </section>`;
+    } catch {
+      if (token !== currentToken) return;
+      host.innerHTML = `<section class="pqscan-section"><div class="pqscan-section-head"><div><h2>Top Tokens</h2><p>Unable to load <code>/api/pq/tokens</code>.</p></div></div></section>`;
+    }
+  }
+
+  async function renderTokens() {
+    clearTimer();
+    destroyBlockStrip();
+    destroyFirehose();
+    const token = ++currentToken;
+    content.innerHTML = loadingPane('Loading token leaderboard…');
+    try {
+      const data = await apiGet('/api/pq/tokens');
+      if (token !== currentToken) return;
+      const tokens = Array.isArray(data?.tokens) ? data.tokens : [];
+      const totalTrades = tokens.reduce((sum, t) => sum + Number(t.tradeCount ?? 0), 0);
+      const totalVol = tokens.reduce((sum, t) => sum + Number(t.volumeEdge ?? 0), 0);
+      const stCount = tokens.filter((t) => t.type === 'stPQSOL').length;
+      const volText = totalVol.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: totalVol < 1 ? 4 : 2 });
+      content.innerHTML = `
+        <section class="pqscan-section" style="margin-top:0" aria-labelledby="pqTokensTitle">
+          <div class="pqscan-section-head">
+            <div>
+              <h2 id="pqTokensTitle">PQSOL Token Leaderboard</h2>
+              <p>Canonical liquid staking (<code>stPQSOL</code>) and indexed tokens on PQSOL ranked by trade volume.</p>
+            </div>
+            <div class="sol-filters" id="tokFilterBar" role="group" aria-label="Filter tokens">
+              <button type="button" class="sol-filter" data-tok-filter="all" aria-pressed="true">All (${tokens.length})</button>
+              <button type="button" class="sol-filter" data-tok-filter="stPQSOL" aria-pressed="false">stPQSOL (${stCount})</button>
+              <button type="button" class="sol-filter" data-tok-filter="meme" aria-pressed="false">Tokens (${tokens.length - stCount})</button>
+            </div>
+          </div>
+          <div class="pqscan-kpi-grid">
+            <div class="pqscan-kpi">
+              <span>Indexed Tokens</span>
+              <b>${fmt.num(data?.count ?? tokens.length)}</b>
+              <small>Across PQSOL L1</small>
+            </div>
+            <div class="pqscan-kpi">
+              <span>Total Trades</span>
+              <b>${fmt.num(totalTrades)}</b>
+              <small>Cached swaps &amp; trades</small>
+            </div>
+            <div class="pqscan-kpi">
+              <span>Total Volume</span>
+              <b>${escapeHtml(volText)}</b>
+              <small>$PQSOL traded</small>
+            </div>
+            <div class="pqscan-kpi">
+              <span>Liquid Staking</span>
+              <b>${stCount > 0 ? 'stPQSOL Live' : 'Pending'}</b>
+              <small><a href="/stake">Stake on StakePQ →</a></small>
+            </div>
+          </div>
+          <div id="tokLeaderboardBody">${renderTokensTableHtml(tokens)}</div>
+        </section>`;
+
+      const body = $('tokLeaderboardBody');
+      $('tokFilterBar')?.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-tok-filter]');
+        if (!btn || !body) return;
+        const filter = btn.dataset.tokFilter;
+        $('tokFilterBar').querySelectorAll('[data-tok-filter]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+        const filtered = filter === 'all' ? tokens : tokens.filter((t) => (filter === 'stPQSOL' ? t.type === 'stPQSOL' : t.type !== 'stPQSOL'));
+        body.innerHTML = renderTokensTableHtml(filtered);
+      });
+    } catch (err) {
+      if (token !== currentToken) return;
+      content.innerHTML = errorPane(`${escapeHtml(err?.message || 'Unable to load token leaderboard.')} <a href="/explorer">Back to explorer</a>`);
+    }
+  }
+
   function parseRoute() {
     const path = location.pathname.replace(/\/+$/, '') || '/';
+    if (path === '/explorer/tokens') return { view: 'tokens', value: '' };
     let m = /^\/explorer\/block\/(\d{1,12})$/.exec(path);
     if (m) return { view: 'block', value: m[1] };
     m = /^\/explorer\/tx\/([^/]+)$/.exec(path);
@@ -393,12 +540,13 @@
     homeHashScrolled = false;
     const token = ++currentToken;
     const ensureHomeShell = () => {
-      if ($('explorerFirehose') && $('explorerBlockStrip') && $('explorerHomePanels') && $('pq-stats') && $('pq-matrix')) return false;
+      if ($('explorerFirehose') && $('explorerBlockStrip') && $('explorerHomePanels') && $('pq-tokens-preview') && $('pq-stats') && $('pq-matrix')) return false;
       destroyBlockStrip();
       content.innerHTML = `
         <div id="explorerFirehose"></div>
         <div id="explorerBlockStrip"></div>
         <div id="explorerHomePanels"></div>
+        <div id="pq-tokens-preview"><section class="pqscan-section"><div class="loading">Loading top tokens…</div></section></div>
         <div id="pq-stats"><section class="pqscan-section"><div class="loading">Loading program PQ adoption stats…</div></section></div>
         <div id="pq-matrix"><section class="pqscan-section"><div class="loading">Loading PQ protocol replacement matrix…</div></section></div>`;
       const stripHost = $('explorerBlockStrip');
@@ -406,6 +554,7 @@
         activeBlockStrip = Edge.mountBlockStrip(stripHost, { title: 'Live Agave 5 block stream', keep: 12 });
       }
       mountFirehoseBanner(token);
+      loadTokensPreview(token);
       loadProgramStats(token);
       loadProtocolMatrix(token);
       return true;
@@ -1459,16 +1608,62 @@
         <section class="sol-sheet" aria-label="Account activity">
           <div class="sol-tabs-bar">
             <div class="sol-tabs" role="tablist" id="addrTabs">
-              <button type="button" class="sol-tab" role="tab" data-addr-tab="txs" aria-selected="true">Transactions <span class="sol-tab-count">${sigs.length}</span></button>
+              <button type="button" class="sol-tab" role="tab" data-addr-tab="txs" aria-selected="true">All Txs <span class="sol-tab-count">${sigs.length}</span></button>
+              <button type="button" class="sol-tab" role="tab" data-addr-tab="transfers" aria-selected="false">Token Transfers <span class="sol-tab-count" id="addrTransfersCount">—</span></button>
+              <button type="button" class="sol-tab" role="tab" data-addr-tab="defi" aria-selected="false">DeFi Swaps <span class="sol-tab-count" id="addrDefiCount">—</span></button>
               <button type="button" class="sol-tab" role="tab" data-addr-tab="tokens" aria-selected="false">SPL Tokens <span class="sol-tab-count">${tokens.length}</span></button>
             </div>
+            <a class="pqscan-csv-btn" id="addrExportCsv" href="/api/pq/address-activity/${encodeURIComponent(addr)}?format=csv" download="pqsol-activity-${escapeHtml(addr.slice(0, 8))}.csv">Export CSV ↓</a>
           </div>
           <div class="sol-tab-body" id="addrTabPanel"></div>
         </section>`;
 
+      const activityCache = { transfers: null, defi: null };
+      const activityLoading = { transfers: null, defi: null };
+
+      const fetchActivity = async (kind) => {
+        if (activityCache[kind]) return activityCache[kind];
+        if (activityLoading[kind]) return activityLoading[kind];
+        activityLoading[kind] = apiGet(`/api/pq/address-activity/${encodeURIComponent(addr)}?type=${kind}&limit=50`)
+          .then((res) => {
+            const list = Array.isArray(res?.activity) ? res.activity : [];
+            activityCache[kind] = list;
+            const badge = $(kind === 'transfers' ? 'addrTransfersCount' : 'addrDefiCount');
+            if (badge && token === currentToken) badge.textContent = String(res?.count ?? list.length);
+            return list;
+          })
+          .catch(() => {
+            const badge = $(kind === 'transfers' ? 'addrTransfersCount' : 'addrDefiCount');
+            if (badge && token === currentToken) badge.textContent = '0';
+            activityCache[kind] = [];
+            return [];
+          })
+          .finally(() => {
+            activityLoading[kind] = null;
+          });
+        return activityLoading[kind];
+      };
+
+      const sidePillHtml = (sideRaw) => {
+        const s = String(sideRaw || 'swap').toLowerCase();
+        const cls = s === 'buy' ? 'is-buy' : s === 'sell' ? 'is-sell' : 'is-swap';
+        return `<span class="pqscan-side-pill ${cls}">${escapeHtml(s)}</span>`;
+      };
+
+      const formatLamportsOrDash = (val) => {
+        if (val === null || val === undefined || val === '') return '—';
+        try {
+          return `${fmt.lamports(val, { maxFrac: 6 })} PQSOL`;
+        } catch {
+          return `${escapeHtml(String(val))}`;
+        }
+      };
+
       const panel = $('addrTabPanel');
-      const renderAddrTab = (tab) => {
+      let activeAddrTab = 'txs';
+      const renderAddrTab = async (tab) => {
         if (!panel) return;
+        activeAddrTab = tab;
         if (tab === 'txs') {
           if (!sigs.length) {
             panel.innerHTML = '<div class="sol-empty-bar"><span>No transactions recorded for this address.</span></div>';
@@ -1493,6 +1688,70 @@
             .join('')}</tbody></table></div>`;
           return;
         }
+        if (tab === 'transfers') {
+          if (!activityCache.transfers) panel.innerHTML = '<div class="loading" style="padding:18px">Loading parsed token &amp; PQSOL transfers…</div>';
+          const rows = await fetchActivity('transfers');
+          if (token !== currentToken || activeAddrTab !== 'transfers') return;
+          if (!rows.length) {
+            panel.innerHTML = '<div class="sol-empty-bar"><span>No indexed token or transfer activity recorded for this address.</span></div>';
+            return;
+          }
+          panel.innerHTML = `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th>Transaction</th><th>Side</th><th>Mint</th><th class="num">Amount</th><th>Counterparty</th><th class="num">Block</th><th>Age</th></tr></thead><tbody>${rows
+            .map((it) => {
+              const sig = it.signature || '';
+              const stFailed = it.status === 'failed';
+              const mintHtml = it.mint && isValidAddress(it.mint)
+                ? `<a class="mono tiny" href="${addressLink(it.mint)}">${escapeHtml(fmt.shortAddr(it.mint, 5, 5))}</a>`
+                : '<span class="muted tiny">Native</span>';
+              const amtParts = [];
+              if (it.amountEdge !== null && it.amountEdge !== undefined && it.amountEdge !== '') amtParts.push(formatLamportsOrDash(it.amountEdge));
+              if (it.amountToken !== null && it.amountToken !== undefined && it.amountToken !== '') amtParts.push(`${fmt.num(it.amountToken)} units`);
+              const cpHtml = it.counterparty && isValidAddress(it.counterparty)
+                ? `<a class="mono tiny" href="${addressLink(it.counterparty)}">${escapeHtml(fmt.shortAddr(it.counterparty, 5, 5))}</a>${it.counterpartyHandle ? ` <a class="badge badge-pq name-pill" href="/names?q=${encodeURIComponent(it.counterpartyHandle)}">${escapeHtml(it.counterpartyHandle)}</a>` : ''}`
+                : '<span class="muted">—</span>';
+              const pqTag = it.isPostQuantum ? ' <span class="badge badge-pq">V2</span>' : '';
+              return `<tr>
+                <td><i class="sol-status-dot${stFailed ? ' is-err' : ''}"></i>${sig ? `<a class="mono tiny" href="${txLink(sig)}">${escapeHtml(fmt.shortSig(sig, 8, 8))}</a>` : '—'}${pqTag}</td>
+                <td>${sidePillHtml(it.side)}</td>
+                <td>${mintHtml}</td>
+                <td class="num mono tiny">${amtParts.length ? escapeHtml(amtParts.join(' · ')) : '—'}</td>
+                <td>${cpHtml}</td>
+                <td class="num mono tiny">${it.slot ? `<a href="${blockLink(it.slot)}">#${fmt.slot(it.slot)}</a>` : '—'}</td>
+                <td class="tiny muted">${it.blockTime ? fmt.timeAgo(it.blockTime) : '—'}</td>
+              </tr>`;
+            })
+            .join('')}</tbody></table></div>`;
+          return;
+        }
+        if (tab === 'defi') {
+          if (!activityCache.defi) panel.innerHTML = '<div class="loading" style="padding:18px">Loading DeFi swaps…</div>';
+          const rows = await fetchActivity('defi');
+          if (token !== currentToken || activeAddrTab !== 'defi') return;
+          if (!rows.length) {
+            panel.innerHTML = '<div class="sol-empty-bar"><span>No DeFi swap history recorded for this address.</span></div>';
+            return;
+          }
+          panel.innerHTML = `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th>Transaction</th><th>Side</th><th>Mint</th><th class="num">$PQSOL Amount</th><th class="num">Token Amount</th><th class="num">Fee</th><th class="num">Block</th><th>Age</th></tr></thead><tbody>${rows
+            .map((it) => {
+              const sig = it.signature || '';
+              const mintHtml = it.mint && isValidAddress(it.mint)
+                ? `<a class="mono tiny" href="${addressLink(it.mint)}">${escapeHtml(fmt.shortAddr(it.mint, 5, 5))}</a>`
+                : '<span class="muted">—</span>';
+              const tokAmt = it.amountToken !== null && it.amountToken !== undefined && it.amountToken !== '' ? fmt.num(it.amountToken) : '—';
+              return `<tr>
+                <td><i class="sol-status-dot${it.status === 'failed' ? ' is-err' : ''}"></i>${sig ? `<a class="mono tiny" href="${txLink(sig)}">${escapeHtml(fmt.shortSig(sig, 8, 8))}</a>` : '—'}</td>
+                <td>${sidePillHtml(it.side)}</td>
+                <td>${mintHtml}</td>
+                <td class="num mono tiny">${escapeHtml(formatLamportsOrDash(it.amountEdge))}</td>
+                <td class="num mono tiny">${escapeHtml(tokAmt)}</td>
+                <td class="num mono tiny muted">${escapeHtml(formatLamportsOrDash(it.fee))}</td>
+                <td class="num mono tiny">${it.slot ? `<a href="${blockLink(it.slot)}">#${fmt.slot(it.slot)}</a>` : '—'}</td>
+                <td class="tiny muted">${it.blockTime ? fmt.timeAgo(it.blockTime) : '—'}</td>
+              </tr>`;
+            })
+            .join('')}</tbody></table></div>`;
+          return;
+        }
         if (!tokens.length) {
           panel.innerHTML = '<div class="sol-empty-bar"><span>No SPL token balances held by this address.</span></div>';
           return;
@@ -1512,6 +1771,8 @@
         renderAddrTab(btn.dataset.addrTab);
       });
       renderAddrTab('txs');
+      fetchActivity('transfers');
+      fetchActivity('defi');
       if (data.owner === SPL_TOKEN_PROGRAM_ID || data.owner === SPL_TOKEN_2022_PROGRAM_ID || data.isMint === true) {
         loadTokenHolders(addr, token);
       }
@@ -1551,10 +1812,16 @@
             ? 'Transaction Details'
             : route.view === 'address'
               ? 'Account Details'
-              : 'Explorer';
+              : route.view === 'tokens'
+                ? 'Token Leaderboard'
+                : 'Explorer';
     }
     $('explorerSearchError').hidden = true;
-    if (route.view === 'block') {
+    if (route.view === 'tokens') {
+      $('explorerSearchInput').value = '';
+      document.title = 'Tokens · PQScan · PQSOL';
+      await renderTokens();
+    } else if (route.view === 'block') {
       $('explorerSearchInput').value = route.value;
       await renderBlock(route.value);
     } else if (route.view === 'tx') {

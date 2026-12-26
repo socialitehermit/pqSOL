@@ -54,8 +54,8 @@
   let liveState = {
     rpc: window.Edge.rpcUrl(),
     ws: window.Edge.rpcUrl().replace(/^http/i, 'ws'),
-    genesis: 'DcnmpUPf8d6RdqLjJBGfykUMGJLgXpfTjgqp2oHRfm5m',
-    shred: '27408',
+    genesis: 'AeEAq1ohxb3xFWMaiBaQx5fSkk7ptjsNd8w68sLE6Dsa',
+    shred: '58158',
     slot: null,
     entrypoint: 'pqsol.xyz:8201',
     knownValidator: 'CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb',

@@ -18,6 +18,7 @@ import {
   CLAIM_STATUS_ACCOUNT_SIZE,
   DISTRIBUTOR_ACCOUNT_SIZE,
   FLAG_AUTO_WITHDRAW,
+  FLAG_CAN_UPDATE_RATE,
   MAX_CRANK_BOUNTY_LAMPORTS,
   MAX_PROOF_DEPTH,
   NATIVE_MINT,
@@ -27,29 +28,37 @@ import {
   STREAM_STATUS,
   STREAM_TAGS,
   V2_MAX_WIRE_BYTES,
+  VESTED_DISTRIBUTOR_DISC,
+  VESTED_DISTRIBUTOR_SIZE,
   buildAirdropMerkleTree,
   buildBatchCreateStreamInstructions,
   buildCancelStreamInstruction,
   buildClaimAirdropInstruction,
+  buildClaimVestedAirdropInstruction,
   buildClawbackAirdropInstruction,
   buildCrankWithdrawStreamInstruction,
   buildCreateAirdropInstruction,
   buildCreateStreamInstruction,
+  buildCreateVestedAirdropInstruction,
   buildTogglePauseStreamInstruction,
   buildTopupStreamInstruction,
   buildTransferStreamInstruction,
+  buildUpdateStreamRateInstruction,
   buildWithdrawStreamInstruction,
   computeAirdropLeafHash,
   computeCrankBounty,
   computeEndTime,
   computeUnlockedAmount,
+  computeVestedAirdropClaimable,
   computeVestedPct,
   computeWithdrawableAmount,
   createStreamsRouter,
+  decodeAnyDistributorAccount,
   decodeClaimStatus,
   decodeDistributorAccount,
   decodeStreamAccount,
   decodeStreamInstruction,
+  decodeVestedDistributorAccount,
   deriveAirdropPda,
   deriveAirdropVaultAta,
   deriveAirdropVaultPda,
@@ -60,6 +69,7 @@ import {
   encodeClaimStatus,
   encodeDistributorAccount,
   encodeStreamAccount,
+  encodeVestedDistributorAccount,
   findCrankableStreams,
   measureStreamWireSizes,
   verifyAirdropMerkleProof,
@@ -157,9 +167,11 @@ test("StreamAccount binary layout is exact 261 bytes and matches Rust offsets", 
   badDisc[0] = 0x5a;
   assert.throws(() => decodeStreamAccount(badDisc), /discriminator/i);
   assert.throws(() => decodeStreamAccount(raw.subarray(0, 260)), /261/);
-  const badFlags = Buffer.from(raw);
-  badFlags[176] = 128;
-  assert.throws(() => decodeStreamAccount(badFlags), /flag/i);
+  assert.equal(STREAM_FLAGS.ALL, 255);
+  assert.equal(FLAG_CAN_UPDATE_RATE, 128);
+  const allFlagsBuf = Buffer.from(raw);
+  allFlagsBuf[176] = 255;
+  assert.equal(decodeStreamAccount(allFlagsBuf).canUpdateRate, true);
   const badStatus = Buffer.from(raw);
   badStatus[177] = 4;
   assert.throws(() => decodeStreamAccount(badStatus), /status/i);
@@ -552,7 +564,7 @@ test("Express router serves /spec, /address/:addr, /:streamPda, and /build/:acti
 test("FLAG_AUTO_WITHDRAW, CrankWithdrawStream (Tag 9), bounty math, and findCrankableStreams", async () => {
   assert.equal(FLAG_AUTO_WITHDRAW, 64);
   assert.equal(STREAM_FLAGS.AUTO_WITHDRAW, 64);
-  assert.equal(STREAM_FLAGS.ALL, 127);
+  assert.equal(STREAM_FLAGS.ALL, 255);
 
   const programId = Keypair.generate().publicKey;
   const sender = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x41)).address;
@@ -1117,6 +1129,257 @@ test("Express router serves /crankable, /airdrops, /airdrops/:pda, /airdrops/bui
       decodeStreamInstruction(Buffer.from(bCrankJson.instruction.dataBase64, "base64")).tag,
       STREAM_TAGS.CRANK_WITHDRAW_STREAM,
     );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("UpdateStreamRate (Tag 13) and Vested Merkle Airdrops (Tags 14..=15) encode, decode, wire sizes, and routes", async () => {
+  const { buildSignedV2Transaction } = await import("../src/pq.js");
+  assert.equal(FLAG_CAN_UPDATE_RATE, 128);
+  assert.equal(VESTED_DISTRIBUTOR_SIZE, 208);
+  assert.equal(VESTED_DISTRIBUTOR_DISC.toString("ascii"), "PQVDRP01");
+
+  const programId = Keypair.generate().publicKey;
+  const senderKp = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x90));
+  const claimantKp = deriveMlDsa44Keypair(new Uint8Array(32).fill(0x91));
+  const streamPda = deriveStreamPda(programId, senderKp.address, 44n);
+  const distPda = deriveAirdropPda(programId, senderKp.address, 88n);
+  const vDistPda = deriveAirdropPda(programId, senderKp.address, 89n);
+  const mint = Keypair.generate().publicKey;
+
+  // Tag 13: UpdateStreamRate
+  const updateIx = buildUpdateStreamRateInstruction({
+    programId,
+    sender: senderKp.address,
+    streamPda,
+    newAmountPerPeriod: 250n,
+    newPeriodSeconds: 60n,
+  });
+  const d13 = decodeStreamInstruction(updateIx.data);
+  assert.equal(d13.tag, STREAM_TAGS.UPDATE_STREAM_RATE);
+  assert.equal(d13.action, "update-rate");
+  assert.equal(d13.newAmountPerPeriod, 250n);
+  assert.equal(d13.newPeriodSeconds, 60n);
+  const updateTx = buildSignedV2Transaction({
+    feePayer: senderKp.address,
+    recentBlockhash: Buffer.alloc(32, 0x42),
+    instructions: [updateIx],
+    signers: [senderKp],
+  });
+  assert.ok(updateTx.wireBytes.length <= V2_MAX_WIRE_BYTES);
+
+  // VestedDistributorAccount (208 B) roundtrip & computeVestedAirdropClaimable parity
+  const tree = buildAirdropMerkleTree([{ claimant: claimantKp.address, amount: 1000 }]);
+  const vRaw = encodeVestedDistributorAccount({
+    creator: senderKp.address,
+    mint: NATIVE_MINT,
+    distributorId: 89n,
+    merkleRoot: tree.root,
+    maxTotalClaim: 1000n,
+    totalClaimed: 250n,
+    maxNumNodes: 1n,
+    numNodesClaimed: 1n,
+    startTs: 1000n,
+    endTs: 5000n,
+    clawbackTs: 5500n,
+    clawedBack: false,
+    bump: 254,
+    vaultBump: 253,
+    unlockStartTs: 1000n,
+    unlockEndTs: 2000n,
+    unlockCliffBps: 2500,
+  });
+  assert.equal(vRaw.length, 208);
+  const vDecoded = decodeVestedDistributorAccount(vRaw);
+  assert.equal(vDecoded.vested, true);
+  assert.equal(vDecoded.unlockCliffBps, 2500);
+  assert.equal(decodeAnyDistributorAccount(vRaw).vested, true);
+
+  assert.deepEqual(
+    computeVestedAirdropClaimable({ totalAllocation: 1000n, unlockStartTs: 1000n, unlockEndTs: 2000n, unlockCliffBps: 2500, alreadyClaimed: 0n, nowUnix: 999n }),
+    { vestedTotal: 0n, claimable: 0n },
+  );
+  assert.deepEqual(
+    computeVestedAirdropClaimable({ totalAllocation: 1000n, unlockStartTs: 1000n, unlockEndTs: 2000n, unlockCliffBps: 2500, alreadyClaimed: 0n, nowUnix: 1000n }),
+    { vestedTotal: 250n, claimable: 250n },
+  );
+  assert.deepEqual(
+    computeVestedAirdropClaimable({ totalAllocation: 1000n, unlockStartTs: 1000n, unlockEndTs: 2000n, unlockCliffBps: 2500, alreadyClaimed: 250n, nowUnix: 1500n }),
+    { vestedTotal: 625n, claimable: 375n },
+  );
+  assert.deepEqual(
+    computeVestedAirdropClaimable({ totalAllocation: 1000n, unlockStartTs: 1000n, unlockEndTs: 2000n, unlockCliffBps: 2500, alreadyClaimed: 625n, nowUnix: 2000n }),
+    { vestedTotal: 1000n, claimable: 375n },
+  );
+
+  // Tag 14: CreateVestedAirdrop + Tag 15: ClaimVestedAirdrop (16-depth & 20-depth SPL wire sizes)
+  const createVested = buildCreateVestedAirdropInstruction({
+    programId,
+    creator: senderKp.address,
+    mint: NATIVE_MINT,
+    distributorId: 89n,
+    merkleRoot: tree.root,
+    maxTotalClaim: 1000n,
+    maxNumNodes: 1n,
+    startTs: 1000n,
+    endTs: 5000n,
+    clawbackTs: 5500n,
+    unlockStartTs: 1000n,
+    unlockEndTs: 2000n,
+    unlockCliffBps: 2500,
+  });
+  assert.equal(decodeStreamInstruction(createVested.instruction.data).tag, STREAM_TAGS.CREATE_VESTED_AIRDROP);
+  const createVestedTx = buildSignedV2Transaction({
+    feePayer: senderKp.address,
+    recentBlockhash: Buffer.alloc(32, 0x42),
+    instructions: [createVested.instruction],
+    signers: [senderKp],
+  });
+  assert.ok(createVestedTx.wireBytes.length <= V2_MAX_WIRE_BYTES);
+
+  const proof16 = Array.from({ length: 16 }, (_, i) => Buffer.alloc(32, i + 1));
+  const claimVested16 = buildClaimVestedAirdropInstruction({
+    programId,
+    claimant: claimantKp.address,
+    distributorPda: vDistPda,
+    mint,
+    index: 0n,
+    totalAllocation: 1000n,
+    proof: proof16,
+  });
+  assert.equal(decodeStreamInstruction(claimVested16.instruction.data).tag, STREAM_TAGS.CLAIM_VESTED_AIRDROP);
+  const claimVested16Tx = buildSignedV2Transaction({
+    feePayer: claimantKp.address,
+    recentBlockhash: Buffer.alloc(32, 0x42),
+    instructions: [claimVested16.instruction],
+    signers: [claimantKp],
+  });
+  assert.ok(claimVested16Tx.wireBytes.length <= V2_MAX_WIRE_BYTES);
+
+  const proof20 = Array.from({ length: 20 }, (_, i) => Buffer.alloc(32, i + 1));
+  const claimVested20 = buildClaimVestedAirdropInstruction({
+    programId,
+    claimant: claimantKp.address,
+    distributorPda: vDistPda,
+    mint,
+    index: 0n,
+    totalAllocation: 1000n,
+    proof: proof20,
+  });
+  const claimVested20Tx = buildSignedV2Transaction({
+    feePayer: claimantKp.address,
+    recentBlockhash: Buffer.alloc(32, 0x42),
+    instructions: [claimVested20.instruction],
+    signers: [claimantKp],
+  });
+  assert.ok(claimVested20Tx.wireBytes.length <= V2_MAX_WIRE_BYTES);
+
+  console.log(
+    "PQ_ITEM3_WIRE_BYTES",
+    JSON.stringify({
+      v2MaxWireBytes: V2_MAX_WIRE_BYTES,
+      updateStreamRate: updateTx.wireBytes.length,
+      createVestedAirdropNative: createVestedTx.wireBytes.length,
+      claimVested16Spl: claimVested16Tx.wireBytes.length,
+      claimVested20Spl: claimVested20Tx.wireBytes.length,
+    }),
+  );
+
+  // Express routes: list BOTH PQADRP01 + PQVDRP01, GET /:pda, POST update-rate / create-vested / claim-vested
+  const instantRaw = encodeDistributorAccount({
+    creator: senderKp.address,
+    mint: NATIVE_MINT,
+    distributorId: 88n,
+    merkleRoot: tree.root,
+    maxTotalClaim: 500n,
+    totalClaimed: 0n,
+    maxNumNodes: 1n,
+    numNodesClaimed: 0n,
+    startTs: 1000n,
+    endTs: 2000n,
+    clawbackTs: 2500n,
+    clawedBack: false,
+    bump: 254,
+    vaultBump: 253,
+  });
+  const mockRpc = {
+    async getAccountInfo(pk) {
+      if (pk.equals(vDistPda)) return { owner: programId, data: vRaw, lamports: 1_000_000 };
+      if (pk.equals(distPda)) return { owner: programId, data: instantRaw, lamports: 1_000_000 };
+      return null;
+    },
+    async getProgramAccounts(_pid, opts) {
+      const ds = opts.filters.find((f) => f.dataSize)?.dataSize;
+      if (ds === 184) return [{ pubkey: distPda, account: { owner: programId, data: instantRaw } }];
+      if (ds === 208) return [{ pubkey: vDistPda, account: { owner: programId, data: vRaw } }];
+      return [];
+    },
+  };
+  const app = express();
+  app.use(express.json());
+  app.use(createStreamsRouter({ rpc: mockRpc, programId: programId.toBase58(), now: () => 1500 * 1000 }));
+  app.use((err, _req, res, _next) => {
+    res.status(err.status || 500).json({ error: err.message });
+  });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const list = await (await fetch(`${base}/api/streams/airdrops`)).json();
+    assert.equal(list.count, 2);
+    const byPda = new Map(list.airdrops.map((a) => [a.distributorPda, a]));
+    assert.equal(byPda.get(distPda.toBase58()).vested, false);
+    assert.equal(byPda.get(vDistPda.toBase58()).vested, true);
+    assert.equal(byPda.get(vDistPda.toBase58()).unlockCliffBps, 2500);
+
+    const oneVested = await (await fetch(`${base}/api/streams/airdrops/${vDistPda.toBase58()}`)).json();
+    assert.equal(oneVested.vested, true);
+    assert.equal(oneVested.unlockStartTs, 1000);
+    assert.equal(oneVested.unlockEndTs, 2000);
+
+    const rRate = await fetch(`${base}/api/streams/build/update-rate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sender: senderKp.address.toBase58(), streamPda: streamPda.toBase58(), newAmountPerPeriod: "250", newPeriodSeconds: "60" }),
+    });
+    assert.equal(rRate.status, 200);
+    assert.equal((await rRate.json()).action, "update-rate");
+
+    const rCV = await fetch(`${base}/api/streams/airdrops/build/create-vested`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        creator: senderKp.address.toBase58(),
+        distributorId: "89",
+        merkleRoot: tree.rootHex,
+        maxTotalClaim: "1000",
+        maxNumNodes: "1",
+        startTs: "1000",
+        endTs: "5000",
+        clawbackTs: "5500",
+        unlockStartTs: "1000",
+        unlockEndTs: "2000",
+        unlockCliffBps: 2500,
+      }),
+    });
+    assert.equal(rCV.status, 200);
+    assert.equal((await rCV.json()).action, "create-vested");
+
+    const rClV = await fetch(`${base}/api/streams/airdrops/build/claim-vested`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        claimant: claimantKp.address.toBase58(),
+        distributorPda: vDistPda.toBase58(),
+        index: "0",
+        totalAllocation: "1000",
+        proof: tree.proofs[0].proofHex,
+      }),
+    });
+    assert.equal(rClV.status, 200);
+    assert.equal((await rClV.json()).action, "claim-vested");
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

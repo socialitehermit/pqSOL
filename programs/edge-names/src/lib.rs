@@ -24,6 +24,10 @@
 //!  14 MakeOffer        [14, name_len:u8, name[name_len], price_lamports:u64, expires_at:i64]
 //!  15 CancelOffer      [15, name_len:u8, name[name_len]]
 //!  16 AcceptOffer      [16, name_len:u8, name[name_len], min_price_lamports:u64]
+//!  17 BurnName         [17, name_len:u8, name[name_len]]
+//!  18 TransferSubdomain [18, parent_len:u8, parent, sub_len:u8, sub, new_owner:32]
+//!  19 DeleteSubdomain  [19, parent_len:u8, parent, sub_len:u8, sub]
+//!  20 VerifyRecordRoa  [20, record_type:u8]
 //!
 //! SIMD-0759 V2 ML-DSA-44 signers are valid System-owned PDAs that lie off the
 //! Ed25519 curve. This program therefore never checks `is_on_curve` on any
@@ -52,8 +56,8 @@ use state::{
     DOMAIN_KIND_SUB, LISTING_SEED, LISTING_SIZE, MARKETPLACE_FEE_BPS, MAX_NAME_LEN,
     MAX_RECORD_VALUE_LEN, MIN_LISTING_PRICE_LAMPORTS, NAME_SEED, OFFER_ESCROW_SEED, OFFER_SEED,
     OFFER_SIZE, PROFILE_RECORD_SEED, PROFILE_RECORD_SIZE, RECORD_DISC, RECORD_SIZE,
-    RECORD_TYPE_COUNT, REVERSE_SEED, REVERSE_SIZE, SHORT_NAME_MAX_LEN, SUB_DISC, SUB_SEED,
-    SUB_SIZE,
+    RECORD_TYPE_COUNT, RECORD_TYPE_PQSOL, RECORD_TYPE_SOL, REVERSE_SEED, REVERSE_SIZE,
+    ROA_UNVERIFIED, ROA_VERIFIED, SHORT_NAME_MAX_LEN, SUB_DISC, SUB_SEED, SUB_SIZE,
 };
 
 pub const TAG_INIT_CONFIG: u8 = 0;
@@ -73,6 +77,10 @@ pub const TAG_BUY_LISTED_NAME: u8 = 13;
 pub const TAG_MAKE_OFFER: u8 = 14;
 pub const TAG_CANCEL_OFFER: u8 = 15;
 pub const TAG_ACCEPT_OFFER: u8 = 16;
+pub const TAG_BURN_NAME: u8 = 17;
+pub const TAG_TRANSFER_SUBDOMAIN: u8 = 18;
+pub const TAG_DELETE_SUBDOMAIN: u8 = 19;
+pub const TAG_VERIFY_RECORD_ROA: u8 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -104,6 +112,8 @@ pub enum EdgeNamesError {
     InvalidExpiry = 6324,
     StaleListing = 6325,
     InsufficientEscrow = 6326,
+    ListingActive = 6327,
+    RoaMismatch = 6328,
 }
 
 impl From<EdgeNamesError> for ProgramError {
@@ -140,6 +150,10 @@ pub fn process_instruction(
         TAG_MAKE_OFFER => make_offer(program_id, accounts, rest),
         TAG_CANCEL_OFFER => cancel_offer(program_id, accounts, rest),
         TAG_ACCEPT_OFFER => accept_offer(program_id, accounts, rest),
+        TAG_BURN_NAME => burn_name(program_id, accounts, rest),
+        TAG_TRANSFER_SUBDOMAIN => transfer_subdomain(program_id, accounts, rest),
+        TAG_DELETE_SUBDOMAIN => delete_subdomain(program_id, accounts, rest),
+        TAG_VERIFY_RECORD_ROA => verify_record_roa(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -577,6 +591,93 @@ pub fn parse_delete_record(d: &[u8]) -> Result<u8, ProgramError> {
     let record_type = d[0];
     validate_record_type(record_type)?;
     Ok(record_type)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransferSubdomainArgs {
+    pub parent: NameArgs,
+    pub sub: NameArgs,
+    pub new_owner: [u8; 32],
+}
+
+pub fn parse_transfer_subdomain(d: &[u8]) -> Result<TransferSubdomainArgs, ProgramError> {
+    if d.is_empty() {
+        return Err(EdgeNamesError::InvalidInstruction.into());
+    }
+    let parent_len = d[0] as usize;
+    if parent_len > MAX_NAME_LEN {
+        return Err(EdgeNamesError::InvalidName.into());
+    }
+    let sub_len_off = 1 + parent_len;
+    if d.len() <= sub_len_off {
+        return Err(EdgeNamesError::InvalidInstruction.into());
+    }
+    let sub_len = d[sub_len_off] as usize;
+    if sub_len > MAX_NAME_LEN {
+        return Err(EdgeNamesError::InvalidName.into());
+    }
+    let expected = sub_len_off + 1 + sub_len + 32;
+    if d.len() != expected {
+        return Err(EdgeNamesError::InvalidInstruction.into());
+    }
+    let parent = parse_name_args(&d[..sub_len_off])?;
+    let sub = parse_name_args(&d[sub_len_off..sub_len_off + 1 + sub_len])?;
+    let owner_off = sub_len_off + 1 + sub_len;
+    let new_owner: [u8; 32] = d[owner_off..expected].try_into().unwrap();
+    Ok(TransferSubdomainArgs {
+        parent,
+        sub,
+        new_owner,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeleteSubdomainArgs {
+    pub parent: NameArgs,
+    pub sub: NameArgs,
+}
+
+pub fn parse_delete_subdomain(d: &[u8]) -> Result<DeleteSubdomainArgs, ProgramError> {
+    if d.is_empty() {
+        return Err(EdgeNamesError::InvalidInstruction.into());
+    }
+    let parent_len = d[0] as usize;
+    if parent_len > MAX_NAME_LEN {
+        return Err(EdgeNamesError::InvalidName.into());
+    }
+    let sub_len_off = 1 + parent_len;
+    if d.len() <= sub_len_off {
+        return Err(EdgeNamesError::InvalidInstruction.into());
+    }
+    let sub_len = d[sub_len_off] as usize;
+    if sub_len > MAX_NAME_LEN {
+        return Err(EdgeNamesError::InvalidName.into());
+    }
+    let expected = sub_len_off + 1 + sub_len;
+    if d.len() != expected {
+        return Err(EdgeNamesError::InvalidInstruction.into());
+    }
+    let parent = parse_name_args(&d[..sub_len_off])?;
+    let sub = parse_name_args(&d[sub_len_off..expected])?;
+    Ok(DeleteSubdomainArgs { parent, sub })
+}
+
+pub fn is_address_record_type(record_type: u8) -> bool {
+    record_type == RECORD_TYPE_PQSOL || record_type == RECORD_TYPE_SOL
+}
+
+/// Checks whether a stored `ProfileRecord` value matches `target` as either
+/// 32 raw bytes or an exact base58-encoded UTF-8 pubkey string.
+pub fn record_value_matches_pubkey(val: &[u8], target: &Pubkey) -> bool {
+    if val.len() == 32 && val == target.as_ref() {
+        return true;
+    }
+    if let Ok(text) = core::str::from_utf8(val) {
+        if let Ok(pk) = text.parse::<Pubkey>() {
+            return pk == *target;
+        }
+    }
+    false
 }
 
 /// Authorizes a subdomain update if the signer is either the subdomain owner
@@ -1428,6 +1529,7 @@ fn set_record(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> Pro
         val_len: args.val_len,
         val: args.val,
         bump: rec_bump,
+        roa_verified: ROA_UNVERIFIED,
     };
     rec.pack(&mut record_ai.data.borrow_mut())?;
 
@@ -1978,6 +2080,179 @@ fn accept_offer(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> P
 }
 
 // ---------------------------------------------------------------------------
+// 17 - BurnName
+// ---------------------------------------------------------------------------
+
+fn burn_name(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramResult {
+    let name_args = parse_name_only(rest)?;
+
+    let owner = account(accounts, 0)?;
+    let config_ai = account(accounts, 1)?;
+    let record_ai = account(accounts, 2)?;
+    let listing_ai = account(accounts, 3)?;
+
+    if !owner.is_signer {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+
+    let mut cfg = load_config(program_id, config_ai)?;
+    let name = name_args.name_bytes();
+    let record = load_record(program_id, record_ai, name)?;
+    if record.owner != *owner.key {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+
+    let (expected_listing, _) = name_listing_pda(program_id, record_ai.key);
+    if listing_ai.key != &expected_listing {
+        return Err(EdgeNamesError::BadPda.into());
+    }
+    if listing_ai.owner != &system_program::ID || !listing_ai.data_is_empty() {
+        return Err(EdgeNamesError::ListingActive.into());
+    }
+
+    cfg.total_registered = cfg.total_registered.saturating_sub(1);
+    write_config(config_ai, &cfg)?;
+
+    close_program_account(record_ai, owner)?;
+
+    let name_str = core::str::from_utf8(name).map_err(|_| EdgeNamesError::InvalidName)?;
+    solana_program::msg!("PQ_NAME_BURN:{}:{}", name_str, owner.key);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 18 - TransferSubdomain
+// ---------------------------------------------------------------------------
+
+fn transfer_subdomain(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_transfer_subdomain(rest)?;
+    let new_owner = Pubkey::new_from_array(args.new_owner);
+    validate_new_owner(&new_owner)?;
+
+    let signer = account(accounts, 0)?;
+    let parent_record_ai = account(accounts, 1)?;
+    let subdomain_ai = account(accounts, 2)?;
+
+    if !signer.is_signer {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+
+    let parent = args.parent.name_bytes();
+    let sub = args.sub.name_bytes();
+    let parent_rec = load_record(program_id, parent_record_ai, parent)?;
+    let mut sub_rec = load_subdomain(program_id, subdomain_ai, parent_record_ai.key, sub)?;
+    authorize_subdomain_update(signer.key, &sub_rec.owner, &parent_rec.owner)?;
+
+    let old_owner = sub_rec.owner;
+    sub_rec.owner = new_owner;
+    write_subdomain(subdomain_ai, &sub_rec)?;
+
+    let parent_str = core::str::from_utf8(parent).map_err(|_| EdgeNamesError::InvalidName)?;
+    let sub_str = core::str::from_utf8(sub).map_err(|_| EdgeNamesError::InvalidName)?;
+    solana_program::msg!(
+        "PQ_SUB_XFER:{}.{}:{}:{}",
+        sub_str,
+        parent_str,
+        old_owner,
+        new_owner
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 19 - DeleteSubdomain
+// ---------------------------------------------------------------------------
+
+fn delete_subdomain(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_delete_subdomain(rest)?;
+
+    let signer = account(accounts, 0)?;
+    let parent_record_ai = account(accounts, 1)?;
+    let subdomain_ai = account(accounts, 2)?;
+
+    if !signer.is_signer {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+
+    let parent = args.parent.name_bytes();
+    let sub = args.sub.name_bytes();
+    let parent_rec = load_record(program_id, parent_record_ai, parent)?;
+    let sub_rec = load_subdomain(program_id, subdomain_ai, parent_record_ai.key, sub)?;
+    authorize_subdomain_update(signer.key, &sub_rec.owner, &parent_rec.owner)?;
+
+    close_program_account(subdomain_ai, signer)?;
+
+    let parent_str = core::str::from_utf8(parent).map_err(|_| EdgeNamesError::InvalidName)?;
+    let sub_str = core::str::from_utf8(sub).map_err(|_| EdgeNamesError::InvalidName)?;
+    solana_program::msg!("PQ_SUB_DEL:{}.{}:{}", sub_str, parent_str, signer.key);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 20 - VerifyRecordRoa
+// ---------------------------------------------------------------------------
+
+fn verify_record_roa(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let record_type = parse_delete_record(rest)?;
+    if !is_address_record_type(record_type) {
+        return Err(EdgeNamesError::BadRecordType.into());
+    }
+
+    let target_signer = account(accounts, 0)?;
+    let domain_ai = account(accounts, 1)?;
+    let record_ai = account(accounts, 2)?;
+
+    if !target_signer.is_signer {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+
+    // Confirm domain_ai is a canonical PQNAME02 root or PQSUB001 subdomain PDA.
+    let _domain_owner = load_domain_owner(program_id, domain_ai, None)?;
+
+    let (expected_rec, rec_bump) = profile_record_pda(program_id, domain_ai.key, record_type);
+    if record_ai.key != &expected_rec {
+        return Err(EdgeNamesError::BadPda.into());
+    }
+    if record_ai.owner != program_id {
+        return Err(EdgeNamesError::BadProfileRecord.into());
+    }
+
+    let mut existing = ProfileRecord::unpack(&record_ai.data.borrow())?;
+    if existing.domain_pda != *domain_ai.key
+        || existing.record_type != record_type
+        || existing.bump != rec_bump
+    {
+        return Err(EdgeNamesError::BadProfileRecord.into());
+    }
+    if !record_value_matches_pubkey(existing.value_bytes(), target_signer.key) {
+        return Err(EdgeNamesError::RoaMismatch.into());
+    }
+
+    existing.roa_verified = ROA_VERIFIED;
+    existing.pack(&mut record_ai.data.borrow_mut())?;
+
+    solana_program::msg!(
+        "PQ_RECORD_ROA_VERIFIED:{}:{}:{}",
+        domain_ai.key,
+        record_type,
+        target_signer.key
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
 
@@ -2485,7 +2760,7 @@ mod tests {
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(
-            process_instruction(&pid, &[], &[17u8]),
+            process_instruction(&pid, &[], &[21u8]),
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(
@@ -2624,6 +2899,7 @@ mod tests {
             val_len: val.len() as u8,
             val: padded,
             bump,
+            roa_verified: ROA_UNVERIFIED,
         };
         let mut buf = vec![0u8; PROFILE_RECORD_SIZE];
         rec.pack(&mut buf).unwrap();
@@ -2856,6 +3132,7 @@ mod tests {
                 val_len: val.len() as u8,
                 val: padded,
                 bump,
+                roa_verified: ROA_UNVERIFIED,
             };
             let mut buf = vec![0xffu8; PROFILE_RECORD_SIZE];
             rec.pack(&mut buf).unwrap();
@@ -2883,6 +3160,7 @@ mod tests {
             val_len: 3,
             val: padded,
             bump: 255,
+            roa_verified: ROA_UNVERIFIED,
         };
         base.pack(&mut bad_buf).unwrap();
         let mut bad_rt = bad_buf.clone();
@@ -3866,5 +4144,265 @@ mod tests {
         assert_eq!(sold.updated_at, 1_750_000_123);
         let cfg_after = NamesConfig::unpack(&cfg_acc.data_buf[8..]).unwrap();
         assert_eq!(cfg_after.total_burned, 80_000_000);
+    }
+
+    // ---- Item 4: BurnName, TransferSubdomain, DeleteSubdomain, VerifyRecordRoa (Tags 17..=20) ----
+
+    #[test]
+    fn burn_name_blocked_while_listed_and_reclaims_rent_when_unlisted() {
+        let pid = program_id();
+        let authority = off_curve_pda(b"bn-auth");
+        let burn_sink = off_curve_pda(b"bn-burn");
+        let treasury = off_curve_pda(b"bn-treasury");
+        let owner = off_curve_pda(b"bn-owner");
+        let attacker = off_curve_pda(b"bn-atk");
+        let sys_id = system_program::ID;
+        let rec_rent = 1_800_000u64;
+
+        let (cfg_key, cfg_data) = make_config_bytes(&pid, authority, burn_sink, treasury, 8000, 0);
+        let (name_key, name_data) = make_root_record_bytes(&pid, b"alice", owner, owner);
+        let (lst_key, lst_data) = make_listing_bytes(&pid, &name_key, owner, 2_000_000_000, 0);
+
+        let mut owner_acc = TestAccount::new(owner, sys_id, 500_000, &[], true, true, false);
+        let mut atk_acc = TestAccount::new(attacker, sys_id, 500_000, &[], true, true, false);
+        let mut cfg_acc = TestAccount::new(cfg_key, pid, 2_000_000, &cfg_data, false, true, false);
+        let mut rec_acc = TestAccount::new(name_key, pid, rec_rent, &name_data, false, true, false);
+        let mut active_lst_acc = TestAccount::new(lst_key, pid, 1_614_720, &lst_data, false, false, false);
+        let mut empty_lst_acc = TestAccount::new(lst_key, sys_id, 0, &[], false, false, false);
+
+        // Unauthorized rejected.
+        {
+            let accts = vec![
+                atk_acc.as_account_info(),
+                cfg_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                empty_lst_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &name_only_ix(TAG_BURN_NAME, b"alice")),
+                Err(EdgeNamesError::Unauthorized.into())
+            );
+        }
+
+        // Burn blocked while active listing exists.
+        {
+            let accts = vec![
+                owner_acc.as_account_info(),
+                cfg_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                active_lst_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &name_only_ix(TAG_BURN_NAME, b"alice")),
+                Err(EdgeNamesError::ListingActive.into())
+            );
+        }
+        assert_eq!(rec_acc.lamports, rec_rent);
+
+        // Burn succeeds when listing is closed, decrements total_registered, and reclaims 100% rent.
+        {
+            let accts = vec![
+                owner_acc.as_account_info(),
+                cfg_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                empty_lst_acc.as_account_info(),
+            ];
+            process_instruction(&pid, &accts, &name_only_ix(TAG_BURN_NAME, b"alice")).unwrap();
+            assert_eq!(accts[2].lamports(), 0);
+            assert_eq!(accts[2].data_len(), 0);
+            assert_eq!(accts[2].owner, &system_program::ID);
+        }
+        assert_eq!(rec_acc.lamports, 0);
+        assert_eq!(rec_acc.owner, system_program::ID);
+        assert_eq!(rec_acc.data_len_header(), 0);
+        assert_eq!(owner_acc.lamports, 500_000 + rec_rent);
+        let cfg_after = NamesConfig::unpack(&cfg_acc.data_buf[8..]).unwrap();
+        assert_eq!(cfg_after.total_registered, 0);
+    }
+
+    #[test]
+    fn transfer_and_delete_subdomain_enforce_sub_or_parent_auth_and_reclaim_rent() {
+        let pid = program_id();
+        let parent_owner = off_curve_pda(b"tsd-parent");
+        let sub_owner = off_curve_pda(b"tsd-sub");
+        let new_owner = off_curve_pda(b"tsd-new");
+        let attacker = off_curve_pda(b"tsd-atk");
+        let sys_id = system_program::ID;
+        let sub_rent = 2_144_640u64;
+
+        let (parent_key, parent_data) = make_root_record_bytes(&pid, b"alice", parent_owner, parent_owner);
+        let (sub_key, sub_data) = make_sub_record_bytes(&pid, &parent_key, b"pay", sub_owner, sub_owner);
+
+        let mut parent_owner_acc = TestAccount::new(parent_owner, sys_id, 500_000, &[], true, true, false);
+        let mut sub_owner_acc = TestAccount::new(sub_owner, sys_id, 500_000, &[], true, true, false);
+        let mut atk_acc = TestAccount::new(attacker, sys_id, 500_000, &[], true, true, false);
+        let mut parent_acc = TestAccount::new(parent_key, pid, 1_800_000, &parent_data, false, false, false);
+        let mut sub_acc = TestAccount::new(sub_key, pid, sub_rent, &sub_data, false, true, false);
+
+        let mut xfer_ix = vec![TAG_TRANSFER_SUBDOMAIN, 5];
+        xfer_ix.extend_from_slice(b"alice");
+        xfer_ix.push(3);
+        xfer_ix.extend_from_slice(b"pay");
+        xfer_ix.extend_from_slice(new_owner.as_ref());
+
+        // Default new_owner rejected.
+        let mut bad_xfer = vec![TAG_TRANSFER_SUBDOMAIN, 5];
+        bad_xfer.extend_from_slice(b"alice");
+        bad_xfer.push(3);
+        bad_xfer.extend_from_slice(b"pay");
+        bad_xfer.extend_from_slice(Pubkey::default().as_ref());
+        assert_eq!(process_instruction(&pid, &[], &bad_xfer), Err(EdgeNamesError::InvalidArgument.into()));
+
+        // Attacker blocked on transfer.
+        {
+            let accts = vec![
+                atk_acc.as_account_info(),
+                parent_acc.as_account_info(),
+                sub_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &xfer_ix),
+                Err(EdgeNamesError::Unauthorized.into())
+            );
+        }
+
+        // Subdomain owner transfers ownership cleanly.
+        {
+            let accts = vec![
+                sub_owner_acc.as_account_info(),
+                parent_acc.as_account_info(),
+                sub_acc.as_account_info(),
+            ];
+            process_instruction(&pid, &accts, &xfer_ix).unwrap();
+        }
+        assert_eq!(SubdomainRecord::unpack(&sub_acc.data_buf[8..]).unwrap().owner, new_owner);
+
+        // Old sub owner blocked after transfer.
+        let mut del_ix = vec![TAG_DELETE_SUBDOMAIN, 5];
+        del_ix.extend_from_slice(b"alice");
+        del_ix.push(3);
+        del_ix.extend_from_slice(b"pay");
+        {
+            let accts = vec![
+                sub_owner_acc.as_account_info(),
+                parent_acc.as_account_info(),
+                sub_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &del_ix),
+                Err(EdgeNamesError::Unauthorized.into())
+            );
+        }
+
+        // Parent owner deletes subdomain and reclaims 100% rent.
+        {
+            let accts = vec![
+                parent_owner_acc.as_account_info(),
+                parent_acc.as_account_info(),
+                sub_acc.as_account_info(),
+            ];
+            process_instruction(&pid, &accts, &del_ix).unwrap();
+            assert_eq!(accts[2].lamports(), 0);
+            assert_eq!(accts[2].data_len(), 0);
+            assert_eq!(accts[2].owner, &system_program::ID);
+        }
+        assert_eq!(sub_acc.lamports, 0);
+        assert_eq!(sub_acc.owner, system_program::ID);
+        assert_eq!(sub_acc.data_len_header(), 0);
+        assert_eq!(parent_owner_acc.lamports, 500_000 + sub_rent);
+    }
+
+    #[test]
+    fn verify_record_roa_accepts_match_rejects_mismatch_and_resets_on_set_record() {
+        install_test_clock();
+        let pid = program_id();
+        let owner = off_curve_pda(b"roa-owner");
+        let target = off_curve_pda(b"roa-target");
+        let wrong = off_curve_pda(b"roa-wrong");
+        let sys_id = system_program::ID;
+
+        let target_b58 = target.to_string();
+        let (root_key, root_data) = make_root_record_bytes(&pid, b"alice", owner, owner);
+        let (rec_key, rec_data) = make_profile_record_bytes(&pid, &root_key, RECORD_TYPE_PQSOL, target_b58.as_bytes());
+        let (url_key, url_data) = make_profile_record_bytes(&pid, &root_key, 2, b"https://alice.pq");
+
+        let mut owner_acc = TestAccount::new(owner, sys_id, 5_000_000, &[], true, true, false);
+        let mut target_acc = TestAccount::new(target, sys_id, 1_000_000, &[], true, false, false);
+        let mut target_unsigned = TestAccount::new(target, sys_id, 1_000_000, &[], false, false, false);
+        let mut wrong_acc = TestAccount::new(wrong, sys_id, 1_000_000, &[], true, false, false);
+        let mut root_acc = TestAccount::new(root_key, pid, 1_800_000, &root_data, false, false, false);
+        let mut rec_acc = TestAccount::new(rec_key, pid, 2_394_240, &rec_data, false, true, false);
+        let mut url_acc = TestAccount::new(url_key, pid, 2_394_240, &url_data, false, true, false);
+        let mut sys_acc = TestAccount::new(sys_id, sys_id, 1, &[], false, false, true);
+
+        // Non-address record type rejected.
+        {
+            let accts = vec![
+                target_acc.as_account_info(),
+                root_acc.as_account_info(),
+                url_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &[TAG_VERIFY_RECORD_ROA, 2]),
+                Err(EdgeNamesError::BadRecordType.into())
+            );
+        }
+
+        // Unsigned target rejected.
+        {
+            let accts = vec![
+                target_unsigned.as_account_info(),
+                root_acc.as_account_info(),
+                rec_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &[TAG_VERIFY_RECORD_ROA, RECORD_TYPE_PQSOL]),
+                Err(EdgeNamesError::Unauthorized.into())
+            );
+        }
+
+        // Wrong signer rejected.
+        {
+            let accts = vec![
+                wrong_acc.as_account_info(),
+                root_acc.as_account_info(),
+                rec_acc.as_account_info(),
+            ];
+            assert_eq!(
+                process_instruction(&pid, &accts, &[TAG_VERIFY_RECORD_ROA, RECORD_TYPE_PQSOL]),
+                Err(EdgeNamesError::RoaMismatch.into())
+            );
+        }
+        assert!(!ProfileRecord::unpack(&rec_acc.data_buf[8..]).unwrap().is_roa_verified());
+
+        // Matching signer stamps roa_verified = 1.
+        {
+            let accts = vec![
+                target_acc.as_account_info(),
+                root_acc.as_account_info(),
+                rec_acc.as_account_info(),
+            ];
+            process_instruction(&pid, &accts, &[TAG_VERIFY_RECORD_ROA, RECORD_TYPE_PQSOL]).unwrap();
+        }
+        let verified = ProfileRecord::unpack(&rec_acc.data_buf[8..]).unwrap();
+        assert!(verified.is_roa_verified());
+        assert_eq!(rec_acc.data_buf[8 + 211], ROA_VERIFIED);
+
+        // Overwriting via SetRecord (Tag 8) automatically resets roa_verified = 0!
+        let new_b58 = wrong.to_string();
+        let overwrite_ix = set_record_ix_data(DOMAIN_KIND_ROOT, RECORD_TYPE_PQSOL, new_b58.as_bytes());
+        {
+            let accts = vec![
+                owner_acc.as_account_info(),
+                root_acc.as_account_info(),
+                rec_acc.as_account_info(),
+                sys_acc.as_account_info(),
+            ];
+            process_instruction(&pid, &accts, &overwrite_ix).unwrap();
+        }
+        let after_overwrite = ProfileRecord::unpack(&rec_acc.data_buf[8..]).unwrap();
+        assert!(!after_overwrite.is_roa_verified());
+        assert_eq!(rec_acc.data_buf[8 + 211], ROA_UNVERIFIED);
+        assert_eq!(after_overwrite.value_bytes(), new_b58.as_bytes());
     }
 }

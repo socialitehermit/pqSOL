@@ -22,8 +22,8 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@400;500;600;700&display=swap" />
     <link rel="stylesheet" href="/fonts.css?v=20261226l" />
-    <link rel="stylesheet" href="/style.css?v=20261226o" />
-    <link rel="stylesheet" href="/apps-redesign.css?v=20261226t" />
+    <link rel="stylesheet" href="/style.css?v=20261226w" />
+    <link rel="stylesheet" href="/apps-redesign.css?v=20261226y" />
     <style>
       body.app-latch .sablier-nav button {
         width: 100%;
@@ -258,10 +258,10 @@
         }
       }
     </style>
-    <script defer src="/shared.js?v=20261226w"></script>
+    <script defer src="/shared.js?v=20261226y"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226w"></script>
-    <script defer src="/schedules.js?v=20261226w"></script>
+    <script defer src="/wallet-core.js?v=20261226y"></script>
+    <script defer src="/schedules.js?v=20261226y"></script>
   </head>
   <body class="page-schedules app-standalone app-product app-latch">
     <div class="site">
@@ -482,7 +482,7 @@
                     </section>
                     <section class="panel-card">
                       <div class="between"><h2>How Latch settles</h2></div>
-                      <p class="body">Each schedule is a 188-byte <code>EscrowAccount</code> PDA owned by <code>edge-escrow</code>. Locked lamports sit in a separate system-owned vault PDA, so the recorded amount stays exact.</p>
+                      <p class="body">Each schedule locks your PQSOL inside its own on-chain escrow account until your chosen date, block, or balance condition is met.</p>
                       <div class="facts">
                         <div>Account discriminator <b class="mono">EDGESC01</b></div>
                         <div>Conditions <b>Timestamp · Slot · Recipient balance</b></div>
@@ -614,6 +614,7 @@
                         <label class="latch-flag-item"><input type="checkbox" id="flagPausable" checked /><span>Pausable by sender</span></label>
                         <label class="latch-flag-item"><input type="checkbox" id="flagCanTopup" checked /><span>Allow top-ups</span></label>
                         <label class="latch-flag-item"><input type="checkbox" id="flagAutoWithdraw" checked /><span>Auto-Withdraw Cranker (0.1% bounty)</span></label>
+                        <label class="latch-flag-item"><input type="checkbox" id="flagCanUpdateRate" /><span>Allow rate updates</span></label>
                       </div>
                     </div>
 
@@ -794,6 +795,21 @@
                         <input id="airdropClawbackTs" type="datetime-local" />
                       </label>
                     </div>
+                    <label class="latch-flag-item">
+                      <input type="checkbox" id="airdropVestedToggle" />
+                      <span>Vested / Cliffed Airdrop (<code>PQVDRP01</code>)</span>
+                    </label>
+                    <div id="airdropVestedFields" class="field-row-3" hidden>
+                      <label class="field">Unlock start
+                        <input id="airdropUnlockStart" type="datetime-local" />
+                      </label>
+                      <label class="field">Unlock end
+                        <input id="airdropUnlockEnd" type="datetime-local" />
+                      </label>
+                      <label class="field">Cliff BPS (0–10000)
+                        <input id="airdropCliffBps" type="number" min="0" max="10000" step="100" value="0" />
+                      </label>
+                    </div>
                     <label class="field">Recipients CSV (<code>address,amount</code>)
                       <textarea id="airdropCsv" class="mono-csv" placeholder="Address111111111111111111111111111111111111,10&#10;Address222222222222222222222222222222222222,25.5"></textarea>
                     </label>
@@ -816,6 +832,7 @@
                     <label class="field">Distributor PDA
                       <input id="claimDistributorPda" autocomplete="off" spellcheck="false" placeholder="Base58 distributor PDA" />
                     </label>
+                    <div id="claimDeepLinkBanner" class="panel" hidden></div>
                     <label class="field">Claimant address (defaults to connected wallet)
                       <input id="claimAddress" autocomplete="off" spellcheck="false" placeholder="Connected wallet address" />
                     </label>

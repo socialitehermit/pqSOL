@@ -4,11 +4,11 @@
   const W = window.EdgeWallet;
   const { fmt, escapeHtml, copyPill, apiGet, apiPost, parseUnits, unitsToDecimalString, isValidAddress, addressLink, txLink } = Edge;
   const $ = (id) => document.getElementById(id);
-  const state = { busy: false, address: '', balanceLamports: null, tokens: [], signatures: [], pendingBackup: null, rawVisible: false, createScheme: 'ml-dsa-44', nameResolve: { input: '', seq: 0, result: null, error: '' }, stake: { data: null, accounts: [], loaded: false, busy: false }, portfolio: null, stPqsolMint: '', hdSpec: null };
+  const state = { busy: false, address: '', balanceLamports: null, tokens: [], signatures: [], pendingBackup: null, pendingMnemonic: '', rawVisible: false, createScheme: 'ml-dsa-44', nameResolve: { input: '', seq: 0, result: null, error: '' }, portfolio: null, stPqsolMint: '', hdSpec: null, swap: { side: 'buy', markets: [], config: null, ammProgramId: '', quote: null }, activity: { type: 'all', items: [], loaded: false } };
   let nameResolveTimer = null;
   const SCHEME_NOTES = {
-    'ml-dsa-44': 'ML-DSA-44 post-quantum signatures (FIPS-204, 2,420 B). Default.',
-    ed25519: 'Standard Ed25519 signatures — classic Solana compatibility.',
+    'ml-dsa-44': 'Post-quantum ML-DSA-44 key (recommended).',
+    ed25519: 'Standard Ed25519 key for classic Solana compatibility.',
   };
   function isBackupPq(backup) {
     return Boolean(backup && (backup.scheme === 'ml-dsa-44' || backup.isPostQuantum));
@@ -71,12 +71,31 @@
     if (backup) {
       const pq = isBackupPq(backup);
       $('backupBase58').textContent = backup.secretKeyBase58;
-      $('backupTitle').textContent = pq ? 'Back up your ML-DSA-44 seed now' : 'Back up your secret key now';
+      $('backupTitle').textContent = state.pendingMnemonic
+        ? 'Back up your 12-word phrase & seed now'
+        : pq
+          ? 'Back up your ML-DSA-44 seed now'
+          : 'Back up your secret key now';
       $('backupHint').textContent = pq
-        ? 'This 32-byte ML-DSA-44 seed is shown only when created or imported. Save it as ml-dsa-44:<hex> or JSON, offline. Anyone with it controls your funds. PQSOL never receives it.'
+        ? 'Write down your 12-word recovery phrase and 32-byte ML-DSA-44 seed offline. Anyone with them controls your funds. PQSOL never receives them.'
         : 'This raw keypair is shown only when created or imported. Store it offline. Anyone with it controls your funds. PQSOL never receives it.';
       $('downloadKeypairJson').textContent = pq ? 'Download seed JSON' : 'Download keypair JSON';
+      const wrap = $('mnemonicBackupWrap');
+      const grid = $('mnemonicGrid');
+      if (wrap && grid) {
+        if (state.pendingMnemonic) {
+          wrap.hidden = false;
+          grid.innerHTML = state.pendingMnemonic
+            .split(/\s+/)
+            .map((w, i) => `<div class="pw-mnemonic-word"><span>${i + 1}</span><b>${escapeHtml(w)}</b></div>`)
+            .join('');
+        } else {
+          wrap.hidden = true;
+          grid.innerHTML = '';
+        }
+      }
     }
+    renderHdSwitcher();
     const pqSelf = Boolean(self.isPostQuantum);
     $('rawTitle').textContent = pqSelf ? 'ML-DSA-44 seed' : 'Raw secret key';
     $('rawHint').textContent = pqSelf
@@ -322,6 +341,198 @@
   $('cancelCreate').addEventListener('click', () => showPanel(''));
   $('cancelImport').addEventListener('click', () => showPanel(''));
 
+  /* ---------- 12-word HD recovery phrase + multi-account switcher ---------- */
+  const HD_STORAGE_KEY = 'pqsol:hd-accounts:v1';
+  const CONTACTS_STORAGE_KEY = 'pqsol:address-book:v1';
+  // Deterministic 256-word curated English wordlist (1 byte = 1 word; 11 entropy bytes + 1 SHA-256 checksum byte = 12 words)
+  const HD_WORDS = (
+    'able acid aged also arch area atom auto away axis baby back bald ball band bank bark barn base bath beam bear beat bell ' +
+    'belt bend best bike bind bird bite blow blue blur boat body bold bolt bond bone book boot born both bowl brow bulb bulk ' +
+    'busy cafe cage cake calm came camp cane cape card care cart case cash cast cave cell chef chin chip city clam clap clay ' +
+    'clip club clue coal coat code coil coin cold comb come cone cook cool copy cord core cork corn cost cozy crew crop crow ' +
+    'cube cure curl cute dame damp dare dark dart dash data date dawn days dead deaf deal dear debt deck deep deer desk dial ' +
+    'dice diet dime dine dirt dish disk dock does dome done door dose dove down drag draw drop drum duck duel dull dumb dump ' +
+    'dune dusk dust duty each earn ease east easy echo edge edit eggs else emit envy epic even ever evil exam exit eyes face ' +
+    'fact fade fail fair fake fall fame fang farm fast fate fear feat feed feel feet fell felt fern fest file fill film find ' +
+    'fine fire firm fish fist five flag flap flat flaw flee flew flex flip flow foam foil fold folk fond font food fool foot ' +
+    'ford fork form fort foul four free frog from fuel full fume fund fuse gain gale game gang gasp gate gave gaze gear gene ' +
+    'gift gilt girl give glad glow glue goal goat goes gold golf gone good gown grab'
+  ).split(/\s+/);
+  const HD_WORD_MAP = Object.create(null);
+  for (let i = 0; i < HD_WORDS.length; i += 1) HD_WORD_MAP[HD_WORDS[i]] = i;
+
+  function bytesToHexLocal(bytes) {
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function generateMnemonic12() {
+    const raw = new Uint8Array(12);
+    crypto.getRandomValues(raw.subarray(0, 11));
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', raw.subarray(0, 11)));
+    raw[11] = digest[0];
+    return Array.from(raw, (b) => HD_WORDS[b]).join(' ');
+  }
+
+  function isMnemonicCandidate(text) {
+    const words = String(text || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return words.length === 12 && words.every((w) => Object.prototype.hasOwnProperty.call(HD_WORD_MAP, w));
+  }
+
+  async function validateMnemonic12(phrase) {
+    const words = String(phrase || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length !== 12) return { ok: false, error: 'Recovery phrase must be 12 words.' };
+    const bytes = new Uint8Array(12);
+    for (let i = 0; i < 12; i += 1) {
+      const idx = HD_WORD_MAP[words[i]];
+      if (idx === undefined) return { ok: false, error: `Unknown recovery word "${words[i]}".` };
+      bytes[i] = idx;
+    }
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.subarray(0, 11)));
+    if (bytes[11] !== digest[0]) return { ok: false, error: 'Recovery phrase checksum did not match — check word order.' };
+    return { ok: true, normalized: words.join(' ') };
+  }
+
+  async function deriveHdSeedHex(phrase, accountIndex = 0) {
+    const enc = new TextEncoder();
+    const baseKey = await crypto.subtle.importKey('raw', enc.encode(phrase.trim().toLowerCase()), 'PBKDF2', false, ['deriveBits']);
+    const masterSeed64 = new Uint8Array(
+      await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', salt: enc.encode('mnemonic'), iterations: 2048, hash: 'SHA-512' },
+        baseKey,
+        512
+      )
+    );
+    const domain = enc.encode(`pqsol:mldsa44:m/759'/501'/${Number(accountIndex)}'`);
+    const buf = new Uint8Array(domain.length + masterSeed64.length);
+    buf.set(domain, 0);
+    buf.set(masterSeed64, domain.length);
+    const childSeed32 = new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
+    return bytesToHexLocal(childSeed32);
+  }
+
+  function loadHdAccounts() {
+    try {
+      const raw = localStorage.getItem(HD_STORAGE_KEY);
+      if (!raw) return { version: 1, activeIndex: 0, accounts: [] };
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.accounts)) return { version: 1, activeIndex: 0, accounts: [] };
+      return parsed;
+    } catch {
+      return { version: 1, activeIndex: 0, accounts: [] };
+    }
+  }
+
+  function saveHdAccounts(store) {
+    try {
+      localStorage.setItem(HD_STORAGE_KEY, JSON.stringify(store));
+    } catch {}
+  }
+
+  function recordHdAccount(index, address) {
+    const store = loadHdAccounts();
+    const path = `m/759'/501'/${index}'`;
+    const existing = store.accounts.find((a) => a.index === index);
+    if (existing) {
+      existing.address = address;
+      existing.path = path;
+    } else {
+      store.accounts.push({ index, label: `Account ${index + 1}`, path, address });
+      store.accounts.sort((a, b) => a.index - b.index);
+    }
+    store.activeIndex = index;
+    saveHdAccounts(store);
+  }
+
+  function renderHdSwitcher() {
+    const sel = $('hdAccountSelect');
+    const addBtn = $('hdAddAccountBtn');
+    const self = W.getSelf();
+    if (!sel || !addBtn) return;
+    if (!self.exists || !self.isPostQuantum) {
+      sel.hidden = true;
+      addBtn.hidden = true;
+      return;
+    }
+    const store = loadHdAccounts();
+    if (!store.accounts.length) {
+      recordHdAccount(0, self.address);
+    }
+    const refreshed = loadHdAccounts();
+    sel.hidden = false;
+    addBtn.hidden = false;
+    sel.innerHTML = refreshed.accounts
+      .map((a) => `<option value="${a.index}">${escapeHtml(a.label)} · ${escapeHtml(Edge.shortAddr(a.address, 4, 4))}</option>`)
+      .join('');
+    sel.value = String(refreshed.activeIndex ?? 0);
+  }
+
+  $('hdAccountSelect')?.addEventListener('change', () => {
+    const idx = Number($('hdAccountSelect').value);
+    const store = loadHdAccounts();
+    const acct = store.accounts.find((a) => a.index === idx);
+    if (!acct) return;
+    store.activeIndex = idx;
+    saveHdAccounts(store);
+    if (acct.address !== W.getSelf().address) {
+      // Prompt to derive/unlock selected index via the HD panel.
+      if ($('hdAddPanel')) $('hdAddPanel').hidden = false;
+      if ($('hdAddMnemonic') && state.pendingMnemonic) $('hdAddMnemonic').value = state.pendingMnemonic;
+      showError('hdAddError', `Enter your 12-word recovery phrase and passphrase to switch active vault to ${acct.label} (${acct.path}).`);
+    }
+  });
+
+  $('hdAddAccountBtn')?.addEventListener('click', () => {
+    const panel = $('hdAddPanel');
+    if (!panel) return;
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden && state.pendingMnemonic && $('hdAddMnemonic')) {
+      $('hdAddMnemonic').value = state.pendingMnemonic;
+    }
+    showError('hdAddError', '');
+  });
+
+  $('hdAddCancel')?.addEventListener('click', () => {
+    if ($('hdAddPanel')) $('hdAddPanel').hidden = true;
+  });
+
+  $('hdAddForm')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    showError('hdAddError', '');
+    const phraseInput = $('hdAddMnemonic')?.value || '';
+    const pass = $('hdAddPass')?.value || '';
+    if (pass.length < W.PASS_MIN) return showError('hdAddError', `Passphrase must be at least ${W.PASS_MIN} characters.`);
+    const check = await validateMnemonic12(phraseInput);
+    if (!check.ok) return showError('hdAddError', check.error);
+    const store = loadHdAccounts();
+    const nextIdx = store.accounts.length ? Math.max(...store.accounts.map((a) => a.index)) + 1 : 1;
+    const btn = $('hdAddSubmit');
+    btn.disabled = true;
+    btn.textContent = 'Deriving…';
+    try {
+      const seedHex = await deriveHdSeedHex(check.normalized, nextIdx);
+      const backup = await W.importSelf(`ml-dsa-44:${seedHex}`, pass, { scheme: 'ml-dsa-44' });
+      recordHdAccount(nextIdx, backup.address);
+      state.pendingMnemonic = check.normalized;
+      state.pendingBackup = backup;
+      if ($('hdAddPanel')) $('hdAddPanel').hidden = true;
+      if ($('hdAddPass')) $('hdAddPass').value = '';
+      Edge.toast(`Switched to Account ${nextIdx + 1} (m/759'/501'/${nextIdx}')`, 'success');
+      render();
+      refreshAccount();
+    } catch (err) {
+      showError('hdAddError', err?.message || 'Could not derive HD account.');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Derive & Switch';
+    }
+  });
+
+  $('copyMnemonicBtn')?.addEventListener('click', async () => {
+    if (!state.pendingMnemonic) return;
+    await Edge.copyText(state.pendingMnemonic);
+    Edge.toast('12-word recovery phrase copied', 'success');
+  });
+
   $('createForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     showError('createError', '');
@@ -331,17 +542,27 @@
     if (pass !== pass2) return showError('createError', 'Passphrases do not match.');
     const btn = $('createSubmit');
     btn.disabled = true;
-    btn.textContent = state.createScheme === 'ml-dsa-44' ? 'Deriving ML-DSA-44 key (600,000 iterations)…' : 'Deriving key (600,000 iterations)…';
+    btn.textContent = state.createScheme === 'ml-dsa-44' ? 'Deriving 12-word ML-DSA-44 vault…' : 'Deriving key (600,000 iterations)…';
     try {
-      const backup = await W.createSelf(pass, { scheme: state.createScheme });
+      let backup;
+      if (state.createScheme === 'ml-dsa-44') {
+        const phrase = await generateMnemonic12();
+        const seedHex = await deriveHdSeedHex(phrase, 0);
+        backup = await W.importSelf(`ml-dsa-44:${seedHex}`, pass, { scheme: 'ml-dsa-44' });
+        state.pendingMnemonic = phrase;
+        recordHdAccount(0, backup.address);
+      } else {
+        backup = await W.createSelf(pass, { scheme: state.createScheme });
+        state.pendingMnemonic = '';
+      }
       state.pendingBackup = backup;
       state.rawVisible = false;
       $('createPass').value = '';
       $('createPass2').value = '';
       showPanel('');
       showAlert(
-        isBackupPq(backup)
-          ? 'ML-DSA-44 self-custody wallet created. Back up your 32-byte seed now; it will not be shown again.'
+        state.pendingMnemonic
+          ? 'ML-DSA-44 wallet created! Write down your 12-word recovery phrase and seed backup now.'
           : 'Self-custody wallet created. Back up your secret key now; it will not be shown again.',
         'success'
       );
@@ -365,17 +586,32 @@
     btn.disabled = true;
     btn.textContent = 'Encrypting…';
     try {
-      const scheme = $('importScheme')?.value || 'auto';
-      const backup = await W.importSelf($('importSecret').value, pass, { scheme });
+      const rawInput = ($('importSecret').value || '').trim();
+      let backup;
+      if (isMnemonicCandidate(rawInput)) {
+        const check = await validateMnemonic12(rawInput);
+        if (!check.ok) throw new Error(check.error);
+        const seedHex = await deriveHdSeedHex(check.normalized, 0);
+        backup = await W.importSelf(`ml-dsa-44:${seedHex}`, pass, { scheme: 'ml-dsa-44' });
+        state.pendingMnemonic = check.normalized;
+        recordHdAccount(0, backup.address);
+      } else {
+        const scheme = $('importScheme')?.value || 'auto';
+        backup = await W.importSelf(rawInput, pass, { scheme });
+        state.pendingMnemonic = '';
+        if (isBackupPq(backup)) recordHdAccount(0, backup.address);
+      }
       state.pendingBackup = backup;
       state.rawVisible = false;
       $('importSecret').value = '';
       $('importPass').value = '';
       showPanel('');
       showAlert(
-        isBackupPq(backup)
-          ? 'ML-DSA-44 seed imported and encrypted locally. Back up the seed JSON now.'
-          : 'Secret key imported and encrypted locally. Back up the keypair JSON now.',
+        state.pendingMnemonic
+          ? '12-word ML-DSA-44 phrase imported and encrypted locally.'
+          : isBackupPq(backup)
+            ? 'ML-DSA-44 seed imported and encrypted locally. Back up the seed JSON now.'
+            : 'Secret key imported and encrypted locally. Back up the keypair JSON now.',
         'success'
       );
       render();
@@ -486,6 +722,7 @@
   });
   $('dismissBackup').addEventListener('click', () => {
     state.pendingBackup = null;
+    state.pendingMnemonic = '';
     $('backupBase58').textContent = '';
     render();
   });
@@ -666,272 +903,6 @@
       btn.disabled = false;
       btn.textContent = 'Send $PQSOL';
       updateSwapWalletNote();
-    }
-  });
-
-  /* ---------- native staking ---------- */
-  const STAKE_MIN_LAMPORTS = 1_000_000_000n;
-  const STAKE_RENT_FALLBACK = 2_282_880n;
-
-  function stakeRentLamports() {
-    const fromApi = Edge.toBigIntInteger(state.stake.data?.stakeRentLamports);
-    return fromApi !== null && fromApi > 0n ? fromApi : STAKE_RENT_FALLBACK;
-  }
-
-  function stakeStatusKind(raw) {
-    const value = String(raw ?? '').toLowerCase();
-    if (value.includes('deactiv')) return { label: 'Deactivating', cls: 'badge-warn', kind: 'deactivating' };
-    if (value.includes('activat')) return { label: 'Activating', cls: 'badge-neutral', kind: 'activating' };
-    if (value.includes('active')) return { label: 'Active', cls: 'badge-soft-mint', kind: 'active' };
-    if (value.includes('inactive') || value.includes('inactive')) return { label: 'Inactive', cls: 'badge-neutral', kind: 'inactive' };
-    return { label: raw ? String(raw) : 'Inactive', cls: 'badge-neutral', kind: 'inactive' };
-  }
-
-  function renderStakeValidatorOptions() {
-    const select = $('stakeValidator');
-    if (!select) return;
-    const validators = Array.isArray(state.stake.data?.validators) ? state.stake.data.validators : [];
-    if (!validators.length) {
-      select.innerHTML = '<option value="">No validators available</option>';
-      return;
-    }
-    const current = select.value;
-    select.innerHTML = validators
-      .map((v) => {
-        const vote = v.votePubkey || '';
-        const node = v.nodePubkey || '';
-        const staked = v.activatedStakeEdge !== undefined && v.activatedStakeEdge !== null ? `${fmt.edge(v.activatedStakeEdge)} PQSOL` : '—';
-        const shortVote = vote ? Edge.shortAddr(vote, 6, 6) : '—';
-        const shortNode = node ? Edge.shortAddr(node, 4, 4) : '';
-        const flags = [v.isBootstrap ? 'Bootstrap' : '', v.delinquent ? 'Delinquent' : ''].filter(Boolean).join(' · ');
-        return `<option value="${escapeHtml(vote)}">${escapeHtml(shortVote)}${shortNode ? ` · node ${escapeHtml(shortNode)}` : ''} · ${escapeHtml(staked)}${flags ? ` · ${escapeHtml(flags)}` : ''}</option>`;
-      })
-      .join('');
-    if (current && validators.some((v) => v.votePubkey === current)) select.value = current;
-    const selected = validators.find((v) => v.votePubkey === select.value) || validators[0];
-    if (selected && !select.value) select.value = selected.votePubkey;
-  }
-
-  function updateStakeFacts() {
-    const rent = stakeRentLamports();
-    const minEl = $('stakeMin');
-    const rentEl = $('stakeRent');
-    if (minEl) minEl.textContent = `${fmt.units(STAKE_MIN_LAMPORTS, 9, { maxFrac: 9 })} PQSOL`;
-    if (rentEl) rentEl.textContent = `${fmt.units(rent, 9, { maxFrac: 9 })} PQSOL`;
-    const amount = parseUnits($('stakeAmount')?.value || '', 9);
-    const totalEl = $('stakeTotal');
-    if (totalEl) {
-      if (amount === null || amount <= 0n) totalEl.textContent = '—';
-      else totalEl.textContent = `${fmt.units(amount + rent, 9, { maxFrac: 9 })} PQSOL`;
-    }
-    const availableEl = $('stakeAvailable');
-    if (availableEl) {
-      availableEl.textContent = state.balanceLamports === null || state.balanceLamports === undefined
-        ? '—'
-        : `${fmt.units(state.balanceLamports, 9, { maxFrac: 9 })} PQSOL`;
-    }
-  }
-
-  function renderStakeAccounts() {
-    const host = $('stakeAccounts');
-    if (!host) return;
-    const active = W.getActive();
-    if (!active || !active.address) {
-      host.innerHTML = '<div class="empty">Connect or create a wallet to view stake accounts.</div>';
-      return;
-    }
-    const rows = state.stake.accounts;
-    if (!state.stake.loaded) {
-      host.innerHTML = '<div class="loading">Loading stake accounts…</div>';
-      return;
-    }
-    if (!rows.length) {
-      host.innerHTML = '<div class="empty">No stake accounts for this wallet yet. Delegate $PQSOL above to start earning the 70% fee share.</div>';
-      return;
-    }
-    host.innerHTML = rows
-      .map((a) => {
-        const status = stakeStatusKind(a.state);
-        const stakeAccount = a.stakeAccount || '';
-        const delegated = a.delegatedEdge !== undefined && a.delegatedEdge !== null
-          ? `${fmt.edge(a.delegatedEdge)} PQSOL`
-          : a.delegatedLamports !== undefined
-            ? `${fmt.units(a.delegatedLamports, 9, { maxFrac: 6 })} PQSOL`
-            : '—';
-        const lamports = Edge.toBigIntInteger(a.lamports) ?? 0n;
-        const canDeactivate = status.kind === 'active' || status.kind === 'activating';
-        const canWithdraw = status.kind === 'inactive';
-        const actions = [
-          canDeactivate ? `<button type="button" class="button btn-sm" data-stake-deactivate="${escapeHtml(stakeAccount)}">Deactivate</button>` : '',
-          canWithdraw ? `<button type="button" class="button btn-sm" data-stake-withdraw="${escapeHtml(stakeAccount)}" data-stake-lamports="${escapeHtml(lamports.toString())}">Withdraw</button>` : '',
-        ].filter(Boolean).join('');
-        return `<div class="stake-row">
-          <div class="stake-row-main">
-            <div class="row">${copyPill(stakeAccount, { short: true, mono: true, title: 'Copy stake account' })}<a class="tiny" href="${addressLink(stakeAccount)}">Explorer ↗</a><span class="badge ${status.cls}">${escapeHtml(status.label)}</span></div>
-            <div class="facts" style="margin-top:8px">
-              <div>Delegated <b>${escapeHtml(delegated)}</b></div>
-              <div>Validator vote <b>${a.voter ? copyPill(a.voter, { short: true, mono: true, title: 'Copy vote account' }) : '—'}</b></div>
-              <div>Stake account lamports <b>${escapeHtml(fmt.units(lamports, 9, { maxFrac: 9 }))} PQSOL</b></div>
-            </div>
-          </div>
-          ${actions ? `<div class="actions tight">${actions}</div>` : ''}
-        </div>`;
-      })
-      .join('');
-    host.querySelectorAll('[data-stake-deactivate]').forEach((btn) => {
-      btn.addEventListener('click', () => handleDeactivate(btn.dataset.stakeDeactivate, btn));
-    });
-    host.querySelectorAll('[data-stake-withdraw]').forEach((btn) => {
-      btn.addEventListener('click', () => handleWithdraw(btn.dataset.stakeWithdraw, btn.dataset.stakeLamports, btn));
-    });
-  }
-
-  async function refreshStake() {
-    const active = W.getActive();
-    try {
-      const data = await apiGet('/api/staking');
-      state.stake.data = data;
-      renderStakeValidatorOptions();
-      updateStakeFacts();
-    } catch {
-      const select = $('stakeValidator');
-      if (select && !select.value) select.innerHTML = '<option value="">Staking telemetry unavailable</option>';
-    }
-    if (!active || !active.address) {
-      state.stake.accounts = [];
-      state.stake.loaded = true;
-      renderStakeAccounts();
-      return;
-    }
-    try {
-      const accountsData = await apiGet(`/api/staking/accounts/${encodeURIComponent(active.address)}`);
-      state.stake.accounts = Array.isArray(accountsData?.accounts) ? accountsData.accounts : [];
-    } catch {
-      state.stake.accounts = [];
-    }
-    state.stake.loaded = true;
-    renderStakeAccounts();
-  }
-
-  function setStakeError(message) {
-    showError('stakeError', message);
-  }
-
-  function showStakeResult(html) {
-    const box = $('stakeResult');
-    if (!box) return;
-    box.hidden = false;
-    box.className = 'result-box success';
-    box.innerHTML = html;
-  }
-
-  async function handleDeactivate(stakeAccount, btn) {
-    const active = W.getActive();
-    if (!active) return setStakeError('Connect or create a wallet first.');
-    if (state.stake.busy) return;
-    state.stake.busy = true;
-    if (btn) btn.disabled = true;
-    setStakeError('');
-    try {
-      const { tx } = await Edge.buildDeactivateStakeTx({ payer: active.address, stakeAccount });
-      const sent = await W.signAndSendEdgenet(tx, { waitFor: 'confirmed', timeoutMs: 35000 });
-      Edge.toast('Stake deactivated', 'success');
-      showStakeResult(`<b>Deactivation submitted</b><br>Stake account ${copyPill(stakeAccount, { mono: true })}<br>Transaction ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Open in explorer ↗</a>`);
-      await refreshStake();
-    } catch (err) {
-      setStakeError(err?.code === 'CANCELLED' ? 'Unlock cancelled.' : err?.message || 'Deactivation failed.');
-    } finally {
-      state.stake.busy = false;
-      if (btn) btn.disabled = false;
-    }
-  }
-
-  async function handleWithdraw(stakeAccount, lamportsRaw, btn) {
-    const active = W.getActive();
-    if (!active) return setStakeError('Connect or create a wallet first.');
-    if (state.stake.busy) return;
-    const lamports = Edge.toBigIntInteger(lamportsRaw);
-    if (lamports === null || lamports <= 0n) return setStakeError('Stake account has no withdrawable balance yet.');
-    state.stake.busy = true;
-    if (btn) btn.disabled = true;
-    setStakeError('');
-    try {
-      const { tx } = await Edge.buildWithdrawStakeTx({ payer: active.address, stakeAccount, toPubkey: active.address, lamports });
-      const sent = await W.signAndSendEdgenet(tx, { waitFor: 'confirmed', timeoutMs: 35000 });
-      Edge.toast('Stake withdrawn', 'success');
-      showStakeResult(`<b>Withdrew ${escapeHtml(fmt.units(lamports, 9, { maxFrac: 9 }))} PQSOL</b><br>From ${copyPill(stakeAccount, { mono: true })}<br>Transaction ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Open in explorer ↗</a>`);
-      await refreshAccount();
-      await refreshStake();
-    } catch (err) {
-      setStakeError(err?.code === 'CANCELLED' ? 'Unlock cancelled.' : err?.message || 'Withdrawal failed.');
-    } finally {
-      state.stake.busy = false;
-      if (btn) btn.disabled = false;
-    }
-  }
-
-  $('stakeAmount')?.addEventListener('input', updateStakeFacts);
-  $('stakeValidator')?.addEventListener('change', () => {
-    const select = $('stakeValidator');
-    const note = $('stakeValidatorNote');
-    if (!select || !note) return;
-    const v = (state.stake.data?.validators || []).find((x) => x.votePubkey === select.value);
-    if (!v) return;
-    note.textContent = `Vote ${Edge.shortAddr(v.votePubkey, 6, 6)} · commission ${Number(v.commission ?? 0)}%${v.isBootstrap ? ' · bootstrap validator' : ''}${v.delinquent ? ' · delinquent' : ''}`;
-  });
-  $('refreshStake')?.addEventListener('click', () => refreshStake());
-  $('stakeForm')?.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    setStakeError('');
-    const resultBox = $('stakeResult');
-    if (resultBox) resultBox.hidden = true;
-    const active = W.getActive();
-    if (!active) return setStakeError('Connect or create a wallet first.');
-    const votePubkey = $('stakeValidator')?.value || '';
-    if (!isValidAddress(votePubkey)) return setStakeError('Select a validator vote account.');
-    const lamports = parseUnits($('stakeAmount').value, 9);
-    if (lamports === null) return setStakeError('Enter a valid amount with up to 9 decimals.');
-    if (lamports < STAKE_MIN_LAMPORTS) return setStakeError('Minimum delegation is 1 PQSOL.');
-    const rent = stakeRentLamports();
-    const nativeReserve = 2n * FEE_PER_SIG_LAMPORTS + rent + WALLET_RENT_FLOOR_LAMPORTS;
-    if (state.balanceLamports !== null && state.balanceLamports < lamports + nativeReserve) {
-      return setStakeError(`Insufficient balance. Need ${fmt.units(lamports + nativeReserve, 9, { maxFrac: 9 })} PQSOL including stake rent, wallet rent floor, and 2 signature fees (0.2 PQSOL).`);
-    }
-    const btn = $('stakeSubmit');
-    state.stake.busy = true;
-    btn.disabled = true;
-    btn.textContent = 'Building stake transaction…';
-    try {
-      const { tx, stakeKeypair, stakeAccount } = await Edge.buildDelegateStakeTx({
-        payer: active.address,
-        votePubkey,
-        lamports,
-        rentLamports: rent,
-      });
-      btn.textContent = 'Waiting for signature…';
-      const sent = await W.signAndSendEdgenet(tx, {
-        extraSigners: [stakeKeypair],
-        waitFor: 'confirmed',
-        timeoutMs: 35000,
-      });
-      btn.textContent = 'Indexing stake account…';
-      try {
-        await apiPost('/api/staking/index', { stakeAccount });
-      } catch {}
-      showStakeResult(`<b>Delegated ${escapeHtml(fmt.units(lamports, 9, { maxFrac: 9 }))} PQSOL</b><br>Stake account ${copyPill(stakeAccount, { mono: true })}<br>Validator ${copyPill(votePubkey, { short: true, mono: true })}<br>Transaction ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Open in explorer ↗</a>`);
-      $('stakeAmount').value = '';
-      updateStakeFacts();
-      Edge.toast('Stake delegated', 'success');
-      Edge.refreshHeaderBalance();
-      await refreshAccount();
-      await refreshStake();
-    } catch (err) {
-      if (err?.code === 'CANCELLED') setStakeError('Unlock cancelled.');
-      else setStakeError(err?.message || 'Stake delegation failed.');
-    } finally {
-      state.stake.busy = false;
-      btn.disabled = false;
-      btn.textContent = 'Delegate Stake';
     }
   });
 
@@ -1282,20 +1253,404 @@
     Edge.toast('SDK usage snippet copied', 'success');
   });
 
+  /* ---------- In-Wallet Swap Tab ---------- */
+  function selectedSwapMarket() {
+    const mint = $('swapMarketSelect')?.value || '';
+    return state.swap.markets.find((m) => m.mint === mint) || null;
+  }
+
+  function setSwapSide(side) {
+    state.swap.side = side === 'sell' ? 'sell' : 'buy';
+    const isBuy = state.swap.side === 'buy';
+    $('swapSideBuy')?.classList.toggle('is-active', isBuy);
+    $('swapSideBuy')?.setAttribute('aria-selected', isBuy ? 'true' : 'false');
+    $('swapSideSell')?.classList.toggle('is-active', !isBuy);
+    $('swapSideSell')?.setAttribute('aria-selected', !isBuy ? 'true' : 'false');
+    const m = selectedSwapMarket();
+    if ($('swapUnitLabel')) $('swapUnitLabel').textContent = isBuy ? 'PQSOL' : m?.symbol || 'TOKEN';
+    updateSwapQuote();
+  }
+
+  async function loadSwapMarkets() {
+    const sel = $('swapMarketSelect');
+    if (!sel) return;
+    try {
+      const data = await apiGet('/api/markets');
+      state.swap.config = data?.config || null;
+      state.swap.ammProgramId = data?.config?.ammProgramId || data?.ammProgramId || '';
+      state.swap.markets = Array.isArray(data?.markets) ? data.markets : [];
+      if (!state.swap.markets.length) {
+        sel.innerHTML = '<option value="">No AMM markets found</option>';
+        return;
+      }
+      const prev = sel.value;
+      sel.innerHTML = state.swap.markets
+        .map((m) => `<option value="${escapeHtml(m.mint)}">${escapeHtml(m.symbol || 'TOKEN')} · ${escapeHtml(m.name || Edge.shortAddr(m.mint, 4, 4))}${m.graduated ? ' (AMM)' : ''}</option>`)
+        .join('');
+      if (prev && state.swap.markets.some((m) => m.mint === prev)) sel.value = prev;
+      updateSwapQuote();
+    } catch {
+      sel.innerHTML = '<option value="">Markets unavailable</option>';
+    }
+  }
+
+  function updateSwapQuote() {
+    const m = selectedSwapMarket();
+    const isBuy = state.swap.side === 'buy';
+    if ($('swapUnitLabel')) $('swapUnitLabel').textContent = isBuy ? 'PQSOL' : m?.symbol || 'TOKEN';
+    const rawAmt = $('swapAmount')?.value || '';
+    const dec = isBuy ? 9 : Number(m?.decimals ?? 6);
+    const outDec = isBuy ? Number(m?.decimals ?? 6) : 9;
+    const amt = parseUnits(rawAmt, dec);
+    if (!m || amt === null || amt <= 0n) {
+      state.swap.quote = null;
+      if ($('swapQuoteOut')) $('swapQuoteOut').textContent = '—';
+      if ($('swapQuoteMin')) $('swapQuoteMin').textContent = '—';
+      if ($('swapQuoteFee')) $('swapQuoteFee').textContent = '—';
+      if ($('swapQuotePrice')) $('swapQuotePrice').textContent = m && Edge.poolSpotPrice ? `${fmt.edge(Edge.poolSpotPrice(m))} PQSOL` : '—';
+      return;
+    }
+    const pool = Edge.poolFromApiMarket ? Edge.poolFromApiMarket(m) : m;
+    const cfg = state.swap.config || {};
+    const q = isBuy ? Edge.quoteBuy(amt, pool, cfg) : Edge.quoteSell(amt, pool, cfg);
+    state.swap.quote = q;
+    const slipBps = BigInt(Number($('swapSlippage')?.value || 100));
+    const outRaw = isBuy ? q.tokensOut : q.edgeOut;
+    const minRaw = (outRaw * (10_000n - slipBps)) / 10_000n;
+    const outSym = isBuy ? m.symbol || 'TOKEN' : 'PQSOL';
+    if ($('swapQuoteOut')) $('swapQuoteOut').textContent = `${fmt.units(outRaw, outDec, { maxFrac: 6 })} ${outSym}`;
+    if ($('swapQuoteMin')) $('swapQuoteMin').textContent = `${fmt.units(minRaw, outDec, { maxFrac: 6 })} ${outSym}`;
+    if ($('swapQuoteFee')) $('swapQuoteFee').textContent = `${fmt.units(q.fee ?? 0n, 9, { maxFrac: 6 })} PQSOL`;
+    if ($('swapQuotePrice') && Edge.poolSpotPrice) $('swapQuotePrice').textContent = `${fmt.edge(Edge.poolSpotPrice(pool))} PQSOL`;
+  }
+
+  $('swapSideBuy')?.addEventListener('click', () => setSwapSide('buy'));
+  $('swapSideSell')?.addEventListener('click', () => setSwapSide('sell'));
+  $('swapMarketSelect')?.addEventListener('change', updateSwapQuote);
+  $('swapAmount')?.addEventListener('input', updateSwapQuote);
+  $('swapSlippage')?.addEventListener('change', updateSwapQuote);
+  $('refreshMarketsBtn')?.addEventListener('click', loadSwapMarkets);
+  $('swapMaxBtn')?.addEventListener('click', () => {
+    const m = selectedSwapMarket();
+    if (state.swap.side === 'buy') {
+      if (state.balanceLamports === null) return;
+      const max = state.balanceLamports > SEND_RESERVE_LAMPORTS ? state.balanceLamports - SEND_RESERVE_LAMPORTS : 0n;
+      if ($('swapAmount')) $('swapAmount').value = unitsToDecimalString(max, 9);
+    } else if (m) {
+      const tok = state.tokens.find((t) => t.mint === m.mint);
+      if (tok && $('swapAmount')) $('swapAmount').value = tok.amountRaw ? unitsToDecimalString(tok.amountRaw, Number(m.decimals ?? 6)) : '';
+    }
+    updateSwapQuote();
+  });
+
+  $('walletSwapForm')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    showError('swapError', '');
+    if ($('swapResult')) $('swapResult').hidden = true;
+    const active = W.getActive();
+    if (!active) return showError('swapError', 'Connect or create a wallet first.');
+    const m = selectedSwapMarket();
+    if (!m) return showError('swapError', 'Select a market to swap.');
+    const ammProgramId = m.ammProgramId || state.swap.ammProgramId;
+    if (!isValidAddress(ammProgramId)) return showError('swapError', 'AMM program ID unavailable.');
+    const isBuy = state.swap.side === 'buy';
+    const dec = isBuy ? 9 : Number(m.decimals ?? 6);
+    const amount = parseUnits($('swapAmount')?.value || '', dec);
+    if (amount === null || amount <= 0n) return showError('swapError', 'Enter a valid swap amount.');
+    updateSwapQuote();
+    const slipBps = BigInt(Number($('swapSlippage')?.value || 100));
+    const outRaw = isBuy ? state.swap.quote?.tokensOut ?? 0n : state.swap.quote?.edgeOut ?? 0n;
+    const minOut = (outRaw * (10_000n - slipBps)) / 10_000n;
+    const btn = $('swapSubmit');
+    btn.disabled = true;
+    btn.textContent = 'Building swap…';
+    try {
+      const { tx } = await Edge.buildSwapTx({
+        side: state.swap.side,
+        mint: m.mint,
+        amount,
+        minOut,
+        owner: active.address,
+        ammProgramId,
+        poolPda: m.poolPda,
+        edgeVaultPda: m.edgeVaultPda,
+        tokenVaultPda: m.tokenVaultPda,
+        burnSinkPda: state.swap.config?.burnSinkPda,
+        treasuryPda: state.swap.config?.treasuryPda,
+        creator: m.creator,
+        creatorFeeBps: m.creatorFeeBps,
+      });
+      btn.textContent = 'Waiting for signature…';
+      const sent = await W.signAndSendEdgenet(tx, { waitFor: 'confirmed', timeoutMs: 35000 });
+      if ($('swapResult')) {
+        $('swapResult').hidden = false;
+        $('swapResult').className = 'result-box success';
+        $('swapResult').innerHTML = `<b>Swap submitted (${escapeHtml(state.swap.side.toUpperCase())} ${escapeHtml(m.symbol || '')})</b><br>Transaction ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Open in explorer ↗</a>`;
+      }
+      if ($('swapAmount')) $('swapAmount').value = '';
+      Edge.toast('Swap confirmed', 'success');
+      Edge.refreshHeaderBalance();
+      await refreshAccount();
+    } catch (err) {
+      showError('swapError', err?.code === 'CANCELLED' ? 'Unlock cancelled.' : err?.message || 'Swap failed.');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Swap';
+    }
+  });
+
+  /* ---------- Saved Address Book ---------- */
+  function loadContacts() {
+    try {
+      const raw = localStorage.getItem(CONTACTS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveContacts(list) {
+    try {
+      localStorage.setItem(CONTACTS_STORAGE_KEY, JSON.stringify(list));
+    } catch {}
+  }
+
+  function renderContacts() {
+    const host = $('contactsList');
+    if (!host) return;
+    const list = loadContacts();
+    if (!list.length) {
+      host.innerHTML = '<div class="empty">No saved contacts yet. Add a Base58 address or .pq handle above for 1-click sends.</div>';
+      return;
+    }
+    host.innerHTML = list
+      .map(
+        (c, i) => `<div class="pw-contact-row">
+          <div style="min-width:0;flex:1">
+            <strong style="display:block;color:#1c1829;font-size:14px">${escapeHtml(c.label)}</strong>
+            <div style="margin-top:4px">${copyPill(c.address, { short: !c.address.toLowerCase().endsWith('.pq'), mono: true, title: 'Copy contact address' })}</div>
+          </div>
+          <div class="actions tight">
+            <button type="button" class="button button-primary btn-sm" data-contact-send="${i}">Send</button>
+            <button type="button" class="button btn-ghost btn-sm" data-contact-del="${i}">Delete</button>
+          </div>
+        </div>`
+      )
+      .join('');
+    host.querySelectorAll('[data-contact-send]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const contact = loadContacts()[Number(btn.dataset.contactSend)];
+        if (!contact) return;
+        const homeTabBtn = document.querySelector('[data-app-tabs] [data-tab="wallet"]');
+        homeTabBtn?.click();
+        if ($('sendTo')) {
+          $('sendTo').value = contact.address;
+          resolvePqRecipient(contact.address);
+          $('sendSection')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      });
+    });
+    host.querySelectorAll('[data-contact-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = loadContacts();
+        next.splice(Number(btn.dataset.contactDel), 1);
+        saveContacts(next);
+        renderContacts();
+      });
+    });
+  }
+
+  $('contactForm')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    showError('contactError', '');
+    const label = ($('contactLabel')?.value || '').trim();
+    const address = ($('contactAddress')?.value || '').trim();
+    if (!label) return showError('contactError', 'Enter a contact label.');
+    const isPq = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\.pq$/i.test(address) && !address.includes('--');
+    if (!isPq && !isValidAddress(address)) return showError('contactError', 'Enter a valid Base58 PQSOL address or .pq handle.');
+    const list = loadContacts();
+    list.push({ label, address });
+    saveContacts(list);
+    if ($('contactLabel')) $('contactLabel').value = '';
+    if ($('contactAddress')) $('contactAddress').value = '';
+    Edge.toast('Contact saved', 'success');
+    renderContacts();
+  });
+
+  /* ---------- Parsed Activity Tab ---------- */
+  async function refreshActivityTab() {
+    const host = $('activityTabList');
+    const csvLink = $('activityCsvLink');
+    const active = W.getActive();
+    if (!host) return;
+    if (!active || !active.address) {
+      host.innerHTML = '<div class="empty">Connect a wallet to load parsed activity.</div>';
+      if (csvLink) csvLink.href = '/explorer';
+      return;
+    }
+    const type = $('activityTypeSelect')?.value || 'all';
+    if (csvLink) csvLink.href = `/api/pq/address-activity/${encodeURIComponent(active.address)}?format=csv&type=${encodeURIComponent(type)}`;
+    host.innerHTML = '<div class="loading">Loading parsed activity…</div>';
+    try {
+      const res = await apiGet(`/api/pq/address-activity/${encodeURIComponent(active.address)}?limit=25&type=${encodeURIComponent(type)}`);
+      const items = Array.isArray(res?.activity) ? res.activity : [];
+      if (!items.length) {
+        host.innerHTML = '<div class="empty">No parsed activity found for this address yet.</div>';
+        return;
+      }
+      host.innerHTML = `<table class="table" style="min-width:0">
+        <thead><tr><th>Type</th><th>Signature</th><th>Counterparty</th><th class="num">Amount</th><th class="num">Fee</th><th>Status</th></tr></thead>
+        <tbody>${items
+          .map((it) => {
+            const sig = it.signature || '';
+            const amtText = it.amountEdge && it.amountEdge !== '0'
+              ? `${fmt.units(Edge.toBigIntInteger(it.amountEdge) ?? 0n, 9, { maxFrac: 4 })} PQSOL`
+              : '—';
+            const feeText = it.fee && it.fee !== '0'
+              ? `${fmt.units(Edge.toBigIntInteger(it.fee) ?? 0n, 9, { maxFrac: 6 })}`
+              : '—';
+            const cp = it.counterpartyHandle
+              ? `<span class="mono">${escapeHtml(it.counterpartyHandle)}</span>`
+              : it.counterparty
+                ? copyPill(it.counterparty, { short: true, mono: true })
+                : '—';
+            return `<tr>
+              <td><span class="badge ${it.type === 'defi' ? 'badge-pq' : 'badge-neutral'}">${escapeHtml(String(it.side || it.type || 'tx').toUpperCase())}</span></td>
+              <td><a href="${txLink(sig)}" class="mono">${escapeHtml(fmt.shortSig(sig, 6, 6))}</a></td>
+              <td>${cp}</td>
+              <td class="num">${escapeHtml(amtText)}</td>
+              <td class="num">${escapeHtml(feeText)}</td>
+              <td><span class="badge ${it.status === 'success' ? 'badge-soft-mint' : 'badge-danger'}">${escapeHtml(String(it.status || 'ok'))}</span></td>
+            </tr>`;
+          })
+          .join('')}</tbody>
+      </table>`;
+    } catch (err) {
+      host.innerHTML = `<div class="empty">${escapeHtml(err?.message || 'Could not load activity.')}</div>`;
+    }
+  }
+
+  $('activityTypeSelect')?.addEventListener('change', refreshActivityTab);
+  $('refreshActivityTabBtn')?.addEventListener('click', refreshActivityTab);
+
+  /* ---------- Interactive dApp Sign Approval Modal (window.__pqsolBridge) ---------- */
+  function openDappApprovalModal({ kind, origin, wireBase64, messageText }) {
+    const dialog = $('dappApprovalModal');
+    if (!dialog) return Promise.reject(new Error('Approval dialog unavailable.'));
+    if ($('dappApprovalKind')) $('dappApprovalKind').textContent = kind;
+    if ($('dappApprovalOrigin')) $('dappApprovalOrigin').textContent = origin || 'Connected dApp requested your signature.';
+    showError('dappApprovalError', '');
+    const previewEl = $('dappApprovalPreview');
+    if (previewEl) {
+      if (kind === 'Message') {
+        previewEl.innerHTML = `<div class="pw-code-box" style="max-height:180px;overflow:auto"><code>${escapeHtml(messageText || '')}</code></div>`;
+      } else {
+        previewEl.innerHTML = '<div class="loading">Running pre-sign balance-diff simulation…</div>';
+        apiPost('/api/wallet/simulate-preview', { wireBase64, feePayer: W.getActive()?.address || undefined })
+          .then((res) => {
+            const changes = Array.isArray(res.balanceChanges) ? res.balanceChanges : [];
+            const warns = Array.isArray(res.warnings) ? res.warnings : [];
+            previewEl.innerHTML = `
+              <div class="pw-sim-metrics" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+                <div class="pw-kpi"><span>Status</span><b>${res.ok ? 'OK' : 'Failed'}</b></div>
+                <div class="pw-kpi"><span>Wire Size</span><b>${fmt.num(res.wireBytes)} B</b></div>
+                <div class="pw-kpi"><span>Compute</span><b>${fmt.num(res.computeUnits ?? 0)} CU</b></div>
+              </div>
+              <div class="pw-sim-warnings ${warns.length ? '' : 'is-clean'}">${warns.length ? warns.map((w) => `<div>• ${escapeHtml(w)}</div>`).join('') : '<strong>No security warnings detected.</strong>'}</div>
+              ${changes.length ? `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th>Account</th><th class="num">Delta</th></tr></thead><tbody>${changes.map((c) => { const d = formatSignedPqsolDelta(c.deltaLamports); return `<tr><td class="mono">${escapeHtml(Edge.shortAddr(c.address, 5, 5))}</td><td class="num ${d.cls}">${escapeHtml(d.text)}</td></tr>`; }).join('')}</tbody></table></div>` : ''}`;
+          })
+          .catch((err) => {
+            previewEl.innerHTML = `<div class="pw-sim-warnings">Simulation preview unavailable: ${escapeHtml(err?.message || 'error')}</div>`;
+          });
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      const approveBtn = $('dappApproveBtn');
+      const rejectBtn = $('dappRejectBtn');
+      const cleanup = () => {
+        approveBtn?.removeEventListener('click', onApprove);
+        rejectBtn?.removeEventListener('click', onReject);
+        dialog.removeEventListener('cancel', onReject);
+        if (dialog.open) dialog.close();
+      };
+      const onApprove = () => {
+        cleanup();
+        resolve(true);
+      };
+      const onReject = () => {
+        cleanup();
+        reject(new Error('User rejected the signature request.'));
+      };
+      approveBtn?.addEventListener('click', onApprove);
+      rejectBtn?.addEventListener('click', onReject);
+      dialog.addEventListener('cancel', onReject);
+      dialog.showModal();
+    });
+  }
+
+  function installPqsolBridge() {
+    window.__pqsolBridge = {
+      connect: async () => {
+        const active = W.getActive();
+        if (!active) throw new Error('Create or connect a Lattice Wallet first.');
+        return { publicKey: active.address, accounts: [active.address] };
+      },
+      disconnect: async () => {},
+      getAccounts: async () => {
+        const active = W.getActive();
+        return active ? [active.address] : [];
+      },
+      signTransaction: async (tx) => {
+        const wireBase64 = typeof tx === 'string' ? tx : tx?.wireBase64 || '';
+        await openDappApprovalModal({ kind: 'Transaction', origin: 'dApp signTransaction request', wireBase64 });
+        return W.signAndSendEdgenet(tx, { confirm: false });
+      },
+      signAndSendTransaction: async (tx, opts = {}) => {
+        const wireBase64 = typeof tx === 'string' ? tx : tx?.wireBase64 || '';
+        await openDappApprovalModal({ kind: 'Transaction', origin: 'dApp signAndSendTransaction request', wireBase64 });
+        return W.signAndSendEdgenet(tx, opts);
+      },
+      signMessage: async (message) => {
+        const text = typeof message === 'string' ? message : new TextDecoder().decode(message || new Uint8Array());
+        await openDappApprovalModal({ kind: 'Message', origin: 'dApp signMessage request', messageText: text });
+        return W.signMessage(message);
+      },
+    };
+  }
+
+  $('testDappApprovalBtn')?.addEventListener('click', async () => {
+    try {
+      await openDappApprovalModal({
+        kind: 'Message',
+        origin: 'Lattice Wallet SDK Demo',
+        messageText: 'Sign in to PQSOL dApp\nDomain: pqsol.xyz\nNonce: demo-12345',
+      });
+      Edge.toast('dApp request approved (demo)', 'success');
+    } catch (err) {
+      Edge.toast(err?.message || 'Rejected');
+    }
+  });
+
   /* ---------- boot ---------- */
   window.addEventListener('edgewallet:change', () => {
     render();
     refreshPortfolio();
-    refreshStake();
+    refreshActivityTab();
   });
+
+  installPqsolBridge();
 
   (async () => {
     try {
       await W.ready();
     } catch {}
     render();
+    renderContacts();
     refreshAccount();
-    refreshStake();
+    refreshActivityTab();
+    loadSwapMarkets();
     loadHdSpec();
   })();
 })();

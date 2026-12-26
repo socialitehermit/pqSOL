@@ -19,11 +19,11 @@
     <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/fonts.css?v=20261226k" />
-    <link rel="stylesheet" href="/style.css?v=20261226o" />
-    <script defer src="/shared.js?v=20261226x"></script>
+    <link rel="stylesheet" href="/style.css?v=20261226w" />
+    <script defer src="/shared.js?v=20261226y"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226x"></script>
-    <script defer src="/coin.js?v=20261226x"></script>
+    <script defer src="/wallet-core.js?v=20261226y"></script>
+    <script defer src="/coin.js?v=20261226y"></script>
     <style>
       body.page-coin .candle-controls {
         display: flex;
@@ -258,6 +258,30 @@
         background: var(--white);
         font: 500 12px/1.2 var(--mono);
       }
+      body.page-coin .ct-hr-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        margin: 8px 0 10px;
+        max-height: 150px;
+        overflow-y: auto;
+      }
+      body.page-coin .ct-hr-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 4px 7px;
+        border: 1px solid var(--edge-soft);
+        background: var(--white);
+        font: 500 11.5px/1.2 var(--mono);
+      }
+      body.page-coin .ct-auth-input {
+        width: 100%;
+        padding: 6px 8px;
+        border: 1px solid var(--edge);
+        background: var(--white);
+        font: 500 12px/1.2 var(--mono);
+      }
     </style>
   </head>
   <body class="page-coin">
@@ -414,8 +438,8 @@
               <section class="pane col-1-13" id="creatorToolsCard">
                 <details id="creatorToolsDetails" class="creator-tools-details">
                   <summary>
-                    <span>Creator Tools (Fee Sharing &amp; Block-0 Sniper Tax)</span>
-                    <span class="badge badge-neutral">Tags 14, 15, 17</span>
+                    <span>Creator Tools (Fee Sharing, Block-0 Tax, Holder Rewards &amp; Fee Authority)</span>
+                    <span class="badge badge-neutral">Tags 14–20</span>
                   </summary>
                   <p class="hint" style="margin:8px 0 0">On-chain creator administration signed natively with your connected PQSOL wallet via <span class="mono">/api/pump/build/:action</span>.</p>
                   <div class="creator-tools-grid">
@@ -453,6 +477,41 @@
                       <button type="button" class="button button-primary btn-sm" id="ctSetBlock0Btn" style="margin-top:10px">Configure Block-0 Tax</button>
                       <p class="error-text" id="ctBlock0Error" role="alert" hidden style="margin-top:6px"></p>
                       <div id="ctBlock0Result" class="result-box" hidden style="margin-top:8px"></div>
+                    </div>
+                    <div class="ct-box">
+                      <div class="between" style="margin-bottom:8px">
+                        <h3 style="margin:0">Holder Rewards (Tags 19 &amp; 20)</h3>
+                        <span class="badge badge-neutral" id="ctHrStatusBadge">Off</span>
+                      </div>
+                      <p class="hint" style="margin:0 0 8px">Irreversibly route creator fees to top-8 token holders pro-rata. Distribution is permissionless.</p>
+                      <div class="mono tiny" style="display:flex;flex-direction:column;gap:4px">
+                        <div>Vault: <span id="ctHrVault">—</span></div>
+                        <div>Distributable: <b id="ctHrDistributable">0 PQSOL</b></div>
+                      </div>
+                      <div id="ctHrRecipients" class="ct-hr-list"><div class="hint" style="margin:0">Loading holder reward shares…</div></div>
+                      <div class="row" style="gap:8px;flex-wrap:wrap">
+                        <button type="button" class="button button-primary btn-sm" id="ctHrEnableBtn">Enable Holder Rewards (Irreversible)</button>
+                        <button type="button" class="button btn-sm" id="ctHrDistributeBtn" disabled>Distribute Holder Rewards</button>
+                        <button type="button" class="button btn-sm" id="ctHrRefreshBtn">↻</button>
+                      </div>
+                      <p class="error-text" id="ctHrError" role="alert" hidden style="margin-top:6px"></p>
+                      <div id="ctHrResult" class="result-box" hidden style="margin-top:8px"></div>
+                    </div>
+                    <div class="ct-box">
+                      <div class="between" style="margin-bottom:8px">
+                        <h3 style="margin:0">CTO / Fee Authority (Tag 18)</h3>
+                        <span class="badge badge-neutral" id="ctAuthBadge">Active</span>
+                      </div>
+                      <p class="hint" style="margin:0 0 8px">Hand off creator fee authority to a CTO wallet, or permanently lock/revoke it on-chain.</p>
+                      <label class="field">New fee authority pubkey
+                        <input id="ctNewAuthority" class="ct-auth-input" type="text" placeholder="Base58 address for CTO handoff" autocomplete="off" />
+                      </label>
+                      <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+                        <button type="button" class="button button-primary btn-sm" id="ctTransferAuthBtn">Transfer Authority</button>
+                        <button type="button" class="button btn-sm" id="ctRevokeAuthBtn">Revoke / Lock Authority</button>
+                      </div>
+                      <p class="error-text" id="ctAuthError" role="alert" hidden style="margin-top:6px"></p>
+                      <div id="ctAuthResult" class="result-box" hidden style="margin-top:8px"></div>
                     </div>
                   </div>
                 </details>

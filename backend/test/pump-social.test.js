@@ -13,29 +13,53 @@ import {
   GRADUATION_THRESHOLD_LAMPORTS,
   KOTH_THRESHOLD_LAMPORTS,
   PQ_SOCIAL_TAGS,
+  SYSTEM_RENT_MIN_LAMPORTS,
+  USER_VOLUME_DISCRIMINATOR,
+  USER_VOLUME_SIZE,
   WHALE_ALERT_THRESHOLD_LAMPORTS,
   buildAccrueOrClaimCashbackIx,
+  buildClaimVolumeIncentivesIx,
   buildConfigureBlock0TaxIx,
+  buildDistributeHolderRewardsIx,
   buildDistributeSharedCreatorFeesIx,
+  buildEnableHolderRewardsIx,
+  buildInitOrSyncVolumeIx,
   buildSetCreatorFeeSharingIx,
+  buildTransferFeeAuthorityIx,
+  computeProRataHolderShares,
   createPumpCalloutsHub,
   createPumpSocialRouter,
   decodeAccrueOrClaimCashbackData,
   decodeBlock0TaxConfig,
+  decodeClaimVolumeIncentivesData,
   decodeConfigureBlock0TaxData,
+  decodeDistributeHolderRewardsData,
   decodeDistributeSharedCreatorFeesData,
+  decodeEnableHolderRewardsData,
   decodeFeeSharingConfig,
+  decodeInitOrSyncVolumeData,
   decodeSetCreatorFeeSharingData,
+  decodeTransferFeeAuthorityData,
+  decodeUserVolumeAccumulator,
   deriveBlock0TaxPda,
   deriveCashbackPda,
   deriveFeeSharingPda,
+  deriveHolderRewardsVaultPda,
+  deriveIncentiveVaultPda,
   derivePoolCreatorVaultPda,
+  deriveUserVolumePda,
   encodeAccrueOrClaimCashbackData,
   encodeBlock0TaxConfig,
+  encodeClaimVolumeIncentivesData,
   encodeConfigureBlock0TaxData,
+  encodeDistributeHolderRewardsData,
   encodeDistributeSharedCreatorFeesData,
+  encodeEnableHolderRewardsData,
   encodeFeeSharingConfig,
+  encodeInitOrSyncVolumeData,
   encodeSetCreatorFeeSharingData,
+  encodeTransferFeeAuthorityData,
+  encodeUserVolumeAccumulator,
   ensurePumpSocialSchema,
   estimateSocialIxWireBytes,
   formatCommentMessage,
@@ -335,13 +359,18 @@ test("Tags 14..=17 1-signer V2 ML-DSA-44 wire sizes fit <= 4,928 B", () => {
     assert.ok(entry.headroomBytes > 0);
   }
   console.log(
-    "WIRE_SIZES_TAGS_14_17:",
+    "WIRE_SIZES_TAGS_14_22:",
     JSON.stringify({
       tag14_5recipients: sizes.setCreatorFeeSharing5.totalWireBytes,
       tag15_5recipients: sizes.distributeSharedCreatorFees5.totalWireBytes,
       tag16_accrue: sizes.accrueCashback.totalWireBytes,
       tag16_claim: sizes.claimCashback.totalWireBytes,
       tag17_block0tax: sizes.configureBlock0Tax.totalWireBytes,
+      tag18_transferFeeAuth: sizes.transferFeeAuthority.totalWireBytes,
+      tag19_enableHolderRewards: sizes.enableHolderRewards.totalWireBytes,
+      tag20_distHolderRewards8: sizes.distributeHolderRewards8.totalWireBytes,
+      tag21_syncVolume: sizes.syncVolumeIncentives.totalWireBytes,
+      tag22_claimVolume: sizes.claimVolumeIncentives.totalWireBytes,
       limit: PQ_MAX_V2_WIRE_BYTES,
     }),
   );
@@ -971,6 +1000,220 @@ test("C4 repro: normalizeMarketEntry handles markets.js:buildMarket float PQSOL 
     assert.equal(prof.coinsCreatedCount, 1);
     assert.equal(prof.coinsCreated[0].realEdgeReserves, "990000000");
     assert.equal(prof.coinsCreated[0].pool, poolPda);
+  } finally {
+    await close();
+    db.close();
+  }
+});
+
+test("Item 2 (Tags 18..=22): PDAs, codecs, holder rewards & volume incentive endpoints, and build routes", async () => {
+  const db = new DatabaseSync(":memory:");
+  ensurePumpSocialSchema(db);
+
+  const creator = Keypair.generate().publicKey;
+  const newAuth = Keypair.generate().publicKey;
+  const trader = Keypair.generate().publicKey;
+  const h1 = Keypair.generate().publicKey;
+  const h2 = Keypair.generate().publicKey;
+  const mint = Keypair.generate().publicKey;
+  const poolPda = derivePoolPda(AMM_PROGRAM, mint);
+  const tokenVault = Keypair.generate().publicKey;
+  const h1Tok = Keypair.generate().publicKey;
+  const h2Tok = Keypair.generate().publicKey;
+  const hrVault = deriveHolderRewardsVaultPda(AMM_PROGRAM, poolPda);
+  const volAccPda = deriveUserVolumePda(AMM_PROGRAM, trader);
+  const incVaultPda = deriveIncentiveVaultPda(AMM_PROGRAM, trader);
+
+  // Verify PDA derivations match Rust seeds
+  const [expHr] = PublicKey.findProgramAddressSync(
+    [Buffer.from("pq-holder-rewards"), poolPda.toBuffer()],
+    AMM_PROGRAM,
+  );
+  assert.equal(hrVault.toBase58(), expHr.toBase58());
+  const [expVol] = PublicKey.findProgramAddressSync(
+    [Buffer.from("pq-user-vol"), trader.toBuffer()],
+    AMM_PROGRAM,
+  );
+  assert.equal(volAccPda.toBase58(), expVol.toBase58());
+  const [expInc] = PublicKey.findProgramAddressSync(
+    [Buffer.from("pq-incentive-vault"), trader.toBuffer()],
+    AMM_PROGRAM,
+  );
+  assert.equal(incVaultPda.toBase58(), expInc.toBase58());
+
+  // UserVolumeAccumulator 80B roundtrip
+  const accRaw = encodeUserVolumeAccumulator({
+    trader,
+    totalVolume: 250_000_000_000n,
+    totalClaimed: 5_000_000_000n,
+    claimableLamports: 1_500_000_000n,
+    lastSlot: 777n,
+    bump: 250,
+  });
+  assert.equal(accRaw.length, USER_VOLUME_SIZE);
+  assert.deepEqual(accRaw.subarray(0, 8), USER_VOLUME_DISCRIMINATOR);
+  const decodedAcc = decodeUserVolumeAccumulator(accRaw);
+  assert.equal(decodedAcc.trader, trader.toBase58());
+  assert.equal(decodedAcc.totalVolume, 250_000_000_000n);
+  assert.equal(decodedAcc.totalClaimed, 5_000_000_000n);
+  assert.equal(decodedAcc.claimableLamports, 1_500_000_000n);
+
+  // Ix data roundtrips & validation
+  assert.equal(
+    decodeTransferFeeAuthorityData(encodeTransferFeeAuthorityData({ newAuthority: newAuth }))
+      .newAuthority,
+    newAuth.toBase58(),
+  );
+  assert.equal(
+    decodeEnableHolderRewardsData(encodeEnableHolderRewardsData()).tag,
+    PQ_SOCIAL_TAGS.ENABLE_HOLDER_REWARDS,
+  );
+  assert.deepEqual(
+    decodeDistributeHolderRewardsData(
+      encodeDistributeHolderRewardsData({ shareBps: [6000, 4000] }),
+    ),
+    { tag: 20, numHolders: 2, shareBps: [6000, 4000] },
+  );
+  assert.throws(() => encodeDistributeHolderRewardsData({ shareBps: [9999] }));
+  assert.throws(() => encodeDistributeHolderRewardsData({ shareBps: Array(9).fill(1000) }));
+  assert.deepEqual(
+    decodeInitOrSyncVolumeData(
+      encodeInitOrSyncVolumeData({ volumeDelta: 100n, rewardLamports: 50n }),
+    ),
+    { tag: 21, volumeDelta: 100n, rewardLamports: 50n },
+  );
+  assert.equal(decodeClaimVolumeIncentivesData(encodeClaimVolumeIncentivesData()).tag, 22);
+
+  // Pro-rata shares sum to exactly 10,000 bps and exclude bonding curve
+  const proRata = computeProRataHolderShares([
+    { owner: tokenVault.toBase58(), amount: "500000000", isBondingCurve: true },
+    { owner: h1.toBase58(), amount: "2", isBondingCurve: false },
+    { owner: h2.toBase58(), amount: "1", isBondingCurve: false },
+  ]);
+  assert.equal(proRata.length, 2);
+  assert.equal(proRata[0].shareBps + proRata[1].shareBps, 10_000);
+  assert.equal(proRata[0].wallet, h1.toBase58());
+
+  // Pool account with holder_rewards_active = 1 in pad[6] (offset 392)
+  const poolBuf = Buffer.from(
+    encodePool({
+      mint,
+      creator,
+      tokenVault,
+      edgeVault: Keypair.generate().publicKey,
+      virtualEdgeReserves: 150_000_000_000_000n,
+      virtualTokenReserves: 1_073_000_000_000_000n,
+      realEdgeReserves: 10_000_000_000n,
+      realTokenReserves: 500_000_000_000_000n,
+      totalSupply: 1_000_000_000_000_000n,
+      decimals: 6,
+    }),
+  );
+  poolBuf[392] = 1; // holder_rewards_active
+
+  const accounts = new Map([
+    [poolPda.toBase58(), { owner: AMM_PROGRAM, data: poolBuf }],
+    [hrVault.toBase58(), { lamports: Number(SYSTEM_RENT_MIN_LAMPORTS + 10_000_000_000n) }],
+    [h1Tok.toBase58(), { owner: AMM_PROGRAM, data: encodeTokenAccountOwner(mint, h1, 300_000_000_000_000n) }],
+    [h2Tok.toBase58(), { owner: AMM_PROGRAM, data: encodeTokenAccountOwner(mint, h2, 200_000_000_000_000n) }],
+    [volAccPda.toBase58(), { owner: AMM_PROGRAM, data: accRaw }],
+    [incVaultPda.toBase58(), { lamports: Number(SYSTEM_RENT_MIN_LAMPORTS + 1_500_000_000n) }],
+  ]);
+  const largestByMint = new Map([
+    [
+      mint.toBase58(),
+      [
+        { address: tokenVault.toBase58(), amount: "500000000000000" },
+        { address: h1Tok.toBase58(), amount: "300000000000000" },
+        { address: h2Tok.toBase58(), amount: "200000000000000" },
+      ],
+    ],
+  ]);
+
+  const { rpc, registerHandle } = makeMockNamesAndRpc({ accounts, largestByMint });
+  registerHandle("topholder", h1.toBase58());
+  const router = createPumpSocialRouter({
+    rpc,
+    db,
+    ammProgramId: AMM_PROGRAM,
+    namesProgramId: NAMES_PROGRAM,
+  });
+  const { baseUrl, close } = await startTestServer(router);
+  try {
+    // GET /api/pump/holder-rewards/:mint
+    const hrRes = await (await fetch(`${baseUrl}/api/pump/holder-rewards/${mint.toBase58()}`)).json();
+    assert.equal(hrRes.holderRewardsActive, true);
+    assert.equal(hrRes.distributableLamports, "10000000000");
+    assert.equal(hrRes.distributablePqsol, 10);
+    assert.equal(hrRes.eligibleCount, 2);
+    assert.equal(hrRes.recipients[0].shareBps, 6000);
+    assert.equal(hrRes.recipients[0].handle, "topholder.pq");
+    assert.equal(hrRes.recipients[1].shareBps, 4000);
+
+    // GET /api/pump/volume-incentives/:address
+    const volRes = await (await fetch(`${baseUrl}/api/pump/volume-incentives/${trader.toBase58()}`)).json();
+    assert.equal(volRes.initialized, true);
+    assert.equal(volRes.totalVolumePqsol, 250);
+    assert.equal(volRes.totalClaimedPqsol, 5);
+    assert.equal(volRes.claimableAboveRentPqsol, 1.5);
+
+    // Build endpoints for Tags 18..=22
+    const postBuild = async (action, body) =>
+      (
+        await fetch(`${baseUrl}/api/pump/build/${action}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+      ).json();
+
+    const b18 = await postBuild("transfer-fee-authority", {
+      authority: creator.toBase58(),
+      pool: poolPda.toBase58(),
+      newAuthority: newAuth.toBase58(),
+    });
+    assert.equal(b18.tag, 18);
+    assert.equal(b18.keys[2].isWritable, true);
+
+    const b18Lock = await postBuild("revoke-fee-authority", {
+      authority: creator.toBase58(),
+      pool: poolPda.toBase58(),
+    });
+    assert.equal(b18Lock.tag, 18);
+    assert.equal(
+      decodeTransferFeeAuthorityData(Buffer.from(b18Lock.dataBase64, "base64")).newAuthority,
+      SystemProgram.programId.toBase58(),
+    );
+
+    const b19 = await postBuild("enable-holder-rewards", {
+      authority: creator.toBase58(),
+      pool: poolPda.toBase58(),
+    });
+    assert.equal(b19.tag, 19);
+    assert.equal(b19.keys.length, 5);
+
+    const b20 = await postBuild("distribute-holder-rewards", {
+      cranker: trader.toBase58(),
+      pool: poolPda.toBase58(),
+      holders: hrRes.recipients,
+    });
+    assert.equal(b20.tag, 20);
+    assert.equal(b20.keys.length, 6);
+
+    const b21 = await postBuild("sync-volume-incentives", {
+      signer: creator.toBase58(),
+      trader: trader.toBase58(),
+      volumeDelta: "10000000000",
+      rewardLamports: "1000000000",
+    });
+    assert.equal(b21.tag, 21);
+    assert.equal(b21.dataLength, 17);
+
+    const b22 = await postBuild("claim-volume-incentives", {
+      trader: trader.toBase58(),
+    });
+    assert.equal(b22.tag, 22);
+    assert.equal(b22.keys.length, 4);
   } finally {
     await close();
     db.close();

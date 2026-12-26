@@ -73,12 +73,14 @@ import { createRpcProxyRouter } from "./rpc-proxy.js";
 import { attachRpcWsProxy } from "./ws-proxy.js";
 import { createRateLimit } from "./rate-limit.js";
 import {
-  createConnection,
-  httpError,
-  readTextCapped,
-  withAgave5ProgramAccounts,
-  wrap,
-} from "./util.js";
+  BRIDGED_TOKEN_DISCRIMINATOR,
+  BRIDGED_TOKEN_SIZE,
+  buildReturnSplToMainnetInstruction,
+  decodeBridgedTokenConfig,
+  decodeGuardianSet,
+  deriveGuardianSetPda,
+} from "./programs.js";
+import { base58Encode, createConnection, httpError, readTextCapped, withAgave5ProgramAccounts, wrap } from "./util.js";
 
 const WEB_PAGES = new Map([
   ["/", "index.html"],
@@ -133,6 +135,34 @@ function resolveSubdomainPage(req) {
   const match = rawHost.match(/^([a-z0-9-]+)\.pqsol\.xyz$/);
   if (!match) return null;
   return SUBDOMAIN_ROOT_PAGE.get(match[1]) || null;
+}
+
+const SUBDOMAIN_LEGACY_PATHS = new Map([
+  ["lattice.pqsol.xyz", new Set(["/wallet", "/wallet.html"])],
+  ["torus.pqsol.xyz", new Set(["/bridge", "/bridge.html"])],
+  ["stake.pqsol.xyz", new Set(["/stake", "/stake.html"])],
+  ["pqns.pqsol.xyz", new Set(["/names", "/names.html"])],
+  ["basis.pqsol.xyz", new Set(["/markets", "/markets.html"])],
+  ["locus.pqsol.xyz", new Set(["/launchpad", "/launchpad.html"])],
+  ["latch.pqsol.xyz", new Set(["/schedules", "/schedules.html"])],
+  ["pqscan.pqsol.xyz", new Set(["/explorer", "/explorer.html"])],
+  ["pqnode.pqsol.xyz", new Set(["/network", "/network.html"])],
+]);
+
+function canonicalHostForPagePath(pathname) {
+  const p = String(pathname || "/");
+  if (p === "/ecosystem" || p === "/ecosystem.html" || p === "/squads" || p === "/multisig") return "pqsol.xyz";
+  if (p === "/wallet" || p === "/wallet.html") return "lattice.pqsol.xyz";
+  if (p === "/bridge" || p === "/bridge.html") return "torus.pqsol.xyz";
+  if (p === "/stake" || p === "/stake.html") return "stake.pqsol.xyz";
+  if (p === "/names" || p === "/names.html") return "pqns.pqsol.xyz";
+  if (p === "/markets" || p === "/markets.html" || p === "/coin" || p.startsWith("/coin/")) return "basis.pqsol.xyz";
+  if (p === "/launchpad" || p === "/launchpad.html") return "locus.pqsol.xyz";
+  if (p === "/schedules" || p === "/schedules.html") return "latch.pqsol.xyz";
+  if (p === "/explorer" || p === "/explorer.html" || p.startsWith("/explorer/")) return "pqscan.pqsol.xyz";
+  if (p === "/network" || p === "/network.html") return "pqnode.pqsol.xyz";
+  if (p === "/docs" || p === "/docs.html" || p.startsWith("/docs/")) return "docs.pqsol.xyz";
+  return null;
 }
 
 const SEGMENT_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -478,6 +508,121 @@ export function createApp(options = {}) {
     "/api/bridge/status",
     wrap(async (_req, res) => {
       res.json(await bridge.bridgeStatus());
+    }),
+  );
+
+  app.get(
+    "/api/bridge/assets",
+    apiReadLimiter,
+    wrap(async (_req, res) => {
+      const pid = pqProgramIds.bridge;
+      const assets = [
+        {
+          symbol: "PQSOL",
+          kind: "native",
+          mainnetMint: EDGE_MAINNET_MINT || null,
+          edgenetMint: "native",
+          decimalsMainnet: 6,
+          decimalsEdgenet: 9,
+          ratio: "1:1",
+          active: true,
+        },
+      ];
+      if (pid && typeof pqSuiteRpc.getProgramAccounts === "function") {
+        try {
+          const rows = await pqSuiteRpc.getProgramAccounts(new PublicKey(pid), {
+            filters: [
+              { dataSize: BRIDGED_TOKEN_SIZE },
+              { memcmp: { offset: 0, bytes: base58Encode(BRIDGED_TOKEN_DISCRIMINATOR) } },
+            ],
+          });
+          for (const row of rows || []) {
+            try {
+              const dec = decodeBridgedTokenConfig(row.account?.data);
+              assets.push({
+                kind: "spl",
+                configPda: row.pubkey?.toBase58?.() || String(row.pubkey),
+                mainnetMint: dec.mainnetMint,
+                edgenetMint: dec.edgenetMint,
+                decimalsMainnet: dec.decimals,
+                decimalsEdgenet: dec.decimals,
+                maxAmountRaw: dec.maxAmountRaw.toString(),
+                totalReleasedRaw: dec.totalReleasedRaw.toString(),
+                totalReturnedRaw: dec.totalReturnedRaw.toString(),
+                releaseCount: dec.releaseCount.toString(),
+                paused: dec.paused,
+                active: !dec.paused,
+              });
+            } catch {}
+          }
+        } catch {}
+      }
+      res.json({ programId: pid || null, count: assets.length, assets });
+    }),
+  );
+
+  app.get(
+    "/api/bridge/guardians",
+    apiReadLimiter,
+    wrap(async (_req, res) => {
+      const pid = pqProgramIds.bridge;
+      if (!pid) {
+        return res.json({ configured: false, mode: "2-of-2", threshold: 2, count: 2, guardians: [] });
+      }
+      const pda = deriveGuardianSetPda(pid);
+      let decoded = null;
+      try {
+        const info = await pqSuiteRpc.getAccountInfo(pda, "confirmed");
+        if (info?.data) decoded = decodeGuardianSet(info.data);
+      } catch {}
+      if (!decoded) {
+        const st = await bridge.bridgeStatus().catch(() => null);
+        return res.json({
+          programId: pid,
+          guardianSetPda: pda.toBase58(),
+          configured: false,
+          mode: "2-of-2 ML-DSA-44 + 2-of-2 XMSS-SHA256",
+          threshold: 2,
+          count: 2,
+          maxGuardians: 7,
+          guardians: [st?.authority, st?.cosigner].filter(Boolean),
+        });
+      }
+      return res.json({
+        programId: pid,
+        guardianSetPda: pda.toBase58(),
+        configured: true,
+        mode: `${decoded.threshold}-of-${decoded.count} ML-DSA-44 Guardians`,
+        setIndex: decoded.setIndex,
+        threshold: decoded.threshold,
+        count: decoded.count,
+        maxGuardians: 7,
+        guardians: decoded.guardians,
+      });
+    }),
+  );
+
+  app.post(
+    "/api/bridge/build/return-spl",
+    bridgeLimiter,
+    wrap(async (req, res) => {
+      const pid = pqProgramIds.bridge;
+      if (!pid) throw httpError(503, "edge-bridge program id not configured");
+      const body = req.body ?? {};
+      const ix = buildReturnSplToMainnetInstruction({ programId: pid, ...body });
+      res.json({
+        action: "return-spl",
+        tag: 7,
+        instruction: {
+          programId: ix.programId.toBase58(),
+          keys: ix.keys.map((k) => ({
+            pubkey: k.pubkey.toBase58(),
+            isSigner: k.isSigner,
+            isWritable: k.isWritable,
+          })),
+          dataBase64: Buffer.from(ix.data).toString("base64"),
+        },
+      });
     }),
   );
 
@@ -969,6 +1114,25 @@ export function createApp(options = {}) {
       const canonical = req.path.replace(/\/+$/, "");
       if (canonical) return res.redirect(301, canonical);
     }
+    const rawHost = String(req.hostname || req.get("host") || "")
+      .toLowerCase()
+      .replace(/:\d+$/, "");
+    if (rawHost.endsWith(".pqsol.xyz")) {
+      const expectedHost = canonicalHostForPagePath(req.path);
+      if (expectedHost && expectedHost !== rawHost) {
+        const qsIdx = req.originalUrl.indexOf("?");
+        const qs = qsIdx >= 0 ? req.originalUrl.slice(qsIdx) : "";
+        const legacySet = SUBDOMAIN_LEGACY_PATHS.get(expectedHost);
+        const targetPath = legacySet && legacySet.has(req.path) ? "/" : req.path;
+        return res.redirect(302, `https://${expectedHost}${targetPath}${qs}`);
+      }
+      const ownLegacy = SUBDOMAIN_LEGACY_PATHS.get(rawHost);
+      if (ownLegacy && ownLegacy.has(req.path)) {
+        const qsIdx = req.originalUrl.indexOf("?");
+        const qs = qsIdx >= 0 ? req.originalUrl.slice(qsIdx) : "";
+        return res.redirect(302, `/${qs}`);
+      }
+    }
     return next();
   });
 
@@ -977,6 +1141,17 @@ export function createApp(options = {}) {
       return res.status(404).type("text").send("Not found");
     }
     return sendWebFile(res, "coin.html");
+  });
+
+  app.get("/claim/:airdropPda", (req, res) => {
+    if (!SEGMENT_PATTERN.test(req.params.airdropPda)) {
+      return res.status(404).type("text").send("Not found");
+    }
+    return sendWebFile(res, "schedules.html");
+  });
+
+  app.get("/explorer/tokens", (_req, res) => {
+    return sendWebFile(res, "explorer.html");
   });
 
   app.get("/explorer/block/:slot", (req, res) => {

@@ -18,14 +18,17 @@ pub const SEED_TICKET: &[u8] = b"ticket";
 pub const SEED_VALIDATORS: &[u8] = b"validators";
 pub const SEED_VSTAKE: &[u8] = b"vstake";
 pub const SEED_TRANSIENT: &[u8] = b"transient";
+pub const SEED_STAKER: &[u8] = b"staker";
 
 pub const DISC_CONFIG: &[u8; 8] = b"PQSTKP01";
 pub const DISC_TICKET: &[u8; 8] = b"PQSTKT01";
 pub const DISC_VALIDATOR_LIST: &[u8; 8] = b"PQSTKV01";
+pub const DISC_STAKER_ROLE: &[u8; 8] = b"PQSTKR01";
 
 /// Fixed account sizes (dust-safe PDA allocations).
 pub const CONFIG_SIZE: usize = 240;
 pub const TICKET_SIZE: usize = 105;
+pub const STAKER_ROLE_SIZE: usize = 48;
 pub const MAX_VALIDATORS: usize = 32;
 pub const VALIDATOR_ENTRY_SIZE: usize = 96;
 pub const VALIDATOR_LIST_HEADER_SIZE: usize = 16;
@@ -86,6 +89,9 @@ pub enum StakePoolError {
     EmptyPool = 6628,
     InvalidTransientStake = 6629,
     StakeAlreadyDelegated = 6630,
+    ValidatorHasStake = 6631,
+    InsufficientValidatorStake = 6632,
+    InvalidStaker = 6633,
 }
 
 impl From<StakePoolError> for ProgramError {
@@ -142,6 +148,10 @@ pub fn transient_stake_pda(
         ],
         program_id,
     )
+}
+
+pub fn staker_role_pda(program_id: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[SEED_PREFIX, SEED_STAKER], program_id)
 }
 
 // ---------------------------------------------------------------------------
@@ -650,6 +660,47 @@ impl ValidatorList {
             count,
             max_validators,
             entries,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State: StakerRole (48 bytes)
+// ---------------------------------------------------------------------------
+//
+// Offset  Size  Field
+// 0       8     discriminator ("PQSTKR01")
+// 8       32    staker
+// 40      1     bump
+// 41      7     reserved (zeros)
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StakerRole {
+    pub staker: Pubkey,
+    pub bump: u8,
+}
+
+impl StakerRole {
+    pub fn pack(&self, dst: &mut [u8]) -> Result<(), ProgramError> {
+        if dst.len() != STAKER_ROLE_SIZE {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        dst.fill(0);
+        dst[0..8].copy_from_slice(DISC_STAKER_ROLE);
+        dst[8..40].copy_from_slice(self.staker.as_ref());
+        dst[40] = self.bump;
+        Ok(())
+    }
+
+    pub fn unpack(src: &[u8]) -> Result<Self, ProgramError> {
+        if src.len() != STAKER_ROLE_SIZE || &src[0..8] != DISC_STAKER_ROLE {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let mut staker = [0u8; 32];
+        staker.copy_from_slice(&src[8..40]);
+        Ok(Self {
+            staker: Pubkey::new_from_array(staker),
+            bump: src[40],
         })
     }
 }

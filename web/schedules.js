@@ -29,6 +29,7 @@
     PAUSABLE: 16,
     CAN_TOPUP: 32,
     AUTO_WITHDRAW: 64,
+    CAN_UPDATE_RATE: 128,
   });
 
   const TAB_META = {
@@ -94,6 +95,7 @@
     crankBusy: false,
     airdrops: [],
     airdropsBusy: false,
+    deepLinkedAirdrop: null,
     builtTree: null,
     builtTreeDecimals: 9,
     builtTreeMint: '',
@@ -884,6 +886,7 @@
     if ($('flagPausable').checked) flags |= STREAM_FLAGS.PAUSABLE;
     if ($('flagCanTopup').checked) flags |= STREAM_FLAGS.CAN_TOPUP;
     if ($('flagAutoWithdraw').checked) flags |= STREAM_FLAGS.AUTO_WITHDRAW;
+    if ($('flagCanUpdateRate').checked) flags |= STREAM_FLAGS.CAN_UPDATE_RATE;
     return flags;
   }
 
@@ -943,6 +946,7 @@
   function streamFlagChips(s) {
     const chips = [];
     if (s.autoWithdraw) chips.push('<span class="latch-chip is-bounty">Auto-Withdraw</span>');
+    if (s.canUpdateRate) chips.push('<span class="latch-chip is-warn">Updatable Rate</span>');
     if (s.pausable) chips.push('<span class="latch-chip">Pausable</span>');
     if (s.canTopup) chips.push('<span class="latch-chip">Top-up</span>');
     if (s.cancelableBySender) chips.push('<span class="latch-chip">Sender cancel</span>');
@@ -968,6 +972,7 @@
     const canResume = isSender && s.pausable && s.status === 1;
     const canCancel = (s.status === 0 || s.status === 1) && ((isSender && s.cancelableBySender) || (isRecipient && s.cancelableByRecipient));
     const canTransfer = (s.status === 0 || s.status === 1) && ((isSender && s.transferableBySender) || (isRecipient && s.transferableByRecipient));
+    const canUpdateRate = isSender && s.canUpdateRate && (s.status === 0 || s.status === 1);
 
     const expanded = state.expandedStreamAction?.pda === s.streamPda ? state.expandedStreamAction.mode : null;
     const pdaAttr = escapeHtml(s.streamPda);
@@ -985,11 +990,19 @@
         <button type="button" class="button button-primary btn-sm" data-stream-action="transfer-confirm" data-pda="${pdaAttr}">Confirm transfer</button>
         <button type="button" class="button btn-sm" data-stream-action="close-inline" data-pda="${pdaAttr}">Cancel</button>
       </div>`;
+    } else if (expanded === 'rate') {
+      inlineForm = `<div class="latch-inline-bar">
+        <input type="text" inputmode="decimal" data-rate-amount-input="${pdaAttr}" placeholder="${s.isNative ? 'New $PQSOL per period' : 'New raw amount per period'}" />
+        <input type="number" min="1" step="1" data-rate-period-input="${pdaAttr}" value="${escapeHtml(s.periodSeconds)}" placeholder="New period (sec)" />
+        <button type="button" class="button button-primary btn-sm" data-stream-action="rate-confirm" data-pda="${pdaAttr}">Confirm rate</button>
+        <button type="button" class="button btn-sm" data-stream-action="close-inline" data-pda="${pdaAttr}">Cancel</button>
+      </div>`;
     }
 
     const actions = [];
     if (canWithdraw) actions.push(`<button type="button" class="button button-primary btn-sm" data-stream-action="withdraw" data-pda="${pdaAttr}">Withdraw</button>`);
     if (canTopup) actions.push(`<button type="button" class="button btn-sm" data-stream-action="open-topup" data-pda="${pdaAttr}">Top Up</button>`);
+    if (canUpdateRate) actions.push(`<button type="button" class="button btn-sm" data-stream-action="open-rate" data-pda="${pdaAttr}">Update Rate</button>`);
     if (canPause) actions.push(`<button type="button" class="button btn-sm" data-stream-action="pause" data-pda="${pdaAttr}">Pause</button>`);
     if (canResume) actions.push(`<button type="button" class="button btn-sm" data-stream-action="resume" data-pda="${pdaAttr}">Resume</button>`);
     if (canTransfer) actions.push(`<button type="button" class="button btn-sm" data-stream-action="open-transfer" data-pda="${pdaAttr}">Transfer Recipient</button>`);
@@ -1109,6 +1122,7 @@
     if (!stream || state.streamsBusy) return;
     if (action === 'open-topup') { state.expandedStreamAction = { pda, mode: 'topup' }; renderStreamsList(); return; }
     if (action === 'open-transfer') { state.expandedStreamAction = { pda, mode: 'transfer' }; renderStreamsList(); return; }
+    if (action === 'open-rate') { state.expandedStreamAction = { pda, mode: 'rate' }; renderStreamsList(); return; }
     if (action === 'close-inline') { state.expandedStreamAction = null; renderStreamsList(); return; }
 
     const addr = activeAddress();
@@ -1154,6 +1168,24 @@
         if (!isValidAddress(newRecipient)) throw new Error('Enter a valid base58 recipient address.');
         body = { authority: addr, streamPda: pda, newRecipient };
         successMsg = 'Stream recipient transferred';
+      } else if (action === 'rate-confirm') {
+        endpoint = 'update-rate';
+        const amtInput = document.querySelector(`[data-rate-amount-input="${pda}"]`);
+        const periodInput = document.querySelector(`[data-rate-period-input="${pda}"]`);
+        const rawText = (amtInput?.value || '').trim();
+        let newAmountPerPeriod;
+        if (stream.isNative) {
+          newAmountPerPeriod = parseUnits(rawText, 9);
+        } else if (/^\d+$/.test(rawText)) {
+          newAmountPerPeriod = BigInt(rawText);
+        } else {
+          throw new Error('For SPL streams, enter new amount per period in integer base units.');
+        }
+        if (newAmountPerPeriod === null || newAmountPerPeriod <= 0n) throw new Error('Enter a valid positive amount per period.');
+        const newPeriodSeconds = Number(periodInput?.value || 0);
+        if (!Number.isInteger(newPeriodSeconds) || newPeriodSeconds < 1) throw new Error('Enter a positive integer period in seconds.');
+        body = { sender: addr, streamPda: pda, newAmountPerPeriod: newAmountPerPeriod.toString(), newPeriodSeconds: String(newPeriodSeconds) };
+        successMsg = 'Stream rate updated';
       } else {
         return;
       }
@@ -1366,6 +1398,12 @@
       const clawbackBtn = me && me === a.creator && a.canClawback && !a.clawedBack
         ? `<button type="button" class="button btn-danger btn-sm" data-airdrop-clawback="${escapeHtml(a.distributorPda)}">Clawback</button>`
         : '';
+      const vestedChip = a.vested
+        ? `<span class="latch-chip is-warn">Vested · Cliff ${((Number(a.unlockCliffBps || 0)) / 100).toFixed(1)}%</span>`
+        : '<span class="latch-chip">Instant</span>';
+      const vestedFact = a.vested
+        ? `<div>Unlock schedule <b>${escapeHtml(fmt.time(a.unlockStartTs))} → ${escapeHtml(fmt.time(a.unlockEndTs))}</b></div>`
+        : '';
       return `<article class="latch-stream-card">
         <div class="between">
           <div>
@@ -1374,7 +1412,10 @@
           </div>
           ${statusBadgeHtml}
         </div>
-        ${eligible ? '<div class="latch-flag-chips"><span class="latch-chip is-bounty">Your wallet is eligible (proof saved locally)</span></div>' : ''}
+        <div class="latch-flag-chips">
+          ${vestedChip}
+          ${eligible ? '<span class="latch-chip is-bounty">Your wallet is eligible (proof saved locally)</span>' : ''}
+        </div>
         <div>
           <div class="progress-meta"><span>Claimed (${escapeHtml(a.numNodesClaimed)}/${escapeHtml(a.maxNumNodes)} nodes)</span><span class="mono">${Number(a.claimedPct || 0).toFixed(1)}%</span></div>
           <div class="latch-progress"><span style="width:${Math.min(100, Number(a.claimedPct || 0))}%"></span></div>
@@ -1384,11 +1425,13 @@
           <div>Max total <b>${escapeHtml(formatStreamAmount(a.maxTotalClaim, a.isNative, a.mint))}</b></div>
           <div>Creator <b><a class="mono" href="${addressLink(a.creator)}">${escapeHtml(fmt.shortAddr(a.creator, 6, 4))}</a></b></div>
           <div>Clawback after <b>${escapeHtml(fmt.time(a.clawbackTs))}</b></div>
+          ${vestedFact}
           <div>Root <b class="mono">${escapeHtml(fmt.shortAddr(a.merkleRootHex, 8, 6))}</b></div>
           <div>PDA <b>${copyPill(a.distributorPda, { short: true, mono: true })}</b></div>
         </div>
         <div class="actions tight">
           <button type="button" class="button btn-sm" data-airdrop-load="${escapeHtml(a.distributorPda)}" data-airdrop-root="${escapeHtml(a.merkleRootHex)}">Load for Claim</button>
+          <button type="button" class="button btn-sm" data-airdrop-copy-link="${escapeHtml(a.distributorPda)}">Copy Claim Portal Link</button>
           ${clawbackBtn}
         </div>
       </article>`;
@@ -1422,7 +1465,8 @@
     if (!isValidAddress(claimant)) { showBoxError('airdropClaimError', 'Enter a valid claimant address (or connect your wallet).'); box.hidden = true; return; }
 
     let treeText = $('claimProofJson').value.trim();
-    const distMeta = state.airdrops.find((a) => a.distributorPda === pda);
+    const distMeta = state.airdrops.find((a) => a.distributorPda === pda)
+      || (state.deepLinkedAirdrop?.distributorPda === pda ? state.deepLinkedAirdrop : null);
     if (!treeText) {
       const saved = findSavedTree(pda, distMeta?.merkleRootHex);
       if (saved) {
@@ -1451,6 +1495,7 @@
     const decimals = Number.isInteger(parsed?.decimals) ? parsed.decimals : (distMeta?.isNative !== false ? 9 : 0);
     const isNative = distMeta ? distMeta.isNative : (!parsed?.mint || parsed.mint === SYSTEM_PROGRAM);
     const mint = distMeta ? (distMeta.isNative ? undefined : distMeta.mint) : (isNative ? undefined : parsed.mint);
+    const vested = Boolean(distMeta ? distMeta.vested : parsed?.vested);
     state.matchedClaim = {
       distributorPda: pda,
       claimant,
@@ -1459,9 +1504,10 @@
       proof: match.proofHex || match.proof || [],
       mint,
       isNative,
+      vested,
     };
     const amtText = isNative ? `${fmt.units(BigInt(match.amount), 9, { maxFrac: 6 })} $PQSOL` : `${match.amount} raw (${decimals}d)`;
-    box.innerHTML = `<div class="between"><b>Eligible to claim</b><span class="badge badge-soft-mint">Index #${escapeHtml(match.index)}</span></div>
+    box.innerHTML = `<div class="between"><b>Eligible to claim${vested ? ' (Vested)' : ''}</b><span class="badge badge-soft-mint">Index #${escapeHtml(match.index)}</span></div>
       <div class="facts mt">
         <div>Allocation <b>${escapeHtml(amtText)}</b></div>
         <div>Proof depth <b>${state.matchedClaim.proof.length} hashes</b></div>
@@ -1654,7 +1700,7 @@
     $(id).addEventListener('input', updateStreamPreview);
     $(id).addEventListener('change', updateStreamPreview);
   }
-  for (const id of ['flagCancelSender', 'flagCancelRecipient', 'flagTransferSender', 'flagTransferRecipient', 'flagPausable', 'flagCanTopup', 'flagAutoWithdraw']) {
+  for (const id of ['flagCancelSender', 'flagCancelRecipient', 'flagTransferSender', 'flagTransferRecipient', 'flagPausable', 'flagCanTopup', 'flagAutoWithdraw', 'flagCanUpdateRate']) {
     $(id).addEventListener('change', updateStreamPreview);
   }
   $('streamForm').addEventListener('submit', async (event) => {
@@ -1845,6 +1891,9 @@
   });
 
   // Merkle Airdrop wiring
+  $('airdropVestedToggle').addEventListener('change', () => {
+    $('airdropVestedFields').hidden = !$('airdropVestedToggle').checked;
+  });
   $('refreshAirdrops').addEventListener('click', () => refreshAirdrops());
   $('buildAirdropTreeBtn').addEventListener('click', async () => {
     try { await buildMerkleTreeFromForm(); } catch (err) { showBoxError('airdropCreateError', err?.message || 'Could not build Merkle tree.'); }
@@ -1869,7 +1918,9 @@
         throw new Error('Clawback time must be on or after both start and end times.');
       }
       const distributorId = newRandomU64().toString();
-      const built = await apiPost('/api/streams/airdrops/build/create', {
+      const isVested = $('airdropVestedToggle').checked;
+      let endpoint = '/api/streams/airdrops/build/create';
+      const payload = {
         creator: addr,
         mint,
         distributorId,
@@ -1879,7 +1930,26 @@
         startTs,
         endTs,
         clawbackTs,
-      });
+      };
+      let unlockStartTs = null;
+      let unlockEndTs = null;
+      let unlockCliffBps = 0;
+      if (isVested) {
+        endpoint = '/api/streams/airdrops/build/create-vested';
+        unlockStartTs = toUnixFromInput($('airdropUnlockStart').value) || startTs;
+        unlockEndTs = toUnixFromInput($('airdropUnlockEnd').value) || Math.max(unlockStartTs, clawbackTs);
+        unlockCliffBps = Math.floor(Number($('airdropCliffBps').value || 0));
+        if (!Number.isInteger(unlockCliffBps) || unlockCliffBps < 0 || unlockCliffBps > 10000) {
+          throw new Error('Cliff BPS must be an integer between 0 and 10000.');
+        }
+        if (unlockEndTs < unlockStartTs) {
+          throw new Error('Unlock end time must be on or after unlock start time.');
+        }
+        payload.unlockStartTs = unlockStartTs;
+        payload.unlockEndTs = unlockEndTs;
+        payload.unlockCliffBps = unlockCliffBps;
+      }
+      const built = await apiPost(endpoint, payload);
       const sent = await sendApiInstruction(built.instruction, addr);
       saveAirdropTree(built.distributorPda, {
         distributorPda: built.distributorPda,
@@ -1889,9 +1959,14 @@
         depth: tree.depth,
         decimals,
         mint: mint || SYSTEM_PROGRAM,
+        vested: isVested,
+        unlockStartTs,
+        unlockEndTs,
+        unlockCliffBps,
         proofs: tree.proofs,
       });
-      setResultBox('airdropCreateResult', `<b>Merkle Airdrop deployed</b><br>Distributor ${copyPill(built.distributorPda, { mono: true })}<br>Tx ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a><br><small>Proof tree saved in this browser for 1-click claiming.</small>`);
+      const portalUrl = `https://pqsol.xyz/claim/${built.distributorPda}`;
+      setResultBox('airdropCreateResult', `<b>${isVested ? 'Vested Merkle Airdrop' : 'Merkle Airdrop'} deployed</b><br>Distributor ${copyPill(built.distributorPda, { mono: true })}<br>Claim portal: <a href="/claim/${escapeHtml(built.distributorPda)}">${escapeHtml(portalUrl)}</a><br>Tx ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a><br><small>Proof tree saved in this browser for 1-click claiming.</small>`);
       toast('Merkle airdrop deployed!', 'success');
       await refreshAirdrops({ silent: true });
       Edge.refreshHeaderBalance();
@@ -1917,14 +1992,27 @@
     showBoxError('airdropClaimError', '');
     hideResultBox('airdropClaimResult');
     try {
-      const built = await apiPost('/api/streams/airdrops/build/claim', {
-        claimant: addr,
-        distributorPda: state.matchedClaim.distributorPda,
-        mint: state.matchedClaim.mint,
-        index: state.matchedClaim.index,
-        amount: state.matchedClaim.amount,
-        proof: state.matchedClaim.proof,
-      });
+      const claimEndpoint = state.matchedClaim.vested
+        ? '/api/streams/airdrops/build/claim-vested'
+        : '/api/streams/airdrops/build/claim';
+      const claimBody = state.matchedClaim.vested
+        ? {
+            claimant: addr,
+            distributorPda: state.matchedClaim.distributorPda,
+            mint: state.matchedClaim.mint,
+            index: state.matchedClaim.index,
+            totalAllocation: state.matchedClaim.amount,
+            proof: state.matchedClaim.proof,
+          }
+        : {
+            claimant: addr,
+            distributorPda: state.matchedClaim.distributorPda,
+            mint: state.matchedClaim.mint,
+            index: state.matchedClaim.index,
+            amount: state.matchedClaim.amount,
+            proof: state.matchedClaim.proof,
+          };
+      const built = await apiPost(claimEndpoint, claimBody);
       const sent = await sendApiInstruction(built.instruction, addr);
       setResultBox('airdropClaimResult', `<b>Airdrop claimed!</b><br>ClaimStatus ${copyPill(built.claimStatusPda, { mono: true })}<br>Tx ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a>`);
       toast('Airdrop claimed!', 'success');
@@ -1939,6 +2027,18 @@
   });
 
   $('airdropsList').addEventListener('click', async (event) => {
+    const copyLinkBtn = event.target.closest('[data-airdrop-copy-link]');
+    if (copyLinkBtn) {
+      const portalUrl = `https://pqsol.xyz/claim/${copyLinkBtn.dataset.airdropCopyLink}`;
+      try {
+        if (Edge.copyText) await Edge.copyText(portalUrl);
+        else await navigator.clipboard.writeText(portalUrl);
+        toast('Claim portal link copied!', 'success');
+      } catch {
+        toast(portalUrl, 'success');
+      }
+      return;
+    }
     const loadBtn = event.target.closest('[data-airdrop-load]');
     if (loadBtn) {
       const pda = loadBtn.dataset.airdropLoad;
@@ -2031,8 +2131,10 @@
   (async () => {
     loadKnown();
     state.scheduleId = newScheduleId();
-    // Sensible default clawback time (+7 days) for Merkle airdrop form
+    // Sensible default clawback time (+7 days) & unlock window for Merkle airdrop form
     $('airdropClawbackTs').value = toLocalDateTimeInput(new Date(Date.now() + 7 * 86400_000));
+    $('airdropUnlockStart').value = toLocalDateTimeInput(new Date());
+    $('airdropUnlockEnd').value = toLocalDateTimeInput(new Date(Date.now() + 7 * 86400_000));
     syncConditionInputs();
     renderMemoCount();
     renderWallet();
@@ -2040,8 +2142,32 @@
     updateStreamPreview();
     renderPayrollPreview();
 
-    const hashTab = (location.hash || '').replace(/^#/, '').toLowerCase();
-    if (TAB_META[hashTab]) switchTab(hashTab);
+    const claimMatch = location.pathname.match(/^\/claim\/([1-9A-HJ-NP-Za-km-z]{32,44})$/);
+    if (claimMatch) {
+      switchTab('airdrops');
+      const targetPda = claimMatch[1];
+      $('claimDistributorPda').value = targetPda;
+      const banner = $('claimDeepLinkBanner');
+      banner.hidden = false;
+      banner.innerHTML = `<div class="loading">Loading claim portal ${escapeHtml(fmt.shortAddr(targetPda, 6, 4))}…</div>`;
+      apiGet(`/api/streams/airdrops/${encodeURIComponent(targetPda)}`).then((dist) => {
+        state.deepLinkedAirdrop = dist;
+        banner.innerHTML = `<div class="between"><b>Claim Portal · Distributor #${escapeHtml(dist.distributorId)}</b><span class="badge ${dist.vested ? 'badge-warn' : 'badge-soft-mint'}">${dist.vested ? `Vested (${(Number(dist.unlockCliffBps || 0) / 100).toFixed(1)}% cliff)` : 'Instant'}</span></div>
+          <div class="facts mt">
+            <div>Asset <b>${dist.isNative ? 'Native $PQSOL' : escapeHtml(fmt.shortAddr(dist.mint, 6, 4))}</b></div>
+            <div>Claimed <b>${escapeHtml(dist.numNodesClaimed)}/${escapeHtml(dist.maxNumNodes)} (${Number(dist.claimedPct || 0).toFixed(1)}%)</b></div>
+            ${dist.vested ? `<div>Unlock <b>${escapeHtml(fmt.time(dist.unlockStartTs))} → ${escapeHtml(fmt.time(dist.unlockEndTs))}</b></div>` : ''}
+          </div>`;
+        const saved = findSavedTree(targetPda, dist.merkleRootHex);
+        if (saved && !$('claimProofJson').value.trim()) $('claimProofJson').value = JSON.stringify(saved, null, 2);
+        if ($('claimProofJson').value.trim()) checkAirdropEligibility();
+      }).catch((err) => {
+        banner.innerHTML = `<span class="error-text">${escapeHtml(err?.message || 'Could not load airdrop distributor.')}</span>`;
+      });
+    } else {
+      const hashTab = (location.hash || '').replace(/^#/, '').toLowerCase();
+      if (TAB_META[hashTab]) switchTab(hashTab);
+    }
 
     try { await W.ready(); } catch {}
     renderWallet();

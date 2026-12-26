@@ -20,17 +20,22 @@ use solana_program::{
     entrypoint::ProgramResult,
     program::{invoke, invoke_signed},
     program_error::ProgramError,
+    program_pack::Pack,
     pubkey::Pubkey,
     rent::Rent,
     system_instruction,
     system_program,
     sysvar::Sysvar,
 };
+use spl_token::state::{Account as SplTokenAccount, Mint as SplMint};
 
 pub mod state;
 use state::{
-    config_pda, deposit_pda, lamports_to_spl_raw, vault_pda, BridgeConfig, ProcessedDeposit,
-    CONFIG_SEED, CONFIG_SIZE, DEPOSIT_SEED, DEPOSIT_SIZE, MIN_BRIDGE_LAMPORTS, VAULT_SEED,
+    bridged_token_pda, bridged_token_vault_pda, config_pda, deposit_pda, guardian_set_pda,
+    lamports_to_spl_raw, vault_pda, BridgeConfig, BridgedTokenConfig, GuardianSet,
+    ProcessedDeposit, BRIDGED_TOKEN_SEED, BRIDGED_TOKEN_SIZE, BRIDGED_TOKEN_VAULT_SEED,
+    CONFIG_SEED, CONFIG_SIZE, DEPOSIT_SEED, DEPOSIT_SIZE, GUARDIAN_SET_SEED, GUARDIAN_SET_SIZE,
+    MAX_GUARDIANS, MIN_BRIDGE_LAMPORTS, VAULT_SEED,
 };
 
 pub const TAG_INIT_BRIDGE: u8 = 0;
@@ -38,6 +43,10 @@ pub const TAG_RELEASE_TO_EDGENET: u8 = 1;
 pub const TAG_RETURN_TO_MAINNET: u8 = 2;
 pub const TAG_UPDATE_CONFIG: u8 = 3;
 pub const TAG_ROTATE_AUTHORITY: u8 = 4;
+pub const TAG_REGISTER_BRIDGED_TOKEN: u8 = 5;
+pub const TAG_RELEASE_SPL_TO_EDGENET: u8 = 6;
+pub const TAG_RETURN_SPL_TO_MAINNET: u8 = 7;
+pub const TAG_CONFIGURE_GUARDIANS: u8 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -79,6 +88,10 @@ pub fn process_instruction(
         TAG_RETURN_TO_MAINNET => return_to_mainnet(program_id, accounts, rest),
         TAG_UPDATE_CONFIG => update_config(program_id, accounts, rest),
         TAG_ROTATE_AUTHORITY => rotate_authority(program_id, accounts, rest),
+        TAG_REGISTER_BRIDGED_TOKEN => register_bridged_token(program_id, accounts, rest),
+        TAG_RELEASE_SPL_TO_EDGENET => release_spl_to_edgenet(program_id, accounts, rest),
+        TAG_RETURN_SPL_TO_MAINNET => return_spl_to_mainnet(program_id, accounts, rest),
+        TAG_CONFIGURE_GUARDIANS => configure_guardians(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -690,6 +703,442 @@ fn rotate_authority(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) 
 }
 
 // ---------------------------------------------------------------------------
+// Multi-Asset SPL Bridge (Tags 5..=7) + N-of-M Guardian Set (Tag 8)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegisterBridgedTokenArgs {
+    pub mainnet_mint: Pubkey,
+    pub edgenet_mint: Pubkey,
+    pub decimals: u8,
+    pub max_amount_raw: u64,
+    pub paused: u8,
+}
+
+pub fn parse_register_bridged_token(d: &[u8]) -> Result<RegisterBridgedTokenArgs, ProgramError> {
+    if d.len() != 74 {
+        return Err(EdgeBridgeError::InvalidInstruction.into());
+    }
+    let paused = d[73];
+    if paused > 1 {
+        return Err(EdgeBridgeError::InvalidArgument.into());
+    }
+    let mainnet_mint = Pubkey::new_from_array(d[0..32].try_into().unwrap());
+    let edgenet_mint = Pubkey::new_from_array(d[32..64].try_into().unwrap());
+    if mainnet_mint == Pubkey::default() || edgenet_mint == Pubkey::default() {
+        return Err(EdgeBridgeError::InvalidArgument.into());
+    }
+    Ok(RegisterBridgedTokenArgs {
+        mainnet_mint,
+        edgenet_mint,
+        decimals: d[64],
+        max_amount_raw: u64::from_le_bytes(d[65..73].try_into().unwrap()),
+        paused,
+    })
+}
+
+pub fn parse_configure_guardians(d: &[u8]) -> Result<(u8, Vec<Pubkey>), ProgramError> {
+    if d.len() < 2 {
+        return Err(EdgeBridgeError::InvalidInstruction.into());
+    }
+    let threshold = d[0];
+    let count = d[1] as usize;
+    if count < 2 || count > MAX_GUARDIANS || threshold < 2 || (threshold as usize) > count {
+        return Err(EdgeBridgeError::InvalidArgument.into());
+    }
+    if d.len() != 2 + count * 32 {
+        return Err(EdgeBridgeError::InvalidInstruction.into());
+    }
+    let mut list = Vec::with_capacity(count);
+    for i in 0..count {
+        let off = 2 + i * 32;
+        let pk = Pubkey::new_from_array(d[off..off + 32].try_into().unwrap());
+        if pk == Pubkey::default() || list.contains(&pk) {
+            return Err(EdgeBridgeError::InvalidArgument.into());
+        }
+        list.push(pk);
+    }
+    Ok((threshold, list))
+}
+
+fn require_spl_token_program(ai: &AccountInfo) -> ProgramResult {
+    if ai.key != &spl_token::ID {
+        return Err(EdgeBridgeError::BadPda.into());
+    }
+    Ok(())
+}
+
+// 5 - RegisterBridgedToken (2-of-2 ML-DSA-44 governance registers/updates a graduated coin or SPL asset)
+fn register_bridged_token(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_register_bridged_token(rest)?;
+    let authority = account(accounts, 0)?;
+    let cosigner = account(accounts, 1)?;
+    let config_ai = account(accounts, 2)?;
+    let edgenet_mint_ai = account(accounts, 3)?;
+    let token_cfg_ai = account(accounts, 4)?;
+    let token_vault_ai = account(accounts, 5)?;
+    let token_program_ai = account(accounts, 6)?;
+    let system_program_ai = account(accounts, 7)?;
+
+    require_spl_token_program(token_program_ai)?;
+    require_system_program(system_program_ai)?;
+
+    let config = load_config(program_id, config_ai)?;
+    validate_authorities(
+        authority.key,
+        cosigner.key,
+        authority.is_signer,
+        cosigner.is_signer,
+        &config,
+    )?;
+    if edgenet_mint_ai.key != &args.edgenet_mint || edgenet_mint_ai.owner != &spl_token::ID {
+        return Err(EdgeBridgeError::InvalidArgument.into());
+    }
+    let mint = SplMint::unpack(&edgenet_mint_ai.data.borrow())
+        .map_err(|_| EdgeBridgeError::InvalidArgument)?;
+    if mint.decimals != args.decimals {
+        return Err(EdgeBridgeError::InvalidArgument.into());
+    }
+
+    let (expected_cfg, bump) = bridged_token_pda(program_id, &args.mainnet_mint);
+    let (expected_vault, vault_bump) = bridged_token_vault_pda(program_id, &args.mainnet_mint);
+    if token_cfg_ai.key != &expected_cfg || token_vault_ai.key != &expected_vault {
+        return Err(EdgeBridgeError::BadPda.into());
+    }
+
+    let rec = if token_cfg_ai.owner == program_id {
+        let mut existing = BridgedTokenConfig::unpack(&token_cfg_ai.data.borrow())?;
+        if existing.mainnet_mint != args.mainnet_mint || existing.edgenet_mint != args.edgenet_mint {
+            return Err(EdgeBridgeError::InvalidArgument.into());
+        }
+        existing.max_amount_raw = args.max_amount_raw;
+        existing.paused = args.paused;
+        existing
+    } else {
+        deposit_is_fresh(
+            token_cfg_ai.owner,
+            token_cfg_ai.lamports(),
+            token_cfg_ai.data_is_empty(),
+            program_id,
+        )?;
+        create_program_account(
+            authority,
+            token_cfg_ai,
+            system_program_ai,
+            program_id,
+            BRIDGED_TOKEN_SIZE,
+            &[BRIDGED_TOKEN_SEED, args.mainnet_mint.as_ref(), &[bump]],
+        )?;
+        if token_vault_ai.owner == &system_program::ID && token_vault_ai.data_is_empty() {
+            create_program_account(
+                authority,
+                token_vault_ai,
+                system_program_ai,
+                &spl_token::ID,
+                SplTokenAccount::LEN,
+                &[
+                    BRIDGED_TOKEN_VAULT_SEED,
+                    args.mainnet_mint.as_ref(),
+                    &[vault_bump],
+                ],
+            )?;
+            let init_ix = spl_token::instruction::initialize_account3(
+                &spl_token::ID,
+                token_vault_ai.key,
+                edgenet_mint_ai.key,
+                config_ai.key,
+            )?;
+            invoke(
+                &init_ix,
+                &[
+                    token_vault_ai.clone(),
+                    edgenet_mint_ai.clone(),
+                    token_program_ai.clone(),
+                ],
+            )?;
+        }
+        BridgedTokenConfig {
+            mainnet_mint: args.mainnet_mint,
+            edgenet_mint: args.edgenet_mint,
+            max_amount_raw: args.max_amount_raw,
+            total_released_raw: 0,
+            total_returned_raw: 0,
+            release_count: 0,
+            decimals: args.decimals,
+            paused: args.paused,
+            bump,
+            vault_bump,
+        }
+    };
+    rec.pack(&mut token_cfg_ai.data.borrow_mut())?;
+    solana_program::msg!(
+        "EDGE_SPL_TOKEN_REG:{}:{}:{}:{}",
+        rec.mainnet_mint,
+        rec.edgenet_mint,
+        rec.decimals,
+        rec.max_amount_raw
+    );
+    Ok(())
+}
+
+// 6 - ReleaseSplToEdgenet (2-of-2 ML-DSA-44 release of registered SPL asset with replay PDA)
+fn release_spl_to_edgenet(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_release(rest)?;
+    let authority = account(accounts, 0)?;
+    let cosigner = account(accounts, 1)?;
+    let config_ai = account(accounts, 2)?;
+    let token_cfg_ai = account(accounts, 3)?;
+    let token_vault_ai = account(accounts, 4)?;
+    let processed_ai = account(accounts, 5)?;
+    let recipient_tok_ai = account(accounts, 6)?;
+    let token_program_ai = account(accounts, 7)?;
+    let system_program_ai = account(accounts, 8)?;
+
+    require_spl_token_program(token_program_ai)?;
+    require_system_program(system_program_ai)?;
+
+    let config = load_config(program_id, config_ai)?;
+    validate_authorities(
+        authority.key,
+        cosigner.key,
+        authority.is_signer,
+        cosigner.is_signer,
+        &config,
+    )?;
+    ensure_not_paused(&config)?;
+
+    if token_cfg_ai.owner != program_id {
+        return Err(EdgeBridgeError::BadConfig.into());
+    }
+    let mut tcfg = BridgedTokenConfig::unpack(&token_cfg_ai.data.borrow())?;
+    if tcfg.paused != 0 {
+        return Err(EdgeBridgeError::Paused.into());
+    }
+    if args.amount_lamports == 0 || args.amount_lamports > tcfg.max_amount_raw {
+        return Err(EdgeBridgeError::AmountExceedsMax.into());
+    }
+    let (expected_cfg, _) = bridged_token_pda(program_id, &tcfg.mainnet_mint);
+    let (expected_vault, _) = bridged_token_vault_pda(program_id, &tcfg.mainnet_mint);
+    if token_cfg_ai.key != &expected_cfg || token_vault_ai.key != &expected_vault {
+        return Err(EdgeBridgeError::BadPda.into());
+    }
+    let (expected_dep, dep_bump) = deposit_pda(program_id, &args.deposit_id);
+    if processed_ai.key != &expected_dep {
+        return Err(EdgeBridgeError::BadPda.into());
+    }
+    deposit_is_fresh(
+        processed_ai.owner,
+        processed_ai.lamports(),
+        processed_ai.data_is_empty(),
+        program_id,
+    )?;
+
+    create_program_account(
+        authority,
+        processed_ai,
+        system_program_ai,
+        program_id,
+        DEPOSIT_SIZE,
+        &[DEPOSIT_SEED, &args.deposit_id, &[dep_bump]],
+    )?;
+
+    let xfer = spl_token::instruction::transfer(
+        &spl_token::ID,
+        token_vault_ai.key,
+        recipient_tok_ai.key,
+        config_ai.key,
+        &[],
+        args.amount_lamports,
+    )?;
+    invoke_signed(
+        &xfer,
+        &[
+            token_vault_ai.clone(),
+            recipient_tok_ai.clone(),
+            config_ai.clone(),
+            token_program_ai.clone(),
+        ],
+        &[&[CONFIG_SEED, &[config.config_bump]]],
+    )?;
+
+    let rec = ProcessedDeposit {
+        deposit_id: args.deposit_id,
+        amount_lamports: args.amount_lamports,
+        processed_slot: Clock::get()?.slot,
+    };
+    rec.pack(&mut processed_ai.data.borrow_mut())?;
+    let (tot, cnt) = accumulate_release(
+        tcfg.total_released_raw,
+        tcfg.release_count,
+        args.amount_lamports,
+    )?;
+    tcfg.total_released_raw = tot;
+    tcfg.release_count = cnt;
+    tcfg.pack(&mut token_cfg_ai.data.borrow_mut())?;
+
+    solana_program::msg!(
+        "EDGE_SPL_RELEASE:{}:{}:{}:{}",
+        tcfg.mainnet_mint,
+        tcfg.edgenet_mint,
+        recipient_tok_ai.key,
+        args.amount_lamports
+    );
+    Ok(())
+}
+
+// 7 - ReturnSplToMainnet (1-signer ML-DSA-44 user returns registered SPL asset to Mainnet)
+fn return_spl_to_mainnet(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_return(rest)?;
+    let user = account(accounts, 0)?;
+    let config_ai = account(accounts, 1)?;
+    let token_cfg_ai = account(accounts, 2)?;
+    let token_vault_ai = account(accounts, 3)?;
+    let user_tok_ai = account(accounts, 4)?;
+    let token_program_ai = account(accounts, 5)?;
+
+    if !user.is_signer {
+        return Err(EdgeBridgeError::Unauthorized.into());
+    }
+    require_spl_token_program(token_program_ai)?;
+    let config = load_config(program_id, config_ai)?;
+    ensure_not_paused(&config)?;
+    if args.mainnet_recipient == Pubkey::default() {
+        return Err(EdgeBridgeError::InvalidArgument.into());
+    }
+
+    if token_cfg_ai.owner != program_id {
+        return Err(EdgeBridgeError::BadConfig.into());
+    }
+    let mut tcfg = BridgedTokenConfig::unpack(&token_cfg_ai.data.borrow())?;
+    if tcfg.paused != 0 {
+        return Err(EdgeBridgeError::Paused.into());
+    }
+    if args.amount_lamports == 0 || args.amount_lamports > tcfg.max_amount_raw {
+        return Err(EdgeBridgeError::AmountExceedsMax.into());
+    }
+    let (expected_cfg, _) = bridged_token_pda(program_id, &tcfg.mainnet_mint);
+    let (expected_vault, _) = bridged_token_vault_pda(program_id, &tcfg.mainnet_mint);
+    if token_cfg_ai.key != &expected_cfg || token_vault_ai.key != &expected_vault {
+        return Err(EdgeBridgeError::BadPda.into());
+    }
+
+    let xfer = spl_token::instruction::transfer(
+        &spl_token::ID,
+        user_tok_ai.key,
+        token_vault_ai.key,
+        user.key,
+        &[],
+        args.amount_lamports,
+    )?;
+    invoke(
+        &xfer,
+        &[
+            user_tok_ai.clone(),
+            token_vault_ai.clone(),
+            user.clone(),
+            token_program_ai.clone(),
+        ],
+    )?;
+
+    tcfg.total_returned_raw = accumulate_return(tcfg.total_returned_raw, args.amount_lamports)?;
+    tcfg.pack(&mut token_cfg_ai.data.borrow_mut())?;
+
+    solana_program::msg!(
+        "EDGE_SPL_RETURN:{}:{}:{}:{}:{}",
+        tcfg.mainnet_mint,
+        tcfg.edgenet_mint,
+        user.key,
+        args.mainnet_recipient,
+        args.amount_lamports
+    );
+    Ok(())
+}
+
+// 8 - ConfigureGuardians (2-of-2 ML-DSA-44 creates/updates N-of-M GuardianSet PDA up to 7 guardians)
+fn configure_guardians(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let (threshold, list) = parse_configure_guardians(rest)?;
+    let authority = account(accounts, 0)?;
+    let cosigner = account(accounts, 1)?;
+    let config_ai = account(accounts, 2)?;
+    let guardian_set_ai = account(accounts, 3)?;
+    let system_program_ai = account(accounts, 4)?;
+
+    require_system_program(system_program_ai)?;
+    let config = load_config(program_id, config_ai)?;
+    validate_authorities(
+        authority.key,
+        cosigner.key,
+        authority.is_signer,
+        cosigner.is_signer,
+        &config,
+    )?;
+
+    let (expected_gs, bump) = guardian_set_pda(program_id);
+    if guardian_set_ai.key != &expected_gs {
+        return Err(EdgeBridgeError::BadPda.into());
+    }
+
+    let next_index = if guardian_set_ai.owner == program_id {
+        let prev = GuardianSet::unpack(&guardian_set_ai.data.borrow())?;
+        prev.set_index
+            .checked_add(1)
+            .ok_or(EdgeBridgeError::MathOverflow)?
+    } else {
+        deposit_is_fresh(
+            guardian_set_ai.owner,
+            guardian_set_ai.lamports(),
+            guardian_set_ai.data_is_empty(),
+            program_id,
+        )?;
+        create_program_account(
+            authority,
+            guardian_set_ai,
+            system_program_ai,
+            program_id,
+            GUARDIAN_SET_SIZE,
+            &[GUARDIAN_SET_SEED, &[bump]],
+        )?;
+        1
+    };
+
+    let mut guardians = [Pubkey::default(); MAX_GUARDIANS];
+    for (i, g) in list.iter().enumerate() {
+        guardians[i] = *g;
+    }
+    let gs = GuardianSet {
+        threshold,
+        count: list.len() as u8,
+        bump,
+        set_index: next_index,
+        guardians,
+    };
+    gs.pack(&mut guardian_set_ai.data.borrow_mut())?;
+    solana_program::msg!(
+        "EDGE_GUARDIANS_SET:{}:{}:{}",
+        gs.set_index,
+        gs.threshold,
+        gs.count
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
 
@@ -1067,6 +1516,74 @@ mod tests {
         );
         assert!(parse_rotate_authority(&buf[..63]).is_err());
         assert!(parse_rotate_authority(&[0u8; 65]).is_err());
+    }
+
+    #[test]
+    fn bridged_token_and_guardian_set_roundtrip_and_validation() {
+        let m_mint = Pubkey::new_from_array([33u8; 32]);
+        let e_mint = Pubkey::new_from_array([44u8; 32]);
+        let mut reg = Vec::with_capacity(74);
+        reg.extend_from_slice(m_mint.as_ref());
+        reg.extend_from_slice(e_mint.as_ref());
+        reg.push(6);
+        reg.extend_from_slice(&500_000_000_000u64.to_le_bytes());
+        reg.push(0);
+        let parsed = parse_register_bridged_token(&reg).unwrap();
+        assert_eq!(parsed.mainnet_mint, m_mint);
+        assert_eq!(parsed.edgenet_mint, e_mint);
+        assert_eq!(parsed.decimals, 6);
+        assert_eq!(parsed.max_amount_raw, 500_000_000_000);
+        assert_eq!(parsed.paused, 0);
+
+        let rec = BridgedTokenConfig {
+            mainnet_mint: m_mint,
+            edgenet_mint: e_mint,
+            max_amount_raw: 500_000_000_000,
+            total_released_raw: 1_000,
+            total_returned_raw: 500,
+            release_count: 2,
+            decimals: 6,
+            paused: 0,
+            bump: 253,
+            vault_bump: 252,
+        };
+        let mut tbuf = vec![0u8; BRIDGED_TOKEN_SIZE];
+        rec.pack(&mut tbuf).unwrap();
+        assert_eq!(BridgedTokenConfig::unpack(&tbuf).unwrap(), rec);
+
+        // N-of-M GuardianSet validation (3-of-5)
+        let gs_keys: Vec<Pubkey> = (1..=5).map(|i| Pubkey::new_from_array([i; 32])).collect();
+        let mut gdata = vec![3u8, 5u8];
+        for k in &gs_keys {
+            gdata.extend_from_slice(k.as_ref());
+        }
+        let (th, list) = parse_configure_guardians(&gdata).unwrap();
+        assert_eq!(th, 3);
+        assert_eq!(list.len(), 5);
+        // Reject threshold < 2, threshold > count, duplicate guardian
+        assert!(parse_configure_guardians(&[1, 2]).is_err());
+        let mut dup = vec![2u8, 2u8];
+        dup.extend_from_slice(gs_keys[0].as_ref());
+        dup.extend_from_slice(gs_keys[0].as_ref());
+        assert!(parse_configure_guardians(&dup).is_err());
+
+        let mut arr = [Pubkey::default(); MAX_GUARDIANS];
+        for (i, k) in gs_keys.iter().enumerate() {
+            arr[i] = *k;
+        }
+        let gs = GuardianSet {
+            threshold: 3,
+            count: 5,
+            bump: 251,
+            set_index: 1,
+            guardians: arr,
+        };
+        let mut gbuf = vec![0u8; GUARDIAN_SET_SIZE];
+        gs.pack(&mut gbuf).unwrap();
+        let back = GuardianSet::unpack(&gbuf).unwrap();
+        assert_eq!(back, gs);
+        assert!(back.contains(&gs_keys[4]));
+        assert!(!back.contains(&Pubkey::new_from_array([99u8; 32])));
     }
 }
 

@@ -6416,11 +6416,13 @@ body:not(.app-standalone):is(.page-launchpad, .page-markets, .page-coin, .page-b
 }
 
 .mtu-free {
-  flex: 1;
+  flex: 0 0 auto;
+  min-width: max-content;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 0 8px;
+  padding: 0 10px;
+  white-space: nowrap;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;

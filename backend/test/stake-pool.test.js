@@ -7,24 +7,31 @@ import { deriveMlDsa44Keypair } from "../src/pq.js";
 import {
   CONFIG_SIZE,
   DISC_CONFIG,
+  DISC_STAKER_ROLE,
   DISC_TICKET,
   DISC_VALIDATOR_LIST,
   MAX_PQ_SINGLE_SIGNER_WIRE_BYTES,
   MAX_VALIDATORS,
   RATE_SCALE_E9,
+  STAKER_ROLE_SIZE,
   TAG_ADD_VALIDATOR_TO_POOL,
   TAG_CLAIM_UNSTAKE,
   TAG_DECREASE_VALIDATOR_STAKE,
   TAG_DEPOSIT_PQSOL,
+  TAG_DEPOSIT_STAKE,
   TAG_HARVEST_VALIDATOR_STAKE,
   TAG_INCREASE_VALIDATOR_STAKE,
   TAG_INIT_POOL,
   TAG_INIT_VALIDATOR_LIST,
   TAG_INJECT_REWARDS,
   TAG_ORDER_UNSTAKE,
+  TAG_REMOVE_VALIDATOR_FROM_POOL,
   TAG_ROTATE_MANAGER,
+  TAG_SET_STAKER,
   TAG_UPDATE_CONFIG,
+  TAG_UPDATE_VALIDATOR_LIST_BALANCE,
   TAG_WITHDRAW_INSTANT,
+  TAG_WITHDRAW_STAKE,
   TICKET_SIZE,
   VALIDATOR_ENTRY_SIZE,
   VALIDATOR_LIST_HEADER_SIZE,
@@ -35,25 +42,32 @@ import {
   buildClaimUnstakeIx,
   buildDecreaseValidatorStakeIx,
   buildDepositPqsolIx,
+  buildDepositStakeIx,
   buildHarvestValidatorStakeIx,
   buildIncreaseValidatorStakeIx,
   buildInitPoolIx,
   buildInitValidatorListIx,
   buildInjectRewardsIx,
   buildOrderUnstakeIx,
+  buildRemoveValidatorIx,
   buildRotateManagerIx,
+  buildSetStakerIx,
   buildUpdateConfigIx,
+  buildUpdateValidatorBalanceIx,
   buildWithdrawInstantIx,
+  buildWithdrawStakeIx,
   calcLamportsWithdrawAmount,
   calcPoolTokensForDeposit,
   createStakePoolRouter,
   decodeStakePoolConfig,
   decodeStakePoolInstruction,
+  decodeStakerRole,
   decodeUnstakeTicket,
   decodeValidatorList,
   deriveReserveVaultPda,
   deriveStPqsolMintPda,
   deriveStakePoolConfigPda,
+  deriveStakerRolePda,
   deriveTransientStakePda,
   deriveUnstakeTicketPda,
   deriveValidatorListPda,
@@ -580,6 +594,121 @@ test("Express router serves /spec, /quote, /tickets/:owner, and /build/:action",
   }
 });
 
+test("Tags 13..=17 StakerRole decoder, builders/decoders, metadata.json, and /build routes", async () => {
+  const programId = Keypair.generate().publicKey;
+  const manager = pqSigner(61).address;
+  const staker = pqSigner(62).address;
+  const user = pqSigner(63).address;
+  const vote = Keypair.generate().publicKey;
+  const userStake = Keypair.generate().publicKey;
+  const destStake = Keypair.generate().publicKey;
+
+  const [stakerRolePda, stakerBump] = deriveStakerRolePda(programId);
+  const [mintPda] = deriveStPqsolMintPda(programId);
+
+  // StakerRole 48-byte decoder round-trip
+  const roleBuf = Buffer.alloc(STAKER_ROLE_SIZE);
+  DISC_STAKER_ROLE.copy(roleBuf, 0);
+  staker.toBuffer().copy(roleBuf, 8);
+  roleBuf[40] = stakerBump;
+  const decodedRole = decodeStakerRole(roleBuf);
+  assert.equal(decodedRole.staker.toBase58(), staker.toBase58());
+  assert.equal(decodedRole.bump, stakerBump);
+
+  // Instruction round-trips for Tags 13..=17
+  assert.deepEqual(
+    decodeStakePoolInstruction(buildSetStakerIx({ programId, manager, newStaker: staker }).data),
+    { tag: TAG_SET_STAKER, name: "SetStaker", newStaker: staker },
+  );
+  assert.deepEqual(
+    decodeStakePoolInstruction(
+      buildUpdateValidatorBalanceIx({
+        programId,
+        authority: user,
+        voteAccount: vote,
+        transientSeed: 123n,
+      }).data,
+    ),
+    { tag: TAG_UPDATE_VALIDATOR_LIST_BALANCE, name: "UpdateValidatorListBalance", transientSeed: 123n },
+  );
+  const rmIx = buildRemoveValidatorIx({
+    programId,
+    authority: staker,
+    voteAccount: vote,
+    useStakerRole: true,
+  });
+  assert.equal(rmIx.keys.length, 5);
+  assert.equal(rmIx.keys[4].pubkey.toBase58(), stakerRolePda.toBase58());
+  assert.deepEqual(decodeStakePoolInstruction(rmIx.data), {
+    tag: TAG_REMOVE_VALIDATOR_FROM_POOL,
+    name: "RemoveValidatorFromPool",
+  });
+  assert.deepEqual(
+    decodeStakePoolInstruction(
+      buildDepositStakeIx({
+        programId,
+        user,
+        userStakeAccount: userStake,
+        voteAccount: vote,
+        minPoolTokensOut: 900n,
+      }).data,
+    ),
+    { tag: TAG_DEPOSIT_STAKE, name: "DepositStake", minPoolTokensOut: 900n },
+  );
+  assert.deepEqual(
+    decodeStakePoolInstruction(
+      buildWithdrawStakeIx({
+        programId,
+        user,
+        voteAccount: vote,
+        destStakeAccount: destStake,
+        poolTokensIn: 500n,
+        minLamportsOut: 490n,
+      }).data,
+    ),
+    { tag: TAG_WITHDRAW_STAKE, name: "WithdrawStake", poolTokensIn: 500n, minLamportsOut: 490n },
+  );
+
+  // Express routes: metadata.json + build/{set-staker,update-validator-balance,remove-validator,deposit-stake,withdraw-stake}
+  const app = express();
+  app.use(express.json());
+  app.use(createStakePoolRouter({ rpc: null, programId }));
+  app.use((err, _req, res, _next) => {
+    res.status(err.status || 500).json({ error: err.message });
+  });
+  const { server, baseUrl } = await startServer(app);
+  try {
+    const metaRes = await fetch(`${baseUrl}/api/stake-pool/metadata.json`);
+    assert.equal(metaRes.status, 200);
+    const meta = await metaRes.json();
+    assert.equal(meta.symbol, "stPQSOL");
+    assert.equal(meta.decimals, 9);
+    assert.equal(meta.mint, mintPda.toBase58());
+    assert.equal(meta.programId, programId.toBase58());
+
+    const actions = [
+      ["set-staker", { manager: manager.toBase58(), newStaker: staker.toBase58() }],
+      ["update-validator-balance", { authority: user.toBase58(), voteAccount: vote.toBase58(), transientSeed: "7" }],
+      ["remove-validator", { authority: staker.toBase58(), voteAccount: vote.toBase58(), useStakerRole: true }],
+      ["deposit-stake", { user: user.toBase58(), userStakeAccount: userStake.toBase58(), voteAccount: vote.toBase58(), minPoolTokensOut: "100" }],
+      ["withdraw-stake", { user: user.toBase58(), voteAccount: vote.toBase58(), destStakeAccount: destStake.toBase58(), poolTokensIn: "200", minLamportsOut: "190" }],
+    ];
+    for (const [action, body] of actions) {
+      const res = await fetch(`${baseUrl}/api/stake-pool/build/${action}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 200, `build/${action} failed`);
+      const json = await res.json();
+      assert.equal(json.action, action);
+      assert.equal(json.signersRequired, 1);
+    }
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});
+
 test("multi-validator PDAs, ValidatorList decoder, Tags 8..=12 round-trip, and wire sizes <= 4,928 B", () => {
   const programId = Keypair.generate().publicKey;
   const manager = pqSigner(41);
@@ -695,9 +824,9 @@ test("multi-validator PDAs, ValidatorList decoder, Tags 8..=12 round-trip, and w
     /default pubkey/,
   );
 
-  // All 14 instruction variants (Tags 0..=12 + transient Tag 10) fit in 1-signer V2 <= 4,928 B
+  // All 19 instruction variants (Tags 0..=17 + transient Tag 10) fit in 1-signer V2 <= 4,928 B
   const bench = measureStakePoolWireSizes({ programId, signer: manager, newManager: vote1 });
-  assert.equal(Object.keys(bench.instructions).length, 14);
+  assert.equal(Object.keys(bench.instructions).length, 19);
   assert.equal(bench.allWithinLimit, true);
 });
 

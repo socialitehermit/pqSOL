@@ -45,11 +45,15 @@ import {
  *  14 MakeOffer        [14, name_len:u8, name, price_lamports:u64, expires_at:i64]
  *  15 CancelOffer      [15, name_len:u8, name]
  *  16 AcceptOffer      [16, name_len:u8, name, min_price_lamports:u64]
+ *  17 BurnName         [17, name_len:u8, name]
+ *  18 TransferSubdomain [18, parent_len:u8, parent, sub_len:u8, sub, new_owner:32]
+ *  19 DeleteSubdomain  [19, parent_len:u8, parent, sub_len:u8, sub]
+ *  20 VerifyRecordRoa  [20, record_type:u8]
  *
  * Upstream reference: SolanaNameService/sns-sdk (SNS-IP-1 record types,
- * subdomain resolution, parent revoke/reassign, reverse lookup) and
- * on-chain `.pq` domain marketplace (fixed-price listings + escrowed offers,
- * 2.5% fee with 80% burned / 20% treasury).
+ * Record V2 Right-of-Association, subdomain resolution/transfer/delete,
+ * reverse lookup) and on-chain `.pq` domain marketplace (fixed-price listings
+ * + escrowed offers, 2.5% fee with 80% burned / 20% treasury).
  * Zero `isOnCurve` checks anywhere — off-curve ML-DSA-44 PDAs are first-class.
  */
 
@@ -74,6 +78,8 @@ export const RECORD_TYPE_COUNT = 12;
 export const REVERSE_BATCH_MAX = 100;
 export const MARKETPLACE_FEE_BPS = 250;
 export const MIN_LISTING_PRICE_LAMPORTS = 1_000_000;
+export const ROA_VERIFIED_FLAG = 1;
+export const MARKETPLACE_CATEGORIES = Object.freeze(["all", "short", "digits", "letters"]);
 
 export const DOMAIN_KIND_ROOT = 0;
 export const DOMAIN_KIND_SUB = 1;
@@ -89,6 +95,10 @@ export const TAG_BUY_LISTED_NAME = 13;
 export const TAG_MAKE_OFFER = 14;
 export const TAG_CANCEL_OFFER = 15;
 export const TAG_ACCEPT_OFFER = 16;
+export const TAG_BURN_NAME = 17;
+export const TAG_TRANSFER_SUBDOMAIN = 18;
+export const TAG_DELETE_SUBDOMAIN = 19;
+export const TAG_VERIFY_RECORD_ROA = 20;
 
 export const SNS_RECORD_TYPES = Object.freeze({
   0: "PQSOL",
@@ -404,6 +414,7 @@ export function decodeProfileRecord(data) {
     valLen,
     value,
     bump: buffer[210],
+    roaVerified: (buffer[211] & ROA_VERIFIED_FLAG) !== 0,
   };
 }
 
@@ -1039,6 +1050,227 @@ export function decodeAcceptOfferIx(data) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Domain burn, subdomain transfer/delete & Record V2 RoA (Tags 17..20) */
+/* ------------------------------------------------------------------ */
+
+function parseSubdomainParts({ parent, sub, domain }) {
+  if (domain !== undefined && domain !== null && String(domain).trim() !== "") {
+    const parsed = parsePqDomain(String(domain));
+    if (parsed.kind !== "sub") {
+      throw httpError(400, "a subdomain (sub.root.pq) is required");
+    }
+    return { parent: parsed.root, sub: parsed.sub };
+  }
+  return {
+    parent: parseRootName(parent),
+    sub: normalizePqName(sub),
+  };
+}
+
+/** Tag 17 `BurnName`. */
+export function buildBurnNameIx({ programId, owner, name, domain }) {
+  const programKey = toPublicKey(programId, "programId");
+  const ownerKey = toPublicKey(owner, "owner");
+  const rootName = parseRootName(name ?? domain);
+  const configPda = deriveNamesConfigPda(programKey);
+  const namePda = deriveNameRecordPda(programKey, rootName);
+  const listingPda = deriveNameListingPda(programKey, namePda);
+  return new TransactionInstruction({
+    programId: programKey,
+    keys: [
+      { pubkey: ownerKey, isSigner: true, isWritable: true },
+      { pubkey: configPda, isSigner: false, isWritable: true },
+      { pubkey: namePda, isSigner: false, isWritable: true },
+      { pubkey: listingPda, isSigner: false, isWritable: false },
+    ],
+    data: encodeNameOnlyData(TAG_BURN_NAME, rootName),
+  });
+}
+
+export function decodeBurnNameIx(data) {
+  return decodeNameOnlyData(data, TAG_BURN_NAME);
+}
+
+/** Tag 18 `TransferSubdomain`. */
+export function buildTransferSubdomainIx({
+  programId,
+  signer,
+  parent,
+  sub,
+  domain,
+  newOwner,
+}) {
+  const programKey = toPublicKey(programId, "programId");
+  const signerKey = toPublicKey(signer, "signer");
+  const parts = parseSubdomainParts({ parent, sub, domain });
+  const newOwnerKey = toPublicKey(newOwner, "newOwner");
+  if (newOwnerKey.equals(DEFAULT_PUBKEY)) {
+    throw httpError(400, "newOwner must be a non-default public key");
+  }
+  const parentPda = deriveNameRecordPda(programKey, parts.parent);
+  const subdomainPda = deriveSubdomainPda(programKey, parentPda, parts.sub);
+  const parentBuf = Buffer.from(parts.parent, "utf8");
+  const subBuf = Buffer.from(parts.sub, "utf8");
+  const data = Buffer.alloc(1 + 1 + parentBuf.length + 1 + subBuf.length + 32);
+  let off = 0;
+  data[off++] = TAG_TRANSFER_SUBDOMAIN;
+  data[off++] = parentBuf.length;
+  parentBuf.copy(data, off);
+  off += parentBuf.length;
+  data[off++] = subBuf.length;
+  subBuf.copy(data, off);
+  off += subBuf.length;
+  newOwnerKey.toBuffer().copy(data, off);
+  return new TransactionInstruction({
+    programId: programKey,
+    keys: [
+      { pubkey: signerKey, isSigner: true, isWritable: false },
+      { pubkey: parentPda, isSigner: false, isWritable: false },
+      { pubkey: subdomainPda, isSigner: false, isWritable: true },
+    ],
+    data,
+  });
+}
+
+export function decodeTransferSubdomainIx(data) {
+  const buf = Buffer.from(data);
+  if (buf.length < 1 + 1 + 1 + 1 + 1 + 32 || buf[0] !== TAG_TRANSFER_SUBDOMAIN) {
+    throw httpError(400, "invalid TransferSubdomain instruction data");
+  }
+  let off = 1;
+  const parentLen = buf[off++];
+  if (parentLen < 1 || parentLen > MAX_NAME_LEN || off + parentLen >= buf.length) {
+    throw httpError(400, "invalid parent length in TransferSubdomain data");
+  }
+  const parent = normalizePqName(buf.subarray(off, off + parentLen).toString("utf8"));
+  off += parentLen;
+  const subLen = buf[off++];
+  if (subLen < 1 || subLen > MAX_NAME_LEN || off + subLen + 32 !== buf.length) {
+    throw httpError(400, "invalid sub length in TransferSubdomain data");
+  }
+  const sub = normalizePqName(buf.subarray(off, off + subLen).toString("utf8"));
+  off += subLen;
+  const newOwner = new PublicKey(buf.subarray(off, off + 32)).toBase58();
+  return { tag: TAG_TRANSFER_SUBDOMAIN, parent, sub, newOwner };
+}
+
+/** Tag 19 `DeleteSubdomain`. */
+export function buildDeleteSubdomainIx({
+  programId,
+  signer,
+  parent,
+  sub,
+  domain,
+}) {
+  const programKey = toPublicKey(programId, "programId");
+  const signerKey = toPublicKey(signer, "signer");
+  const parts = parseSubdomainParts({ parent, sub, domain });
+  const parentPda = deriveNameRecordPda(programKey, parts.parent);
+  const subdomainPda = deriveSubdomainPda(programKey, parentPda, parts.sub);
+  const parentBuf = Buffer.from(parts.parent, "utf8");
+  const subBuf = Buffer.from(parts.sub, "utf8");
+  const data = Buffer.alloc(1 + 1 + parentBuf.length + 1 + subBuf.length);
+  let off = 0;
+  data[off++] = TAG_DELETE_SUBDOMAIN;
+  data[off++] = parentBuf.length;
+  parentBuf.copy(data, off);
+  off += parentBuf.length;
+  data[off++] = subBuf.length;
+  subBuf.copy(data, off);
+  return new TransactionInstruction({
+    programId: programKey,
+    keys: [
+      { pubkey: signerKey, isSigner: true, isWritable: true },
+      { pubkey: parentPda, isSigner: false, isWritable: false },
+      { pubkey: subdomainPda, isSigner: false, isWritable: true },
+    ],
+    data,
+  });
+}
+
+export function decodeDeleteSubdomainIx(data) {
+  const buf = Buffer.from(data);
+  if (buf.length < 1 + 1 + 1 + 1 + 1 || buf[0] !== TAG_DELETE_SUBDOMAIN) {
+    throw httpError(400, "invalid DeleteSubdomain instruction data");
+  }
+  let off = 1;
+  const parentLen = buf[off++];
+  if (parentLen < 1 || parentLen > MAX_NAME_LEN || off + parentLen >= buf.length) {
+    throw httpError(400, "invalid parent length in DeleteSubdomain data");
+  }
+  const parent = normalizePqName(buf.subarray(off, off + parentLen).toString("utf8"));
+  off += parentLen;
+  const subLen = buf[off++];
+  if (subLen < 1 || subLen > MAX_NAME_LEN || off + subLen !== buf.length) {
+    throw httpError(400, "invalid sub length in DeleteSubdomain data");
+  }
+  const sub = normalizePqName(buf.subarray(off, off + subLen).toString("utf8"));
+  return { tag: TAG_DELETE_SUBDOMAIN, parent, sub };
+}
+
+/** Tag 20 `VerifyRecordRoa` (SNS Record V2 Right-of-Association proof). */
+export function buildVerifyRecordRoaIx({
+  programId,
+  targetSigner,
+  domain,
+  domainPda,
+  domainKind = DOMAIN_KIND_ROOT,
+  recordType,
+}) {
+  const programKey = toPublicKey(programId, "programId");
+  const targetKey = toPublicKey(targetSigner, "targetSigner");
+  const resolved = deriveDomainTarget(programKey, { domain, domainPda, domainKind });
+  const rt = normalizeRecordType(recordType);
+  if (rt !== 0 && rt !== 1) {
+    throw httpError(400, "RoA verification is supported only for address records (PQSOL=0, SOL=1)");
+  }
+  const recordPda = deriveProfileRecordPda(programKey, resolved.domainPda, rt);
+  return new TransactionInstruction({
+    programId: programKey,
+    keys: [
+      { pubkey: targetKey, isSigner: true, isWritable: false },
+      { pubkey: resolved.domainPda, isSigner: false, isWritable: false },
+      { pubkey: recordPda, isSigner: false, isWritable: true },
+    ],
+    data: Buffer.from([TAG_VERIFY_RECORD_ROA, rt]),
+  });
+}
+
+export function decodeVerifyRecordRoaIx(data) {
+  const buf = Buffer.from(data);
+  if (buf.length !== 2 || buf[0] !== TAG_VERIFY_RECORD_ROA) {
+    throw httpError(400, "invalid VerifyRecordRoa instruction data");
+  }
+  const recordType = normalizeRecordType(buf[1]);
+  if (recordType !== 0 && recordType !== 1) {
+    throw httpError(400, "invalid RoA record type");
+  }
+  return {
+    tag: TAG_VERIFY_RECORD_ROA,
+    recordType,
+    recordName: SNS_RECORD_TYPES[recordType],
+  };
+}
+
+/** Classifies a root `.pq` label into a primary marketplace category badge. */
+export function classifyMarketplaceCategory(name) {
+  if (name.length >= 1 && name.length <= 4) return "short";
+  if (/^\d+$/.test(name)) return "digits";
+  if (/^[a-z]+$/.test(name)) return "letters";
+  return "mixed";
+}
+
+/** Matches a root `.pq` label against `?category=all|short|digits|letters`. */
+export function matchesMarketplaceCategory(name, category = "all") {
+  const cat = String(category || "all").trim().toLowerCase();
+  if (cat === "all") return true;
+  if (cat === "short") return name.length >= 1 && name.length <= 4;
+  if (cat === "digits") return /^\d+$/.test(name);
+  if (cat === "letters") return /^[a-z]+$/.test(name);
+  throw httpError(400, `invalid marketplace category: ${category}`);
+}
+
+/* ------------------------------------------------------------------ */
 /* RPC helpers + resolvers                                             */
 /* ------------------------------------------------------------------ */
 
@@ -1204,6 +1436,7 @@ export async function resolvePqProfile(rpc, programId, domainText) {
   }
 
   const records = {};
+  const verifiedRecords = {};
   const recordEntries = [];
   for (let i = 0; i < RECORD_TYPE_COUNT; i += 1) {
     const info = infos[1 + i];
@@ -1217,16 +1450,18 @@ export async function resolvePqProfile(rpc, programId, domainText) {
     if (rec.domainPda !== domainPdaText || rec.recordType !== i) continue;
     const name = SNS_RECORD_TYPES[i];
     records[name] = rec.value;
+    if (rec.roaVerified) verifiedRecords[name] = true;
     recordEntries.push({
       type: i,
       name,
       value: rec.value,
+      roaVerified: rec.roaVerified,
       updatedAt: rec.updatedAt,
       pda: recordPdas[i].toBase58(),
     });
   }
 
-  return { ...base, records, recordEntries };
+  return { ...base, records, verifiedRecords, recordEntries };
 }
 
 /**
@@ -1327,12 +1562,16 @@ async function safeReverseMap(rpc, programKey, addresses) {
   return out;
 }
 
-/** Discovers & decodes active `PQLST001` listings annotated with name, seller handle & expiry. */
+/** Discovers & decodes active `PQLST001` listings annotated with name, category, seller handle & expiry. */
 export async function listActiveMarketplaceListings(
   rpc,
   programId,
-  { nowSec = Math.floor(Date.now() / 1000), includeExpired = false, sort = "recent" } = {},
+  { nowSec = Math.floor(Date.now() / 1000), includeExpired = false, sort = "recent", category = "all" } = {},
 ) {
+  const normalizedCategory = String(category || "all").trim().toLowerCase();
+  if (!MARKETPLACE_CATEGORIES.includes(normalizedCategory)) {
+    throw httpError(400, `invalid marketplace category: ${category}`);
+  }
   const programKey = toPublicKey(programId, "programId");
   const rawAccounts = await fetchProgramAccounts(rpc, programKey, [
     { dataSize: LISTING_SIZE },
@@ -1375,11 +1614,13 @@ export async function listActiveMarketplaceListings(
     if (stale) continue;
     const expectedListingPda = deriveNameListingPda(programKey, new PublicKey(d.namePda)).toBase58();
     if (d.listingPda && d.listingPda !== expectedListingPda) continue;
+    if (!matchesMarketplaceCategory(rec.name, normalizedCategory)) continue;
     active.push({
       listingPda: d.listingPda ?? expectedListingPda,
       namePda: d.namePda,
       name: rec.name,
       fqdn: `${rec.name}.pq`,
+      category: classifyMarketplaceCategory(rec.name),
       seller: d.seller,
       priceLamports: d.priceLamports.toString(),
       pricePqsol: formatDecimal(d.priceLamports, 9),
@@ -1550,6 +1791,7 @@ export function createSnsPqRouter({ rpc, programId } = {}) {
       reverseBatchMax: REVERSE_BATCH_MAX,
       marketplaceFeeBps: MARKETPLACE_FEE_BPS,
       minListingPriceLamports: MIN_LISTING_PRICE_LAMPORTS,
+      marketplaceCategories: MARKETPLACE_CATEGORIES,
       discriminators: {
         namesConfig: { disc: NAMES_CONFIG_DISCRIMINATOR.toString("ascii"), size: NAMES_CONFIG_SIZE },
         nameRecord: { disc: NAME_RECORD_DISCRIMINATOR.toString("ascii"), size: NAME_RECORD_SIZE },
@@ -1577,6 +1819,10 @@ export function createSnsPqRouter({ rpc, programId } = {}) {
         14: "MakeOffer",
         15: "CancelOffer",
         16: "AcceptOffer",
+        17: "BurnName",
+        18: "TransferSubdomain",
+        19: "DeleteSubdomain",
+        20: "VerifyRecordRoa",
       },
       recordTypes: SNS_RECORD_TYPES,
       records: SNS_RECORD_SPECS,
@@ -1681,6 +1927,22 @@ export function createSnsPqRouter({ rpc, programId } = {}) {
           tag = TAG_CLEAR_REVERSE;
           ix = buildClearReverseIx({ programId: programKey, ...body });
           break;
+        case "burn-name":
+          tag = TAG_BURN_NAME;
+          ix = buildBurnNameIx({ programId: programKey, ...body });
+          break;
+        case "transfer-subdomain":
+          tag = TAG_TRANSFER_SUBDOMAIN;
+          ix = buildTransferSubdomainIx({ programId: programKey, ...body });
+          break;
+        case "delete-subdomain":
+          tag = TAG_DELETE_SUBDOMAIN;
+          ix = buildDeleteSubdomainIx({ programId: programKey, ...body });
+          break;
+        case "verify-record-roa":
+          tag = TAG_VERIFY_RECORD_ROA;
+          ix = buildVerifyRecordRoaIx({ programId: programKey, ...body });
+          break;
         default:
           throw httpError(400, `unknown SNS build action: ${action}`);
       }
@@ -1694,13 +1956,16 @@ export function createSnsPqRouter({ rpc, programId } = {}) {
       const programKey = getProgramKey();
       const includeExpired = req.query.includeExpired === "1" || req.query.includeExpired === "true";
       const sort = typeof req.query.sort === "string" ? req.query.sort.trim().toLowerCase() : "recent";
+      const category = typeof req.query.category === "string" ? req.query.category.trim().toLowerCase() : "all";
       const listings = await listActiveMarketplaceListings(rpc, programKey, {
         includeExpired,
         sort,
+        category,
       });
       res.json({
         feeBps: MARKETPLACE_FEE_BPS,
         minPriceLamports: String(MIN_LISTING_PRICE_LAMPORTS),
+        category,
         count: listings.length,
         listings,
       });
