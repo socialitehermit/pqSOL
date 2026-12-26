@@ -372,6 +372,16 @@ export function createApp(options = {}) {
         namesProgramId:
           names.programId ?? (resolveNamesProgramId() || null),
         ecosystemFeeLoop: staking.ecosystemFeeLoop,
+        pqConsensusFinality: (() => {
+          const certPath =
+            process.env.PQSOL_PQ_FINALITY_CERT_PATH ||
+            "/var/lib/edgenet-l1/pq-finality-cert.json";
+          try {
+            return JSON.parse(fs.readFileSync(certPath, "utf8"));
+          } catch {
+            return null;
+          }
+        })(),
       });
     }),
   );
@@ -837,6 +847,16 @@ export function createApp(options = {}) {
     return sendWebFile(res, "explorer.html");
   });
 
+  app.get(["/docs/:tab", "/docs/:tab/:page"], (req, res) => {
+    if (!SEGMENT_PATTERN.test(req.params.tab)) {
+      return res.status(404).type("text").send("Not found");
+    }
+    if (req.params.page && !SEGMENT_PATTERN.test(req.params.page)) {
+      return res.status(404).type("text").send("Not found");
+    }
+    return sendWebFile(res, "docs.html");
+  });
+
   app.get("/join.sh", (_req, res) => {
     const filePath = path.join(WEB_DIR, "join.sh");
     if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
@@ -852,11 +872,27 @@ export function createApp(options = {}) {
   }
 
   // Static assets (styles/scripts/images) from WEB_DIR.
+  // Cache immutable fonts and ?v=-versioned assets aggressively so page navigations
+  // never revalidate fonts/CSS over the network or trigger FOUT layout shifts.
+  app.use((req, res, next) => {
+    if (req.method === "GET" || req.method === "HEAD") {
+      if (req.path.startsWith("/assets/fonts/") && req.path.endsWith(".woff2")) {
+        res.set("Cache-Control", "public, max-age=31536000, immutable");
+      } else if (req.path === "/fonts.css" || req.path.startsWith("/assets/")) {
+        res.set("Cache-Control", "public, max-age=86400");
+      } else if (typeof req.query.v === "string" && req.query.v.length > 0 && /\.(css|js)$/.test(req.path)) {
+        res.set("Cache-Control", "public, max-age=31536000, immutable");
+      }
+    }
+    next();
+  });
+
   app.use(
     express.static(WEB_DIR, {
       index: false,
       dotfiles: "deny",
       fallthrough: true,
+      cacheControl: false,
     }),
   );
 

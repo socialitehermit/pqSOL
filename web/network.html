@@ -15,12 +15,15 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css?v=20261226c" />
-    <script defer src="/shared.js?v=20261226c"></script>
+    <link rel="preload" href="/assets/fonts/heros-regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/fonts.css?v=20261226g" />
+    <link rel="stylesheet" href="/style.css?v=20261226g" />
+    <script defer src="/shared.js?v=20261226g"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226c"></script>
-    <script defer src="/network.js?v=20261226c"></script>
+    <script defer src="/wallet-core.js?v=20261226g"></script>
+    <script defer src="/network.js?v=20261226h"></script>
   </head>
   <body class="page-network">
     <div class="site">
@@ -71,6 +74,24 @@
               </div>
               <div class="progress mint" id="netEpochBar"><span style="width:0%"></span></div>
               <div class="progress-meta"><span id="netEpochLeft">—</span><span id="netEpochRight">—</span></div>
+            </section>
+          </div>
+
+          <div class="wall is-part" id="pq-consensus-finality">
+            <section class="pane col-1-13" aria-labelledby="pqConsensusTitle">
+              <div class="between" style="margin-bottom:10px;flex-wrap:wrap;gap:12px">
+                <div style="min-width:0;flex:1">
+                  <h3 id="pqConsensusTitle" style="margin:0">Post-Quantum Consensus Finality</h3>
+                  <p class="hint" style="margin-top:4px">SIMD-0772 auxiliary ML-DSA-44 finality gate inside <code>pqsol-agave</code>. Validators refuse to root any slot until &ge; 60% of epoch stake signs the slot's <code>(block_id, bank_hash)</code> with NIST FIPS-204 ML-DSA-44.</p>
+                </div>
+                <span class="badge badge-pq" id="netPqFinalityBadge">ML-DSA-44 &ge; 60%</span>
+              </div>
+              <div class="facts" id="netPqFinalityFacts">
+                <div class="fact"><p class="fact-label">Certified slot</p><p class="n mono" id="netPqSlot">—</p></div>
+                <div class="fact"><p class="fact-label">ML-DSA-44 quorum</p><p class="n mono" id="netPqQuorum">—</p></div>
+                <div class="fact"><p class="fact-label">Verified / rejected votes</p><p class="n mono" id="netPqVotes">—</p></div>
+                <div class="fact"><p class="fact-label">Consensus ML-DSA key</p><p class="mono tiny" id="netPqSigner">—</p></div>
+              </div>
             </section>
           </div>
 

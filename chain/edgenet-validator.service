@@ -1,5 +1,5 @@
 [Unit]
-Description=Solana Edge L1 Slot-0 Agave validator
+Description=PQSOL L1 Slot-0 Agave validator (SIMD-0772 ML-DSA-44 consensus finality)
 Wants=network-online.target time-sync.target
 After=network-online.target time-sync.target
 
@@ -7,6 +7,9 @@ After=network-online.target time-sync.target
 Type=simple
 User=root
 WorkingDirectory=/var/lib/edgenet-l1
+Environment=PQSOL_PQ_FINALITY=1
+Environment=PQSOL_PQ_FINALITY_THRESHOLD_BPS=6000
+Environment=PQSOL_PQ_FINALITY_CERT_PATH=/var/lib/edgenet-l1/pq-finality-cert.json
 ExecStartPre=/bin/sh -c 'test -x /var/lib/edgenet-l1/bin/agave-validator && test -s /var/lib/edgenet-l1/ledger/genesis.bin && test -s /var/lib/edgenet-l1/keys/identity.json && test -s /var/lib/edgenet-l1/keys/vote.json'
 ExecStart=/var/lib/edgenet-l1/bin/agave-validator \
     --identity /var/lib/edgenet-l1/keys/identity.json \
@@ -36,7 +39,7 @@ Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
 KillSignal=SIGTERM
-UMask=0027
+UMask=0022
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full

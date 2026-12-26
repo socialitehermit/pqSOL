@@ -20,10 +20,10 @@
     const burnSink = config?.burnSinkPda || burnSinkPda || '';
     const treasury = config?.treasuryPda || '';
     const rows = [
-      ['Bridge program (edge-bridge)', bridgeProgram],
-      ['AMM program (edge-amm)', ammProgram],
-      ['Escrow program (edge-escrow)', escrowProgram],
-      ['.pq Names program (edge-names)', namesProgram],
+      ['TorusBridge program (edge-bridge)', bridgeProgram],
+      ['BasisDEX / LocusPad program (edge-amm)', ammProgram],
+      ['Latch program (edge-escrow)', escrowProgram],
+      ['PQNS program (edge-names)', namesProgram],
       ['Bridge vault PDA', status?.bridgeVaultPda || ''],
       ['Burn sink PDA', burnSink],
       ['Treasury PDA', treasury],
@@ -68,6 +68,18 @@
     setText('netEpochPct', Number.isFinite(slotsInEpoch) && slotsInEpoch > 0 ? `${pct.toFixed(1)}%` : '—');
     setText('netEpochLeft', net.epoch !== undefined ? `Epoch ${fmt.slot(net.epoch)}` : '—');
     setText('netEpochRight', Number.isFinite(slotsInEpoch) && slotsInEpoch > 0 ? `${fmt.slot(slotsInEpoch)} slots per epoch` : '—');
+
+    const pqf = net.pqConsensusFinality;
+    if (pqf && typeof pqf === 'object') {
+      setText('netPqSlot', pqf.slot !== undefined ? fmt.slot(pqf.slot) : '—');
+      const qPct = Number.isFinite(Number(pqf.quorumBps)) ? `${(Number(pqf.quorumBps) / 100).toFixed(1)}%` : '—';
+      setText('netPqQuorum', `${qPct} (${pqf.signerCount ?? 0} signer${pqf.signerCount === 1 ? '' : 's'})`);
+      setText('netPqVotes', `${fmt.num(pqf.verifiedVotesTotal ?? 0)} / ${fmt.num(pqf.rejectedVotesTotal ?? 0)}`);
+      const firstSigner = Array.isArray(pqf.signers) && pqf.signers[0] ? pqf.signers[0].mlDsaAddress : null;
+      const signerEl = $('netPqSigner');
+      if (signerEl) signerEl.innerHTML = isValidAddress(firstSigner) ? copyPill(firstSigner, { short: true, mono: true }) : '<span class="muted">—</span>';
+      setText('netPqFinalityBadge', pqf.enforced ? 'ML-DSA-44 ENFORCED' : 'ML-DSA-44');
+    }
 
     $('netGenesis').innerHTML = net.genesisHash ? copyPill(net.genesisHash, { mono: true }) : '<span class="muted">—</span>';
     const rpc = net.rpcUrl || window.Edge.rpcUrl();

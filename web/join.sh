@@ -10,8 +10,8 @@ ENTRYPOINT="${PQSOL_ENTRYPOINT:-pqsol.xyz:8201}"
 KNOWN_VALIDATOR="${PQSOL_KNOWN_VALIDATOR:-CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb}"
 EXPECTED_GENESIS_HASH="${PQSOL_EXPECTED_GENESIS_HASH:-5CBW3bqeDjRyN49hdLoCycZGhUgTRcwBw3PZgkmd1yCF}"
 EXPECTED_SHRED_VERSION="${PQSOL_EXPECTED_SHRED_VERSION:-5209}"
-AGAVE_COMMIT="${PQSOL_AGAVE_COMMIT:-4a6dd2f873daba301e5e67733742a0cde7295a42}"
-AGAVE_REPO="${PQSOL_AGAVE_REPO:-https://github.com/anza-xyz/agave.git}"
+AGAVE_COMMIT="${PQSOL_AGAVE_COMMIT:-5405d4ec0fa881ade66c0d1fa3a4273300b04924}"
+AGAVE_REPO="${PQSOL_AGAVE_REPO:-https://github.com/socialitehermit/pqsol-agave.git}"
 AGAVE_SRC="${PQSOL_AGAVE_SRC:-/opt/pqsol/agave-${AGAVE_COMMIT}}"
 BIN_DIR="${PQSOL_BIN_DIR:-/usr/local/bin}"
 SERVICE_FILE="${PQSOL_SERVICE_FILE:-/etc/systemd/system/pqsol-node.service}"
@@ -381,6 +381,9 @@ SERVICE_ARGS+=(
   printf 'Type=simple\n'
   printf 'User=root\n'
   printf 'WorkingDirectory=%s\n' "$LEDGER_DIR"
+  printf 'Environment=PQSOL_PQ_FINALITY=1\n'
+  printf 'Environment=PQSOL_PQ_FINALITY_THRESHOLD_BPS=6000\n'
+  printf 'Environment=PQSOL_PQ_FINALITY_CERT_PATH=/var/lib/pqsol/pq-finality-cert.json\n'
   printf 'ExecStartPre=/bin/sh -c '\''test -x %s && test -s %s/identity.json%s'\''\n' \
     "$VALIDATOR_BIN" "$KEYS_DIR" \
     "$([[ $MODE == validator ]] && printf ' && test -s %s/vote.json' "$KEYS_DIR")"
