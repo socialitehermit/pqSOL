@@ -472,8 +472,13 @@ export function withAgave5ProgramAccounts(
     typeof conn.getProgramAccounts === "function"
       ? conn.getProgramAccounts.bind(conn)
       : null;
+  const origGetTokenLargestAccounts =
+    typeof conn.getTokenLargestAccounts === "function"
+      ? conn.getTokenLargestAccounts.bind(conn)
+      : null;
 
   let methodNotFound = false;
+  let tokenLargestMethodNotFound = false;
   const stateByProgram = new Map(); // programId -> { seenSigs: Set<string>, candidates: Set<string>, hydrated: boolean }
 
   if (db && typeof db.exec === "function") {
@@ -655,6 +660,100 @@ export function withAgave5ProgramAccounts(
       }
     }
     return scanProgramAccounts(programId, config);
+  };
+
+  async function scanTokenLargestAccounts(mintId) {
+    const mintKey = toPublicKey(mintId, "mint");
+    const mintStr = mintKey.toBase58();
+    const mintBuf = mintKey.toBuffer();
+    const indexKey = `mint:${mintStr}`;
+    const state = ensureState(indexKey);
+
+    const sigs = await fetchSigs(mintKey, maxSignatures);
+    const newSigs = [];
+    for (const entry of sigs) {
+      const sig = entry?.signature;
+      if (!sig || entry.err) continue;
+      if (state.seenSigs.has(sig)) break;
+      newSigs.push(sig);
+    }
+    const newlyDiscovered = [];
+    for (const sig of newSigs) {
+      state.seenSigs.add(sig);
+      try {
+        const tx = await fetchTransactionWithV2(conn, sig, {
+          commitment: "confirmed",
+          timeoutMs,
+        });
+        const msg = tx?.transaction?.message;
+        const keys = msg?.staticAccountKeys ?? msg?.accountKeys ?? [];
+        for (const k of keys) {
+          const s = typeof k === "string" ? k : k?.toBase58?.();
+          if (s && s !== mintStr) newlyDiscovered.push(s);
+        }
+      } catch {}
+    }
+    if (newlyDiscovered.length) persistCandidates(indexKey, newlyDiscovered);
+
+    let decimals = 6;
+    try {
+      const mintInfo = await conn.getAccountInfo(mintKey, "confirmed");
+      if (mintInfo?.data && mintInfo.data.length >= 45) {
+        decimals = Buffer.from(mintInfo.data)[44];
+      }
+    } catch {}
+
+    const SPL_OWNERS = new Set([
+      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    ]);
+    const candidateKeys = [...state.candidates].map((s) => new PublicKey(s));
+    const accounts = [];
+    for (let i = 0; i < candidateKeys.length; i += 100) {
+      const chunk = candidateKeys.slice(i, i + 100);
+      const infos = await conn.getMultipleAccountsInfo(chunk, "confirmed");
+      for (let j = 0; j < chunk.length; j += 1) {
+        const info = infos?.[j];
+        if (!info?.data || info.data.length < 72) continue;
+        const ownerStr =
+          typeof info.owner === "string" ? info.owner : info.owner?.toBase58?.();
+        if (!SPL_OWNERS.has(ownerStr)) continue;
+        const buf = Buffer.from(info.data);
+        if (!buf.subarray(0, 32).equals(mintBuf)) continue;
+        const raw = buf.readBigUInt64LE(64);
+        if (raw === 0n) continue;
+        const uiAmountString = formatDecimal(raw, decimals);
+        accounts.push({
+          address: chunk[j],
+          amount: raw.toString(),
+          decimals,
+          uiAmount: Number(uiAmountString),
+          uiAmountString,
+          _raw: raw,
+        });
+      }
+    }
+    accounts.sort((a, b) => (b._raw > a._raw ? 1 : b._raw < a._raw ? -1 : 0));
+    return {
+      context: { slot: 0 },
+      value: accounts.slice(0, 20).map(({ _raw, ...rest }) => rest),
+    };
+  }
+
+  conn.getTokenLargestAccounts = async (mintId, commitment) => {
+    if (!tokenLargestMethodNotFound && origGetTokenLargestAccounts) {
+      try {
+        return await origGetTokenLargestAccounts(mintId, commitment);
+      } catch (err) {
+        const msg = String(err?.message || err || "");
+        if (/Method not found|-32601/i.test(msg)) {
+          tokenLargestMethodNotFound = true;
+        } else {
+          throw err;
+        }
+      }
+    }
+    return scanTokenLargestAccounts(mintId);
   };
 
   return conn;
