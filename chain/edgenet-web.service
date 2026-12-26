@@ -18,7 +18,9 @@ Environment=EDGENET_RPC_URL=http://127.0.0.1:8899
 Environment=EDGENET_WS_URL=ws://127.0.0.1:8900
 Environment=DATA_DIR=/var/lib/edgenet-l1/web-data
 Environment=AUTHORITY_KEY_PATH=/var/lib/edgenet-l1/keys/authority.json
+Environment=AUTHORITY_PQ_KEY_PATH=/var/lib/edgenet-l1/keys/authority-pq.json
 Environment=EDGENET_COSIGNER_PUBKEY=ECAkNRRCZtLYn37ok5rWJ3eKKMHGSdf9j6UZ3rngLUjv
+Environment=EDGENET_COSIGNER_PQ_PUBKEY=3vtRr62YfEcEYQCsw94iPT3kBtSup6NmwqdSae8wRgGu
 EnvironmentFile=/etc/edgenet/edgenet-web.env
 ExecStartPre=/bin/sh -c 'test -f /opt/pqsol/backend/src/server.js && test -s /var/lib/edgenet-l1/keys/authority.json'
 ExecStart=/usr/local/bin/node /opt/pqsol/backend/src/server.js

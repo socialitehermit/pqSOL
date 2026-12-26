@@ -10,7 +10,7 @@ WorkingDirectory=/opt/pqsol
 Environment=EDGENET_RPC_URL=http://127.0.0.1:8899
 Environment=DATA_DIR=/var/lib/edgenet-l1/web-data
 Environment=DB_PATH=/var/lib/edgenet-l1/web-data/edgenet.db
-Environment=AUTHORITY_KEY_PATH=/var/lib/edgenet-l1/keys/authority.json
+Environment=AUTHORITY_PQ_KEY_PATH=/var/lib/edgenet-l1/keys/authority-pq.json
 ExecStart=/usr/local/bin/node /opt/pqsol/chain/distribute-staking-epoch.mjs --sweep-treasury --execute
 ExecStartPost=/bin/chown -R pqsol-web:pqsol-web /var/lib/edgenet-l1/web-data
 StandardOutput=journal

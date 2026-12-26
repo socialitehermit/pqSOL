@@ -1,6 +1,6 @@
 #![allow(unexpected_cfgs)]
 
-//! `edge-names`: `.pq` Post-Quantum Name Service for PQSOL / PQSOL.
+//! `edge-names`: `.pq` Post-Quantum Name Service for PQSOL / Edgenet L1.
 //!
 //! Instruction tags:
 //!   0 InitNamesConfig  [0, burn_sink:32, treasury:32, base_fee:u64,
@@ -9,6 +9,7 @@
 //!   2 UpdateTarget     [2, name_len:u8, name[name_len], new_target:32]
 //!   3 TransferName     [3, name_len:u8, name[name_len], new_owner:32]
 //!   4 SetReverse       [4, name_len:u8, name[name_len]]
+//!   5 RotateAuthority  [5, new_authority:32]
 //!
 //! SIMD-0759 V2 ML-DSA-44 signers are valid System-owned PDAs that lie off the
 //! Ed25519 curve. This program therefore never checks `is_on_curve` on any
@@ -41,6 +42,7 @@ pub const TAG_REGISTER_NAME: u8 = 1;
 pub const TAG_UPDATE_TARGET: u8 = 2;
 pub const TAG_TRANSFER_NAME: u8 = 3;
 pub const TAG_SET_REVERSE: u8 = 4;
+pub const TAG_ROTATE_AUTHORITY: u8 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -81,6 +83,7 @@ pub fn process_instruction(
         TAG_UPDATE_TARGET => update_target(program_id, accounts, rest),
         TAG_TRANSFER_NAME => transfer_name(program_id, accounts, rest),
         TAG_SET_REVERSE => set_reverse(program_id, accounts, rest),
+        TAG_ROTATE_AUTHORITY => rotate_authority(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -757,6 +760,47 @@ fn set_reverse(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> Pr
 }
 
 // ---------------------------------------------------------------------------
+// 5 - RotateAuthority
+// ---------------------------------------------------------------------------
+
+pub fn parse_rotate_authority(d: &[u8]) -> Result<Pubkey, ProgramError> {
+    if d.len() != 32 {
+        return Err(EdgeNamesError::InvalidInstruction.into());
+    }
+    let pk = Pubkey::new_from_array(d[0..32].try_into().unwrap());
+    if pk == Pubkey::default() {
+        return Err(EdgeNamesError::InvalidArgument.into());
+    }
+    Ok(pk)
+}
+
+fn rotate_authority(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramResult {
+    let new_authority = parse_rotate_authority(rest)?;
+
+    let authority = account(accounts, 0)?;
+    let config_ai = account(accounts, 1)?;
+
+    if !authority.is_signer {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+    let mut config = load_config(program_id, config_ai)?;
+    if config.authority != *authority.key {
+        return Err(EdgeNamesError::Unauthorized.into());
+    }
+
+    let old_authority = config.authority;
+    config.authority = new_authority;
+    write_config(config_ai, &config)?;
+
+    solana_program::msg!(
+        "PQ_NAMES_ROTATE_AUTHORITY:{}:{}",
+        old_authority,
+        config.authority
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
 
@@ -1264,7 +1308,7 @@ mod tests {
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(
-            process_instruction(&pid, &[], &[5u8]),
+            process_instruction(&pid, &[], &[6u8]),
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(
@@ -1303,6 +1347,24 @@ mod tests {
         assert_eq!(
             process_instruction(&pid, &[], &[TAG_SET_REVERSE, 2, b'-', b'a']),
             Err(EdgeNamesError::InvalidName.into())
+        );
+        // Tag 5 RotateAuthority validation & account check.
+        let next = Pubkey::new_from_array([9u8; 32]);
+        assert_eq!(parse_rotate_authority(next.as_ref()).unwrap(), next);
+        assert_eq!(
+            parse_rotate_authority(Pubkey::default().as_ref()),
+            Err(EdgeNamesError::InvalidArgument.into())
+        );
+        assert_eq!(
+            parse_rotate_authority(&[1u8; 31]),
+            Err(EdgeNamesError::InvalidInstruction.into())
+        );
+        let mut rot_data = Vec::with_capacity(33);
+        rot_data.push(TAG_ROTATE_AUTHORITY);
+        rot_data.extend_from_slice(next.as_ref());
+        assert_eq!(
+            process_instruction(&pid, &[], &rot_data),
+            Err(ProgramError::NotEnoughAccountKeys)
         );
     }
 }

@@ -84,7 +84,7 @@
               <dl class="guide-dl">
                 <div>
                   <dt>Deposit to PQSOL</dt>
-                  <dd>Send SPL $PQSOL to the 2-of-2 Solana Mainnet vault with memo <code>edge:1:&lt;pqsol_recipient&gt;</code>. Once confirmed, the operator and isolated co-signer co-sign <code>edge-bridge::ReleaseToEdgenet</code> to release native $PQSOL 1:1 from the genesis vault.</dd>
+                  <dd>Send SPL $PQSOL to the 2-of-2 Solana Mainnet vault with memo <code>edge:1:&lt;pqsol_recipient&gt;</code>. Once finalized, the operator and OS-isolated co-signer co-sign <code>edge-bridge::ReleaseToEdgenet</code> as a native 2-of-2 ML-DSA-44 V2 transaction to release native $PQSOL 1:1 from the genesis vault.</dd>
                 </div>
                 <div>
                   <dt>Return to Solana Mainnet</dt>
@@ -209,6 +209,7 @@ node pqsol.mjs status SIGNATURE</pre>
                 <div><dt>Address PDA</dt><dd><code>findProgramAddressSync(["typed-signer", 0x01, sha256(pubkey)], SystemProgram)</code>.</dd></div>
                 <div><dt>Signing &amp; wire format</dt><dd>V2 message prefix <code>0x82</code> with config mask bits <code>0b1100</code> (<code>computeUnitLimit</code> + <code>loadedAccountsDataSizeLimit</code>), signed with FIPS-204 context = 32-byte address.</dd></div>
                 <div><dt>Reading V2 txs via RPC</dt><dd>Pass <code>maxSupportedTransactionVersion: 2</code> to <code>getTransaction</code> and <code>getBlock</code> (raw JSON-RPC or <code>@solana/kit</code>).</dd></div>
+                <div><dt>L1 admin &amp; upgrade authorities</dt><dd>Every PQSOL L1 program upgrade authority (<code>edge-bridge</code>, <code>edge-amm</code>, <code>edge-escrow</code>, <code>edge-names</code>), config authority, ecosystem wallet (70/27/3), and L1 bridge 2-of-2 release signer pair is a native FIPS-204 ML-DSA-44 address — zero Ed25519 admin keys exist inside PQSOL L1.</dd></div>
               </dl>
             </section>
 

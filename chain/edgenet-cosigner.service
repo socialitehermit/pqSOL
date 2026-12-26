@@ -18,6 +18,8 @@ Environment=COSIGNER_PORT=3501
 Environment=EDGENET_RPC_URL=http://127.0.0.1:8899
 Environment=DATA_DIR=/var/lib/edgenet-l1/cosigner-data
 Environment=COSIGNER_KEY_PATH=/var/lib/edgenet-l1/keys/cosigner.json
+Environment=COSIGNER_PQ_KEY_PATH=/var/lib/edgenet-l1/keys/cosigner-pq.json
+Environment=EDGENET_AUTHORITY_PQ_PUBKEY=3yA5HzfPHnVWEURMf8TrtX51u6TabwhsUdP7Lc14Wmke
 EnvironmentFile=/etc/edgenet/edgenet-cosigner.env
 ExecStartPre=/bin/sh -c 'test -f /opt/pqsol/backend/src/cosigner-server.js && test -s /var/lib/edgenet-l1/keys/cosigner.json'
 ExecStart=/usr/local/bin/node /opt/pqsol/backend/src/cosigner-server.js

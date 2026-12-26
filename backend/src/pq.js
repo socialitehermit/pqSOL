@@ -35,6 +35,8 @@ export const V2_PREFIX = 0x82; // MESSAGE_VERSION_PREFIX (0x80) | 2
 export const ML_DSA_44_SEED_BYTES = 32;
 export const ML_DSA_44_PUBLIC_KEY_BYTES = 1312;
 export const ML_DSA_44_SIGNATURE_BYTES = 2420;
+export const ML_DSA_44_TYPED_SIGNATURE_BYTES =
+  1 + 1 + ML_DSA_44_PUBLIC_KEY_BYTES + ML_DSA_44_SIGNATURE_BYTES;
 export const ED25519_SIGNATURE_BYTES = 64;
 
 const BASE58_ALPHABET =
@@ -166,6 +168,130 @@ export function deriveMlDsa44Keypair(seedInput) {
 
 export function generateMlDsa44Keypair() {
   return deriveMlDsa44Keypair(randomSeed32());
+}
+
+/**
+ * Loads an ML-DSA-44 keypair JSON file ({ scheme: "ml-dsa-44", seedHex, address? }).
+ * Validates scheme, 64-char hex seed, and address match when present.
+ */
+export function loadMlDsa44KeypairFile(filePath) {
+  if (typeof filePath !== "string" || !filePath.trim()) {
+    throw new Error("ML-DSA-44 keypair file path is required");
+  }
+  const fs = globalThis.process?.getBuiltinModule?.("node:fs");
+  if (!fs) {
+    throw new Error("loadMlDsa44KeypairFile requires Node.js filesystem access");
+  }
+  const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`ML-DSA-44 keypair at ${filePath} must be a JSON object`);
+  }
+  if (raw.scheme !== undefined && raw.scheme !== "ml-dsa-44") {
+    throw new Error(
+      `ML-DSA-44 keypair at ${filePath} has unsupported scheme '${raw.scheme}'`,
+    );
+  }
+  if (
+    typeof raw.seedHex !== "string" ||
+    !/^[0-9a-fA-F]{64}$/.test(raw.seedHex)
+  ) {
+    throw new Error(
+      `ML-DSA-44 keypair at ${filePath} must contain a 64-char hex seedHex`,
+    );
+  }
+  const seed = new Uint8Array(ML_DSA_44_SEED_BYTES);
+  for (let i = 0; i < ML_DSA_44_SEED_BYTES; i += 1) {
+    seed[i] = parseInt(raw.seedHex.slice(i * 2, i * 2 + 2), 16);
+  }
+  const kp = deriveMlDsa44Keypair(seed);
+  if (
+    raw.address !== undefined &&
+    raw.address !== null &&
+    String(raw.address).trim() !== ""
+  ) {
+    const expected = String(raw.address).trim();
+    if (expected !== kp.address.toBase58()) {
+      throw new Error(
+        `ML-DSA-44 keypair at ${filePath} address mismatch: expected ${expected}, derived ${kp.address.toBase58()}`,
+      );
+    }
+  }
+  return kp;
+}
+
+/**
+ * Encodes a SIMD-0759 ML-DSA-44 typed signature entry:
+ *   [0x01, bump(1), publicKey(1312), signature(2420)] = exact 3,734 bytes.
+ */
+export function encodeMlDsa44TypedSignature(signer, signatureBytes) {
+  if (!signer || typeof signer !== "object") {
+    throw new Error("ML-DSA-44 signer is required");
+  }
+  if (
+    !Number.isInteger(signer.bump) ||
+    signer.bump < 0 ||
+    signer.bump > 255
+  ) {
+    throw new Error("ML-DSA-44 signer bump must be a byte (0..255)");
+  }
+  const pk =
+    signer.publicKey instanceof Uint8Array
+      ? signer.publicKey
+      : new Uint8Array(signer.publicKey ?? []);
+  if (pk.length !== ML_DSA_44_PUBLIC_KEY_BYTES) {
+    throw new Error(
+      `ML-DSA-44 publicKey must be ${ML_DSA_44_PUBLIC_KEY_BYTES} bytes`,
+    );
+  }
+  const sig =
+    signatureBytes instanceof Uint8Array
+      ? signatureBytes
+      : new Uint8Array(signatureBytes ?? []);
+  if (sig.length !== ML_DSA_44_SIGNATURE_BYTES) {
+    throw new Error(
+      `ML-DSA-44 signature must be ${ML_DSA_44_SIGNATURE_BYTES} bytes`,
+    );
+  }
+  return concatBytes(Uint8Array.of(SCHEME_ML_DSA_44, signer.bump), pk, sig);
+}
+
+/**
+ * Verifies a 3,734-byte SIMD-0759 ML-DSA-44 typed signature entry against
+ * (messageBytes, expectedAddress), checking exact length, scheme byte 0x01,
+ * canonical PDA address and bump, and FIPS-204 ML-DSA-44 signature validity.
+ */
+export function verifyMlDsa44TypedSignature(
+  messageBytes,
+  expectedAddress,
+  typedSigBytes,
+) {
+  try {
+    const typed =
+      typedSigBytes instanceof Uint8Array
+        ? typedSigBytes
+        : new Uint8Array(typedSigBytes ?? []);
+    if (typed.length !== ML_DSA_44_TYPED_SIGNATURE_BYTES) return false;
+    if (typed[0] !== SCHEME_ML_DSA_44) return false;
+    const bump = typed[1];
+    const publicKey = typed.subarray(2, 2 + ML_DSA_44_PUBLIC_KEY_BYTES);
+    const signature = typed.subarray(2 + ML_DSA_44_PUBLIC_KEY_BYTES);
+    const expectedKey = toPubkey(expectedAddress);
+    const pkHash = sha256(publicKey);
+    const [derived, derivedBump] = PublicKey.findProgramAddressSync(
+      [TYPED_SIGNER_SEED, Uint8Array.of(SCHEME_ML_DSA_44), pkHash],
+      SystemProgram.programId,
+    );
+    if (!derived.equals(expectedKey) || derivedBump !== bump) return false;
+    return verifyMlDsa44({
+      message: messageBytes,
+      signature,
+      publicKey,
+      address: expectedKey,
+      bump,
+    });
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -419,6 +545,179 @@ export function compileV2Message({
   };
 }
 
+/**
+ * Strictly parses SIMD-0385 / SIMD-0759 V2 message bytes back into its header,
+ * account keys, config mask/values, and compiled instructions with signer and
+ * writable flags. Rejects truncated, trailing, or out-of-bounds payloads.
+ */
+export function decodeV2Message(messageBytes) {
+  const buf =
+    messageBytes instanceof Uint8Array
+      ? messageBytes
+      : new Uint8Array(messageBytes ?? []);
+  if (buf.length < 42) {
+    throw new Error("V2 message too short");
+  }
+  if (buf[0] !== V2_PREFIX) {
+    throw new Error(
+      `expected V2 message prefix 0x82, got 0x${buf[0].toString(16)}`,
+    );
+  }
+  const numRequiredSignatures = buf[1];
+  const numReadonlySigned = buf[2];
+  const numReadonlyUnsigned = buf[3];
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const configMask = view.getUint32(4, true);
+  const recentBlockhash = base58Encode(buf.subarray(8, 40));
+  const numIx = buf[40];
+  const numKeys = buf[41];
+
+  if (numRequiredSignatures === 0) {
+    throw new Error("V2 message must require at least 1 signature");
+  }
+  if (numKeys < numRequiredSignatures) {
+    throw new Error(
+      "V2 message has fewer account keys than required signatures",
+    );
+  }
+  if (numReadonlySigned >= numRequiredSignatures) {
+    throw new Error(
+      "V2 message numReadonlySigned must be less than numRequiredSignatures",
+    );
+  }
+  if (numReadonlyUnsigned > numKeys - numRequiredSignatures) {
+    throw new Error(
+      "V2 message numReadonlyUnsigned exceeds unsigned account count",
+    );
+  }
+  if (numIx === 0) {
+    throw new Error("V2 message must contain at least one instruction");
+  }
+
+  let off = 42;
+  const keysEnd = off + numKeys * 32;
+  if (keysEnd > buf.length) {
+    throw new Error("V2 message truncated in account keys");
+  }
+  const accountKeys = [];
+  for (let i = 0; i < numKeys; i += 1) {
+    accountKeys.push(new PublicKey(buf.subarray(off, off + 32)));
+    off += 32;
+  }
+
+  // TransactionConfigMask: popcount(configMask) u32 LE values in bit order.
+  let bits = configMask >>> 0;
+  let cfgCount = 0;
+  while (bits) {
+    cfgCount += bits & 1;
+    bits >>>= 1;
+  }
+  if (off + cfgCount * 4 > buf.length) {
+    throw new Error("V2 message truncated in config values");
+  }
+  const configValues = [];
+  for (let i = 0; i < cfgCount; i += 1) {
+    configValues.push(view.getUint32(off, true));
+    off += 4;
+  }
+
+  // WireInstructionHeaders: [programIdIndex: u8, numAccounts: u8, dataLen: u16 LE]
+  if (off + numIx * 4 > buf.length) {
+    throw new Error("V2 message truncated in instruction headers");
+  }
+  const headers = [];
+  for (let i = 0; i < numIx; i += 1) {
+    const programIdIndex = buf[off];
+    const numAccounts = buf[off + 1];
+    const dataLen = view.getUint16(off + 2, true);
+    off += 4;
+    if (programIdIndex >= numKeys) {
+      throw new Error(
+        `V2 instruction ${i} programIdIndex ${programIdIndex} out of bounds`,
+      );
+    }
+    headers.push({ programIdIndex, numAccounts, dataLen });
+  }
+
+  const isWritableIndex = (idx) => {
+    if (idx < numRequiredSignatures) {
+      return idx < numRequiredSignatures - numReadonlySigned;
+    }
+    return idx < numKeys - numReadonlyUnsigned;
+  };
+
+  const instructions = [];
+  for (let i = 0; i < headers.length; i += 1) {
+    const { programIdIndex, numAccounts, dataLen } = headers[i];
+    if (off + numAccounts + dataLen > buf.length) {
+      throw new Error(`V2 instruction ${i} payload truncated`);
+    }
+    const keys = [];
+    for (let j = 0; j < numAccounts; j += 1) {
+      const idx = buf[off++];
+      if (idx >= numKeys) {
+        throw new Error(
+          `V2 instruction ${i} account index ${idx} out of bounds`,
+        );
+      }
+      keys.push({
+        pubkey: accountKeys[idx],
+        isSigner: idx < numRequiredSignatures,
+        isWritable: isWritableIndex(idx),
+      });
+    }
+    const data = Buffer.from(buf.subarray(off, off + dataLen));
+    off += dataLen;
+    instructions.push({
+      programId: accountKeys[programIdIndex],
+      keys,
+      data,
+    });
+  }
+
+  if (off !== buf.length) {
+    throw new Error(`V2 message has ${buf.length - off} trailing bytes`);
+  }
+
+  return {
+    numRequiredSignatures,
+    numReadonlySigned,
+    numReadonlyUnsigned,
+    configMask,
+    configValues,
+    recentBlockhash,
+    accountKeys,
+    signerKeys: accountKeys.slice(0, numRequiredSignatures),
+    instructions,
+  };
+}
+
+/**
+ * Assembles a V2 wire transaction from compiled messageBytes and ordered typed
+ * signature entries.
+ */
+export function assembleV2Transaction(messageBytes, typedSigEntries) {
+  const msg =
+    messageBytes instanceof Uint8Array
+      ? messageBytes
+      : new Uint8Array(messageBytes ?? []);
+  if (!msg.length) {
+    throw new Error("V2 messageBytes must not be empty");
+  }
+  if (!Array.isArray(typedSigEntries) || typedSigEntries.length === 0) {
+    throw new Error("at least one typed signature entry is required");
+  }
+  const entries = typedSigEntries.map((entry) =>
+    entry instanceof Uint8Array ? entry : new Uint8Array(entry ?? []),
+  );
+  const wireBytes = concatBytes(msg, ...entries);
+  return {
+    wireBytes,
+    base64: bytesToBase64(wireBytes),
+    txid: computeV2TxId(msg),
+  };
+}
+
 export function bytesToHex(bytes) {
   const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let out = "";
@@ -472,13 +771,7 @@ export function buildSignedV2Transaction({
       const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
       const sig = signMlDsa44(compiled.messageBytes, signer);
       const signMs = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
-      typedParts.push(
-        concatBytes(
-          Uint8Array.of(SCHEME_ML_DSA_44, signer.bump),
-          signer.publicKey,
-          sig,
-        ),
-      );
+      typedParts.push(encodeMlDsa44TypedSignature(signer, sig));
       signatureDetails.push({
         scheme: "ml-dsa-44",
         address: addrStr,

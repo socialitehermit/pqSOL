@@ -157,17 +157,21 @@ export const BRIDGE_CONFIG_SEED = Buffer.from("edge-bridge-config", "utf8");
 export const BRIDGE_VAULT_SEED = Buffer.from("edge-bridge-vault", "utf8");
 export const DEPOSIT_SEED = Buffer.from("deposit", "utf8");
 
+export const BRIDGE_TAG_ROTATE_AUTHORITY = 4;
+
 export const BRIDGE_IX = Object.freeze({
   INIT_BRIDGE: 0,
   RELEASE_TO_EDGENET: 1,
   RETURN_TO_MAINNET: 2,
   UPDATE_CONFIG: 3,
+  ROTATE_AUTHORITY: BRIDGE_TAG_ROTATE_AUTHORITY,
 });
 
 export const BRIDGE_INIT_DATA_SIZE = 49;
 export const BRIDGE_RELEASE_DATA_SIZE = 41;
 export const BRIDGE_RETURN_DATA_SIZE = 41;
 export const BRIDGE_UPDATE_CONFIG_DATA_SIZE = 50;
+export const BRIDGE_ROTATE_AUTHORITY_DATA_SIZE = 65;
 
 export const MIN_BRIDGE_LAMPORTS = 1_000_000_000n;
 export const LAMPORTS_PER_SPL_RAW = 1000n;
@@ -432,6 +436,17 @@ export function buildReturnToMainnetInstruction({
   });
 }
 
+export function encodeBridgeRotateAuthorityData({
+  newAuthority,
+  newCosigner,
+} = {}) {
+  const buffer = Buffer.alloc(BRIDGE_ROTATE_AUTHORITY_DATA_SIZE);
+  buffer[0] = BRIDGE_TAG_ROTATE_AUTHORITY;
+  writePubkey(buffer, 1, newAuthority, "newAuthority");
+  writePubkey(buffer, 33, newCosigner, "newCosigner");
+  return buffer;
+}
+
 export function buildUpdateConfigInstruction({
   programId,
   authority,
@@ -455,6 +470,25 @@ export function buildUpdateConfigInstruction({
       maxReturnLamports,
       mainnetMint,
     }),
+  });
+}
+
+export function buildBridgeRotateAuthorityInstruction({
+  programId,
+  authority,
+  cosigner,
+  newAuthority,
+  newCosigner,
+  configPda = deriveBridgeConfigPda(programId),
+} = {}) {
+  return new TransactionInstruction({
+    programId: toPubkey(programId, "programId"),
+    keys: [
+      { pubkey: toPubkey(authority, "authority"), isSigner: true, isWritable: false },
+      { pubkey: toPubkey(cosigner, "cosigner"), isSigner: true, isWritable: false },
+      { pubkey: toPubkey(configPda, "configPda"), isSigner: false, isWritable: true },
+    ],
+    data: encodeBridgeRotateAuthorityData({ newAuthority, newCosigner }),
   });
 }
 
@@ -515,6 +549,19 @@ export function decodeBridgeInstructionData(data) {
       mainnetMint: readPubkey(buffer, 18).toBase58(),
     };
   }
+  if (tag === BRIDGE_TAG_ROTATE_AUTHORITY) {
+    if (buffer.length !== BRIDGE_ROTATE_AUTHORITY_DATA_SIZE) {
+      throw invalid(
+        `RotateAuthority data must be ${BRIDGE_ROTATE_AUTHORITY_DATA_SIZE} bytes`,
+      );
+    }
+    return {
+      tag,
+      tagName: "RotateAuthority",
+      newAuthority: readPubkey(buffer, 1).toBase58(),
+      newCosigner: readPubkey(buffer, 33).toBase58(),
+    };
+  }
   throw invalid(`unknown bridge instruction tag ${tag}`);
 }
 
@@ -534,6 +581,8 @@ export const POOL_SEED = Buffer.from("pool", "utf8");
 export const EDGE_VAULT_SEED = Buffer.from("edge-vault", "utf8");
 export const TOKEN_VAULT_SEED = Buffer.from("token-vault", "utf8");
 
+export const AMM_TAG_ROTATE_AUTHORITY = 6;
+
 export const AMM_IX = Object.freeze({
   INIT_MARKET_CONFIG: 0,
   CREATE_MARKET: 1,
@@ -541,6 +590,7 @@ export const AMM_IX = Object.freeze({
   SELL: 3,
   WITHDRAW_TREASURY: 4,
   UPDATE_MARKET_CONFIG: 5,
+  ROTATE_AUTHORITY: AMM_TAG_ROTATE_AUTHORITY,
 });
 
 export const AMM_INIT_CONFIG_DATA_SIZE = 29;
@@ -548,6 +598,7 @@ export const AMM_UPDATE_CONFIG_DATA_SIZE = 30;
 export const AMM_BUY_DATA_SIZE = 17;
 export const AMM_SELL_DATA_SIZE = 17;
 export const AMM_WITHDRAW_TREASURY_DATA_SIZE = 9;
+export const AMM_ROTATE_AUTHORITY_DATA_SIZE = 33;
 
 export const AMM_DEFAULTS = Object.freeze({
   launchFeeLamports: 1_000_000_000_000n,
@@ -902,6 +953,13 @@ export function encodeWithdrawTreasuryData({ amountLamports } = {}) {
   return buffer;
 }
 
+export function encodeAmmRotateAuthorityData({ newAuthority } = {}) {
+  const buffer = Buffer.alloc(AMM_ROTATE_AUTHORITY_DATA_SIZE);
+  buffer[0] = AMM_TAG_ROTATE_AUTHORITY;
+  writePubkey(buffer, 1, newAuthority, "newAuthority");
+  return buffer;
+}
+
 export function buildInitMarketConfigInstruction({
   programId,
   authority,
@@ -1078,6 +1136,22 @@ export function buildWithdrawTreasuryInstruction({
   });
 }
 
+export function buildAmmRotateAuthorityInstruction({
+  programId,
+  authority,
+  newAuthority,
+  configPda = deriveMarketConfigPda(programId),
+} = {}) {
+  return new TransactionInstruction({
+    programId: toPubkey(programId, "programId"),
+    keys: [
+      { pubkey: toPubkey(authority, "authority"), isSigner: true, isWritable: false },
+      { pubkey: toPubkey(configPda, "configPda"), isSigner: false, isWritable: true },
+    ],
+    data: encodeAmmRotateAuthorityData({ newAuthority }),
+  });
+}
+
 export function decodeAmmInstructionData(data) {
   const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data ?? []);
   if (!buffer.length) throw invalid("amm instruction data is empty");
@@ -1160,6 +1234,18 @@ export function decodeAmmInstructionData(data) {
       tag,
       tagName: "WithdrawTreasury",
       amountLamports: buffer.readBigUInt64LE(1),
+    };
+  }
+  if (tag === AMM_TAG_ROTATE_AUTHORITY) {
+    if (buffer.length !== AMM_ROTATE_AUTHORITY_DATA_SIZE) {
+      throw invalid(
+        `RotateAuthority data must be ${AMM_ROTATE_AUTHORITY_DATA_SIZE} bytes`,
+      );
+    }
+    return {
+      tag,
+      tagName: "RotateAuthority",
+      newAuthority: readPubkey(buffer, 1).toBase58(),
     };
   }
   throw invalid(`unknown amm instruction tag ${tag}`);

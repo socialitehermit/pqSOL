@@ -1,6 +1,6 @@
 #![allow(unexpected_cfgs)]
 
-//! `edge-escrow`: Scheduled & Conditional `` Payments for PQSOL.
+//! `edge-escrow`: Scheduled & Conditional `$EDGE` Payments for Edgenet L1.
 //!
 //! Instruction tags (see CONTRACT.md):
 //!   0 CreateSchedule  [0, schedule_id:u64, amount_lamports:u64,

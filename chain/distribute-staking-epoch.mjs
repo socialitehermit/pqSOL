@@ -7,9 +7,10 @@
  *     Reads live RPC validators + known stakes + pool balance, prints payout plan.
  *   node chain/distribute-staking-epoch.mjs --sweep-treasury [--dry-run|--execute]
  *     Checks edge-amm Treasury PDA balance; if > 1 PQSOL above rent, withdraws excess
- *     via edge-amm::WithdrawTreasury (tag 4, signed by authority.json), splits 70/27/3
- *     into stakingRewardsPool / grantsBountiesWallet / foundationWallet, then runs the
- *     epoch staking payout from stakingRewardsPool.
+ *     via edge-amm::WithdrawTreasury (tag 4, signed by authority-pq.json as a native
+ *     SIMD-0759 V2 ML-DSA-44 tx, or legacy Ed25519 if explicitly passed), splits
+ *     70/27/3 into stakingRewardsPool / grantsBountiesWallet / foundationWallet,
+ *     then runs the epoch staking payout from stakingRewardsPool.
  *   node chain/distribute-staking-epoch.mjs --split-inflow <edgeAmount> [--dry-run|--execute]
  *     Computes and optionally sends the exact 70/27/3 ecosystem fee-loop split.
  *   node chain/distribute-staking-epoch.mjs --execute [--force-epoch] [--epoch <n>]
@@ -25,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import {
   buildSignedV2Transaction,
   deriveMlDsa44Keypair,
+  loadMlDsa44KeypairFile,
 } from "../backend/src/pq.js";
 import {
   computeEpochPayoutPlan,
@@ -52,6 +54,7 @@ import {
   toPublicKey,
 } from "../backend/src/util.js";
 import {
+  AUTHORITY_PQ_KEY_PATH,
   DB_PATH,
   EDGENET_RPC_URL,
   readDeployFile,
@@ -62,7 +65,7 @@ const PROJECT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 const requireBackend = createRequire(path.join(PROJECT_DIR, "backend", "package.json"));
 const { Keypair, SystemProgram, Transaction } = requireBackend("@solana/web3.js");
 const DEFAULT_KEY_PATH = "/var/lib/edgenet-l1/keys/staking-rewards-pq.json";
-const DEFAULT_AUTHORITY_KEY_PATH = "/var/lib/edgenet-l1/keys/authority.json";
+const DEFAULT_AUTHORITY_KEY_PATH = "/var/lib/edgenet-l1/keys/authority-pq.json";
 const DEFAULT_TREASURY_PDA = "F5rGNALvz9aSLXTts11Sw7sbhLMBb6sHP12Vqupjg8yh";
 export const TREASURY_SWEEP_RESERVE_LAMPORTS = 1_000_000_000n; // 1 PQSOL kept above rent
 const GAS_RESERVE_LAMPORTS = 50_000_000n; // 0.05 PQSOL kept in the pool
@@ -80,7 +83,10 @@ export function parseArgs(argv) {
     splitInflow: null,
     epoch: null,
     keyPath: process.env.STAKING_REWARDS_KEY_PATH || DEFAULT_KEY_PATH,
-    authorityKeyPath: process.env.AUTHORITY_KEY_PATH || DEFAULT_AUTHORITY_KEY_PATH,
+    authorityKeyPath:
+      process.env.AUTHORITY_PQ_KEY_PATH ||
+      AUTHORITY_PQ_KEY_PATH ||
+      DEFAULT_AUTHORITY_KEY_PATH,
     rpcUrl: process.env.EDGENET_RPC_URL || null,
   };
   let explicitDryRun = false;
@@ -158,15 +164,56 @@ function loadPoolKeypair(keyPath) {
   return { keypair, keyDoc };
 }
 
-function loadAuthorityKeypair(keyPath) {
+export function loadAuthorityKeypair(keyPath) {
   if (!fs.existsSync(keyPath)) {
     throw new Error(`authority key file not found: ${keyPath}`);
   }
   const raw = JSON.parse(fs.readFileSync(keyPath, "utf8"));
-  if (!Array.isArray(raw) || raw.length !== 64) {
-    throw new Error(`authority key file ${keyPath} must be a 64-byte Solana keypair array`);
+  if (
+    raw &&
+    typeof raw === "object" &&
+    !Array.isArray(raw) &&
+    (raw.scheme === "ml-dsa-44" || typeof raw.seedHex === "string")
+  ) {
+    const keypair = loadMlDsa44KeypairFile(keyPath);
+    return {
+      scheme: "ml-dsa-44",
+      keypair,
+      pubkey: keypair.address,
+    };
   }
-  return Keypair.fromSecretKey(Uint8Array.from(raw));
+  const secretBytes = Array.isArray(raw) ? raw : raw?.secretKey;
+  if (Array.isArray(secretBytes) && secretBytes.length === 64) {
+    const keypair = Keypair.fromSecretKey(Uint8Array.from(secretBytes));
+    return {
+      scheme: "ed25519",
+      keypair,
+      pubkey: keypair.publicKey,
+    };
+  }
+  throw new Error(
+    `authority key file ${keyPath} must be an ML-DSA-44 JSON keypair ({ scheme: "ml-dsa-44", seedHex }) or a 64-byte Ed25519 keypair`,
+  );
+}
+
+export async function sendV2Transaction(rpcUrl, built, lastValidBlockHeight) {
+  if (built.wireBytes.length > MAX_V2_WIRE_BYTES) {
+    throw new Error(
+      `V2 tx is ${built.wireBytes.length} bytes (> ${MAX_V2_WIRE_BYTES})`,
+    );
+  }
+  const signature = await rpcCall(rpcUrl, "sendTransaction", [
+    built.base64,
+    {
+      encoding: "base64",
+      skipPreflight: false,
+      preflightCommitment: "confirmed",
+      maxRetries: 3,
+    },
+  ]);
+  const txid = String(signature || built.txid).toLowerCase();
+  await confirmTx(rpcUrl, txid, lastValidBlockHeight);
+  return { txid, wireBytes: built.wireBytes.length };
 }
 
 function printPayoutTable(plan) {
@@ -335,23 +382,11 @@ export async function sendTransferBatches({
         instructions,
         signers: [keypair],
       });
-      if (built.wireBytes.length > MAX_V2_WIRE_BYTES) {
-        throw new Error(
-          `V2 tx ${b + 1} is ${built.wireBytes.length} bytes (> ${MAX_V2_WIRE_BYTES}); reduce batch size`,
-        );
-      }
-      const signature = await rpcCall(rpcUrl, "sendTransaction", [
-        built.base64,
-        {
-          encoding: "base64",
-          skipPreflight: false,
-          preflightCommitment: "confirmed",
-          maxRetries: 3,
-        },
-      ]);
-      txid = String(signature || built.txid).toLowerCase();
-      await confirmTx(rpcUrl, txid, lastValidBlockHeight);
-      wireBytes = built.wireBytes.length;
+      ({ txid, wireBytes } = await sendV2Transaction(
+        rpcUrl,
+        built,
+        lastValidBlockHeight,
+      ));
     }
 
     if (epoch !== null && db) {
@@ -445,11 +480,19 @@ export async function sweepTreasury({
     },
   ];
 
+  const resolvedAuth =
+    authorityKeyPath && fs.existsSync(authorityKeyPath)
+      ? loadAuthorityKeypair(authorityKeyPath)
+      : null;
+
   const report = {
     mode: args.execute ? "execute" : "dry-run",
     ammProgramId: ammProgramId || null,
     configPda: configPda || null,
     treasuryPda,
+    authorityKeyPath: authorityKeyPath || null,
+    authority: resolvedAuth ? resolvedAuth.pubkey.toBase58() : null,
+    signingScheme: resolvedAuth ? resolvedAuth.scheme : null,
     treasuryBalanceLamports: treasuryBalance.toString(),
     treasuryBalanceEdge: lamportsToEdge(treasuryBalance),
     reserveLamports: TREASURY_SWEEP_RESERVE_LAMPORTS.toString(),
@@ -481,11 +524,11 @@ export async function sweepTreasury({
     toPublicKey(leg.recipient, leg.role);
   }
 
-  const authorityKeypair = loadAuthorityKeypair(authorityKeyPath);
+  const authority = resolvedAuth ?? loadAuthorityKeypair(authorityKeyPath);
   const instructions = activeLegs.map((leg) =>
     buildWithdrawTreasuryInstruction({
       programId: ammProgramId,
-      authority: authorityKeypair.publicKey,
+      authority: authority.pubkey,
       configPda,
       treasuryPda,
       recipient: leg.recipient,
@@ -494,29 +537,44 @@ export async function sweepTreasury({
   );
 
   const { blockhash, lastValidBlockHeight } = await getLatestBlockhash(rpcUrl);
-  const tx = new Transaction();
-  tx.feePayer = authorityKeypair.publicKey;
-  tx.recentBlockhash = blockhash;
-  for (const ix of instructions) tx.add(ix);
-  tx.sign(authorityKeypair);
+  let txid;
+  if (authority.scheme === "ml-dsa-44") {
+    const built = buildSignedV2Transaction({
+      feePayer: authority.pubkey,
+      recentBlockhash: blockhash,
+      instructions,
+      signers: [authority.keypair],
+    });
+    const sent = await sendV2Transaction(rpcUrl, built, lastValidBlockHeight);
+    txid = sent.txid;
+    report.wireBytes = sent.wireBytes;
+  } else {
+    const tx = new Transaction();
+    tx.feePayer = authority.pubkey;
+    tx.recentBlockhash = blockhash;
+    for (const ix of instructions) tx.add(ix);
+    tx.sign(authority.keypair);
 
-  const serialized = tx.serialize().toString("base64");
-  const signature = await rpcCall(rpcUrl, "sendTransaction", [
-    serialized,
-    {
-      encoding: "base64",
-      skipPreflight: false,
-      preflightCommitment: "confirmed",
-      maxRetries: 3,
-    },
-  ]);
-  const txid = String(signature);
-  await confirmTx(rpcUrl, txid, lastValidBlockHeight);
+    const serialized = tx.serialize().toString("base64");
+    const signature = await rpcCall(rpcUrl, "sendTransaction", [
+      serialized,
+      {
+        encoding: "base64",
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
+        maxRetries: 3,
+      },
+    ]);
+    txid = String(signature);
+    await confirmTx(rpcUrl, txid, lastValidBlockHeight);
+  }
 
+  report.authority = authority.pubkey.toBase58();
+  report.signingScheme = authority.scheme;
   report.swept = true;
   report.txId = txid;
   console.error(
-    `[sweep-treasury] confirmed withdrawal of ${excessLamports} lamports ` +
+    `[sweep-treasury] confirmed ${authority.scheme} withdrawal of ${excessLamports} lamports ` +
       `(${formatDecimal(excessLamports, 9)} PQSOL) split 70/27/3: ${txid}`,
   );
   return report;

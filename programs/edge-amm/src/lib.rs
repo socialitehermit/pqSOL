@@ -1,6 +1,6 @@
 #![allow(unexpected_cfgs)]
 
-//! `edge-amm`: PQSOL native launchpad + constant-product AMM DEX.
+//! `edge-amm`: Edgenet L1 native launchpad + constant-product AMM DEX.
 //!
 //! Instruction tags (see CONTRACT.md):
 //!   0 InitMarketConfig [0, launch_fee:u64, trade_fee_bps:u16,
@@ -15,6 +15,7 @@
 //!   5 UpdateMarketConfig [5, launch_fee:u64, trade_fee_bps:u16,
 //!                         burn_share_bps:u16, graduation_edge:u64,
 //!                         virtual_edge:u64, paused:u8]
+//!   6 RotateAuthority    [6, new_authority:32]
 //!
 //! `BurnSink` has no withdraw path anywhere in this program: burned lamports are
 //! permanently locked. `Treasury` is withdrawable only by `config.authority`.
@@ -69,6 +70,7 @@ pub const TAG_BUY: u8 = 2;
 pub const TAG_SELL: u8 = 3;
 pub const TAG_WITHDRAW_TREASURY: u8 = 4;
 pub const TAG_UPDATE_MARKET_CONFIG: u8 = 5;
+pub const TAG_ROTATE_AUTHORITY: u8 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -117,6 +119,7 @@ pub fn process_instruction(
         TAG_SELL => sell(program_id, accounts, rest),
         TAG_WITHDRAW_TREASURY => withdraw_treasury(program_id, accounts, rest),
         TAG_UPDATE_MARKET_CONFIG => update_market_config(program_id, accounts, rest),
+        TAG_ROTATE_AUTHORITY => rotate_authority(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -173,6 +176,17 @@ pub fn parse_update_market_config(d: &[u8]) -> Result<UpdateMarketConfigArgs, Pr
         virtual_edge_lamports: u64::from_le_bytes(d[20..28].try_into().unwrap()),
         paused,
     })
+}
+
+pub fn parse_rotate_authority(d: &[u8]) -> Result<Pubkey, ProgramError> {
+    if d.len() != 32 {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    let pk = Pubkey::new_from_array(d[0..32].try_into().unwrap());
+    if pk == Pubkey::default() {
+        return Err(EdgeAmmError::InvalidConfig.into());
+    }
+    Ok(pk)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1305,6 +1319,40 @@ fn update_market_config(
 }
 
 // ---------------------------------------------------------------------------
+// 6 - RotateAuthority
+// ---------------------------------------------------------------------------
+
+fn rotate_authority(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let new_authority = parse_rotate_authority(rest)?;
+
+    let authority = account(accounts, 0)?;
+    let config_ai = account(accounts, 1)?;
+
+    if !authority.is_signer {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+    let mut config = load_config(program_id, config_ai)?;
+    if config.authority != *authority.key {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+
+    let old_authority = config.authority;
+    config.authority = new_authority;
+    write_config(config_ai, &config)?;
+
+    solana_program::msg!(
+        "EDGE_AMM_ROTATE_AUTHORITY:{}:{}",
+        old_authority,
+        config.authority
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
 
@@ -1381,15 +1429,15 @@ mod tests {
     #[test]
     fn parse_create_market_valid_and_exact_consumption() {
         let data = create_market_data(
-            b"PQSOL Token",
-            b"PQSOL",
+            b"Edgenet Token",
+            b"EDGE",
             b"https://pqsol.xyz/m/1",
             5_000_000,
             123,
         );
         let parsed = parse_create_market(&data).unwrap();
-        assert_eq!(parsed.name, b"PQSOL Token");
-        assert_eq!(parsed.symbol, b"PQSOL");
+        assert_eq!(parsed.name, b"Edgenet Token");
+        assert_eq!(parsed.symbol, b"EDGE");
         assert_eq!(parsed.uri, b"https://pqsol.xyz/m/1");
         assert_eq!(parsed.initial_buy_edge_lamports, 5_000_000);
         assert_eq!(parsed.min_tokens_out, 123);
@@ -1574,6 +1622,20 @@ mod tests {
         mint.supply = TOTAL_SUPPLY;
         mint.mint_authority = COption::Some(Pubkey::new_unique());
         assert!(validate_mint_state(&mint, TOTAL_SUPPLY).is_err());
+    }
+
+    #[test]
+    fn rotate_authority_validation() {
+        let next = Pubkey::new_from_array([9u8; 32]);
+        assert_eq!(parse_rotate_authority(next.as_ref()).unwrap(), next);
+        assert_eq!(
+            parse_rotate_authority(Pubkey::default().as_ref()),
+            Err(EdgeAmmError::InvalidConfig.into())
+        );
+        assert_eq!(
+            parse_rotate_authority(&[1u8; 31]),
+            Err(EdgeAmmError::InvalidInstruction.into())
+        );
     }
 }
 

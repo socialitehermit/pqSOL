@@ -17,12 +17,16 @@ import {
 } from "@solana/spl-token";
 import {
   AUTHORITY_KEY_PATH,
+  AUTHORITY_PQ_KEY_PATH,
   BRIDGE_CONFIRM_TIMEOUT_MS,
   COSIGNER_KEY_PATH,
+  COSIGNER_PQ_KEY_PATH,
   COSIGNER_REQUEST_TIMEOUT_MS,
   COSIGNER_SHARED_SECRET,
   COSIGNER_URL,
   EDGE_MAINNET_MINT,
+  EDGENET_AUTHORITY_PQ_PUBKEY,
+  EDGENET_COSIGNER_PQ_PUBKEY,
   EDGENET_RPC_URL,
   MAINNET_BRIDGE_MULTISIG,
   MAINNET_BRIDGE_VAULT,
@@ -37,9 +41,21 @@ import {
   resolveBridgeProgramId,
   resolveCosignerPubkey,
   resolveGenesisHash,
+  resolveL1AuthorityPubkey,
+  resolveL1CosignerPubkey,
   resolveNamesProgramId,
   readDeployFile,
 } from "./config.js";
+import {
+  ML_DSA_44_TYPED_SIGNATURE_BYTES,
+  bytesToBase64,
+  compileV2Message,
+  computeV2TxId,
+  encodeMlDsa44TypedSignature,
+  loadMlDsa44KeypairFile,
+  signMlDsa44,
+  verifyMlDsa44TypedSignature,
+} from "./pq.js";
 import { deriveNamesConfigPda } from "./names.js";
 import {
   BRIDGE_CONFIG_SIZE,
@@ -418,6 +434,19 @@ function publicKeyFromKeyFile(keyPath) {
   return null;
 }
 
+function pqAddressFromKeyFile(keyPath) {
+  if (!keyPath) return null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(keyPath, "utf8"));
+    if (typeof raw?.address === "string" && raw.address.trim()) {
+      return new PublicKey(raw.address.trim()).toBase58();
+    }
+    return loadMlDsa44KeypairFile(keyPath).address.toBase58();
+  } catch {
+    return null;
+  }
+}
+
 function resolveConfiguredCosignerPubkey() {
   const envPubkey = (
     process.env.EDGENET_COSIGNER_PUBKEY ||
@@ -522,6 +551,14 @@ export function createBridgeService(options = {}) {
       options.cosignerRequestTimeoutMs ?? COSIGNER_REQUEST_TIMEOUT_MS,
     authorityKeypair: options.authorityKeypair ?? null,
     cosignerPubkey: options.cosignerPubkey ? toPublicKey(options.cosignerPubkey, "cosignerPubkey") : null,
+    authorityPqKeypair: options.authorityPqKeypair ?? null,
+    authorityPqKeyPath:
+      options.authorityPqKeyPath !== undefined
+        ? String(options.authorityPqKeyPath || "").trim()
+        : AUTHORITY_PQ_KEY_PATH,
+    cosignerPqPubkey: options.cosignerPqPubkey
+      ? toPublicKey(options.cosignerPqPubkey, "cosignerPqPubkey")
+      : null,
     authorityKeyPath: options.authorityKeyPath ?? AUTHORITY_KEY_PATH,
     mainnetKeyPath: options.mainnetKeyPath ?? MAINNET_OPERATOR_KEY_PATH,
     cosignerKeyPath: options.cosignerKeyPath ?? COSIGNER_KEY_PATH,
@@ -537,6 +574,7 @@ export function createBridgeService(options = {}) {
   };
   let edgenetConnection = cfg.edgenetConnection;
   let mainnetConnection = cfg.mainnetConnection;
+  let cachedAuthorityPq = cfg.authorityPqKeypair;
   const redeemInFlight = new Set();
   const returnInFlight = new Set();
   let unlockMutex = Promise.resolve();
@@ -593,6 +631,51 @@ export function createBridgeService(options = {}) {
       throw httpError(503, `authority keypair not found at ${cfg.authorityKeyPath}`);
     }
     return keypair;
+  }
+  function getL1AuthorityPq() {
+    if (cachedAuthorityPq) return cachedAuthorityPq;
+    if (!cfg.authorityPqKeyPath) return null;
+    try {
+      cachedAuthorityPq = loadMlDsa44KeypairFile(cfg.authorityPqKeyPath);
+    } catch (err) {
+      throw httpError(
+        503,
+        `L1 ML-DSA-44 authority keypair at ${cfg.authorityPqKeyPath} is unreadable: ${err?.message || "error"}`,
+      );
+    }
+    return cachedAuthorityPq;
+  }
+  async function getL1CosignerPqPubkey() {
+    if (cfg.cosignerPqPubkey) return cfg.cosignerPqPubkey;
+    const envPq = (
+      process.env.EDGENET_COSIGNER_PQ_PUBKEY ||
+      EDGENET_COSIGNER_PQ_PUBKEY ||
+      ""
+    ).trim();
+    if (envPq) return toPublicKey(envPq, "EDGENET_COSIGNER_PQ_PUBKEY");
+    const deploy = readDeployFile();
+    const deployPq = String(
+      deploy?.l1Cosigner ||
+        deploy?.cosignerPq ||
+        deploy?.bridge?.l1Cosigner ||
+        "",
+    ).trim();
+    if (deployPq) return toPublicKey(deployPq, "l1Cosigner");
+    try {
+      const res = await fetch(`${cfg.cosignerUrl}/health`, {
+        signal: AbortSignal.timeout(3000),
+      });
+      const payload = await res.json();
+      if (payload?.cosignerPqPubkey) {
+        return new PublicKey(payload.cosignerPqPubkey);
+      }
+    } catch {
+      /* fall through */
+    }
+    throw httpError(
+      503,
+      "L1 ML-DSA-44 co-signer public key is not configured or reachable",
+    );
   }
   async function getCosignerPubkey() {
     if (cfg.cosignerPubkey) return cfg.cosignerPubkey;
@@ -712,6 +795,50 @@ export function createBridgeService(options = {}) {
       throw httpError(502, "co-signed transaction is missing its fee payer signature");
     }
     return { signed, rawTx, txSig: base58Encode(Buffer.from(sig)) };
+  }
+
+  function decodeSignedV2Tx(
+    payload,
+    { messageBytes, authorityTypedSig, cosignerPubkey },
+  ) {
+    const base64 = payload?.signedTxBase64;
+    if (typeof base64 !== "string" || !base64) {
+      throw httpError(502, "co-signer returned no signed V2 transaction");
+    }
+    const rawTx = Buffer.from(base64, "base64");
+    const msgBuf = Buffer.from(messageBytes);
+    const authSigBuf = Buffer.from(authorityTypedSig);
+    const expectedLen = msgBuf.length + ML_DSA_44_TYPED_SIGNATURE_BYTES * 2;
+    if (rawTx.length !== expectedLen) {
+      throw httpError(
+        502,
+        `co-signer returned V2 transaction of ${rawTx.length} bytes, expected ${expectedLen}`,
+      );
+    }
+    if (!rawTx.subarray(0, msgBuf.length).equals(msgBuf)) {
+      throw httpError(502, "co-signer changed the V2 transaction message");
+    }
+    const slot0Start = msgBuf.length;
+    const slot1Start = slot0Start + ML_DSA_44_TYPED_SIGNATURE_BYTES;
+    if (!rawTx.subarray(slot0Start, slot1Start).equals(authSigBuf)) {
+      throw httpError(502, "co-signer altered the authority ML-DSA-44 signature slot");
+    }
+    const cosignerTypedSig = rawTx.subarray(slot1Start, expectedLen);
+    if (!verifyMlDsa44TypedSignature(msgBuf, cosignerPubkey, cosignerTypedSig)) {
+      throw httpError(502, "co-signer returned an invalid ML-DSA-44 signature");
+    }
+    const expectedTxId = computeV2TxId(msgBuf);
+    if (
+      payload?.txid !== undefined &&
+      payload?.txid !== null &&
+      String(payload.txid).trim().toLowerCase() !== expectedTxId
+    ) {
+      throw httpError(
+        502,
+        `co-signer returned V2 txid ${payload.txid}, expected ${expectedTxId}`,
+      );
+    }
+    return { rawTx, txSig: expectedTxId };
   }
 
   async function prepareDeposit({
@@ -939,10 +1066,21 @@ export function createBridgeService(options = {}) {
     redeemInFlight.add(lockSig);
     try {
     const programKey = resolveProgramKey();
-    const authority = getAuthorityKeypair();
-    const cosignerPubkey = await getCosignerPubkey();
-    if (authority.publicKey.equals(cosignerPubkey)) {
-      throw httpError(503, "co-signer must be a different key than the authority");
+    const authorityPq = getL1AuthorityPq();
+    let authority = null;
+    let cosignerPubkey = null;
+    let cosignerPqPubkey = null;
+    if (authorityPq) {
+      cosignerPqPubkey = await getL1CosignerPqPubkey();
+      if (authorityPq.address.equals(cosignerPqPubkey)) {
+        throw httpError(503, "co-signer must be a different key than the authority");
+      }
+    } else {
+      authority = getAuthorityKeypair();
+      cosignerPubkey = await getCosignerPubkey();
+      if (authority.publicKey.equals(cosignerPubkey)) {
+        throw httpError(503, "co-signer must be a different key than the authority");
+      }
     }
     let transfer;
     if (existing) {
@@ -988,32 +1126,69 @@ export function createBridgeService(options = {}) {
       const conn = getEdgenetConnection();
       const latest = await conn.getLatestBlockhash("confirmed");
       if (!latest?.blockhash) throw httpError(502, "PQSOL RPC returned no blockhash");
-      const tx = new Transaction({
-        feePayer: authority.publicKey,
-        recentBlockhash: latest.blockhash,
-      });
-      tx.add(
-        buildReleaseToEdgenetInstruction({
+      let rawTx;
+      let txSig;
+      if (authorityPq) {
+        const releaseIx = buildReleaseToEdgenetInstruction({
           programId: programKey,
-          authority: authority.publicKey,
-          cosigner: cosignerPubkey,
+          authority: authorityPq.address,
+          cosigner: cosignerPqPubkey,
           recipient: recipientText,
           depositId,
           amountLamports: lamports,
-        }),
-      );
-      tx.partialSign(authority);
-      const unsignedBase64 = tx
-        .serialize({ requireAllSignatures: false, verifySignatures: false })
-        .toString("base64");
-      const payload = await postCosigner("/cosign/edgenet-release", {
-        txBase64: unsignedBase64,
-        mainnetLockTxSig: lockSig,
-        edgenetRecipient: recipientText,
-        amountLamports: lamports.toString(),
-        mainnetMint: mainnetMintText,
-      });
-      const { rawTx, txSig } = decodeSignedTx(payload.signedTxBase64, tx);
+        });
+        const compiled = compileV2Message({
+          feePayer: authorityPq.address,
+          recentBlockhash: latest.blockhash,
+          instructions: [releaseIx],
+        });
+        const authoritySig = signMlDsa44(compiled.messageBytes, authorityPq);
+        const authorityTypedSig = encodeMlDsa44TypedSignature(
+          authorityPq,
+          authoritySig,
+        );
+        const payload = await postCosigner("/cosign/edgenet-release", {
+          version: 2,
+          messageBase64: bytesToBase64(compiled.messageBytes),
+          authoritySigBase64: bytesToBase64(authorityTypedSig),
+          mainnetLockTxSig: lockSig,
+          edgenetRecipient: recipientText,
+          amountLamports: lamports.toString(),
+          mainnetMint: mainnetMintText,
+        });
+        ({ rawTx, txSig } = decodeSignedV2Tx(payload, {
+          messageBytes: compiled.messageBytes,
+          authorityTypedSig,
+          cosignerPubkey: cosignerPqPubkey,
+        }));
+      } else {
+        const tx = new Transaction({
+          feePayer: authority.publicKey,
+          recentBlockhash: latest.blockhash,
+        });
+        tx.add(
+          buildReleaseToEdgenetInstruction({
+            programId: programKey,
+            authority: authority.publicKey,
+            cosigner: cosignerPubkey,
+            recipient: recipientText,
+            depositId,
+            amountLamports: lamports,
+          }),
+        );
+        tx.partialSign(authority);
+        const unsignedBase64 = tx
+          .serialize({ requireAllSignatures: false, verifySignatures: false })
+          .toString("base64");
+        const payload = await postCosigner("/cosign/edgenet-release", {
+          txBase64: unsignedBase64,
+          mainnetLockTxSig: lockSig,
+          edgenetRecipient: recipientText,
+          amountLamports: lamports.toString(),
+          mainnetMint: mainnetMintText,
+        });
+        ({ rawTx, txSig } = decodeSignedTx(payload.signedTxBase64, tx));
+      }
       let returned;
       try {
         returned = await conn.sendRawTransaction(rawTx, {
@@ -1023,7 +1198,10 @@ export function createBridgeService(options = {}) {
       } catch (err) {
         throw httpError(502, `PQSOL release submission failed: ${err?.message || "error"}`);
       }
-      if (returned !== txSig) {
+      const normalizedReturned = authorityPq
+        ? String(returned ?? "").toLowerCase()
+        : returned;
+      if (normalizedReturned !== txSig) {
         throw httpError(
           502,
           `PQSOL RPC returned signature ${returned}, expected ${txSig}`,
@@ -1524,6 +1702,23 @@ export function bridgeProgramsInfo() {
     resolveConfiguredCosignerPubkey() ||
     publicKeyFromKeyFile(COSIGNER_KEY_PATH)?.toBase58() ||
     null;
+  const deploy = readDeployFile();
+  const hasL1Pq = Boolean(
+    AUTHORITY_PQ_KEY_PATH ||
+      EDGENET_AUTHORITY_PQ_PUBKEY ||
+      process.env.EDGENET_AUTHORITY_PQ_PUBKEY ||
+      deploy?.l1Authority ||
+      deploy?.authorityPq,
+  );
+  const l1SigningScheme = hasL1Pq ? "ml-dsa-44" : "ed25519";
+  const l1AuthorityPubkey =
+    (hasL1Pq
+      ? pqAddressFromKeyFile(AUTHORITY_PQ_KEY_PATH) || resolveL1AuthorityPubkey()
+      : authorityPubkey) || null;
+  const l1CosignerPubkey =
+    (hasL1Pq
+      ? pqAddressFromKeyFile(COSIGNER_PQ_KEY_PATH) || resolveL1CosignerPubkey()
+      : cosignerPubkey) || null;
   const edgenet = {
     genesisHash: resolveGenesisHash() || null,
     bridgeProgramId: bridgeKey ? bridgeKey.toBase58() : bridgeProgramText,
@@ -1564,12 +1759,20 @@ export function bridgeProgramsInfo() {
     namesConfigPda: edgenet.namesConfigPda,
     bridgeConfigPda: edgenet.bridgeConfigPda,
     bridgeVaultPda: edgenet.bridgeVaultPda,
+    l1SigningScheme,
+    l1AuthorityPubkey,
+    l1CosignerPubkey,
+    mainnetAuthorityPubkey: authorityPubkey,
+    mainnetCosignerPubkey: cosignerPubkey,
     mainnet,
     edgenet,
     quorum: {
       custodyModel: "2-of-2",
       requiredSignatures: 2,
       totalSigners: 2,
+      l1SigningScheme,
+      l1Authority: l1AuthorityPubkey,
+      l1Cosigner: l1CosignerPubkey,
       operator: authorityPubkey,
       cosigner: cosignerPubkey,
       mainnetMultisig: mainnet.multisig,

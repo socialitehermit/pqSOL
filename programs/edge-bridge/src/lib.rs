@@ -1,6 +1,6 @@
 #![allow(unexpected_cfgs)]
 
-//! `edge-bridge`: 2-of-2 native `` bridge custody program for PQSOL.
+//! `edge-bridge`: 2-of-2 native `$EDGE` bridge custody program for Edgenet L1.
 //!
 //! Instruction tags (see CONTRACT.md):
 //!   0 InitBridge         [0, mainnet_mint:32, max_release:u64, max_return:u64]
@@ -8,6 +8,7 @@
 //!   2 ReturnToMainnet    [2, amount_lamports:u64, mainnet_recipient:32]
 //!   3 UpdateConfig       [3, paused:u8, max_release:u64, max_return:u64,
 //!                         mainnet_mint:32]
+//!   4 RotateAuthority    [4, new_authority:32, new_cosigner:32]
 //!
 //! `BridgeVault` is a System-Program-owned PDA holding native lamports; the
 //! program moves lamports out of it with `invoke_signed` using the vault seed.
@@ -36,6 +37,7 @@ pub const TAG_INIT_BRIDGE: u8 = 0;
 pub const TAG_RELEASE_TO_EDGENET: u8 = 1;
 pub const TAG_RETURN_TO_MAINNET: u8 = 2;
 pub const TAG_UPDATE_CONFIG: u8 = 3;
+pub const TAG_ROTATE_AUTHORITY: u8 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -76,6 +78,7 @@ pub fn process_instruction(
         TAG_RELEASE_TO_EDGENET => release_to_edgenet(program_id, accounts, rest),
         TAG_RETURN_TO_MAINNET => return_to_mainnet(program_id, accounts, rest),
         TAG_UPDATE_CONFIG => update_config(program_id, accounts, rest),
+        TAG_ROTATE_AUTHORITY => rotate_authority(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -152,6 +155,35 @@ pub fn parse_update_config(d: &[u8]) -> Result<UpdateConfigArgs, ProgramError> {
         max_return_lamports: u64::from_le_bytes(d[9..17].try_into().unwrap()),
         mainnet_mint: Pubkey::new_from_array(d[17..49].try_into().unwrap()),
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RotateAuthorityArgs {
+    pub new_authority: Pubkey,
+    pub new_cosigner: Pubkey,
+}
+
+pub fn parse_rotate_authority(d: &[u8]) -> Result<RotateAuthorityArgs, ProgramError> {
+    if d.len() != 64 {
+        return Err(EdgeBridgeError::InvalidInstruction.into());
+    }
+    Ok(RotateAuthorityArgs {
+        new_authority: Pubkey::new_from_array(d[0..32].try_into().unwrap()),
+        new_cosigner: Pubkey::new_from_array(d[32..64].try_into().unwrap()),
+    })
+}
+
+pub fn validate_new_authorities(
+    new_authority: &Pubkey,
+    new_cosigner: &Pubkey,
+) -> Result<(), EdgeBridgeError> {
+    if *new_authority == Pubkey::default() || *new_cosigner == Pubkey::default() {
+        return Err(EdgeBridgeError::InvalidArgument);
+    }
+    if new_authority == new_cosigner {
+        return Err(EdgeBridgeError::InvalidArgument);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -620,6 +652,44 @@ fn update_config(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> 
 }
 
 // ---------------------------------------------------------------------------
+// 4 - RotateAuthority (2-of-2 signed rotation onto new authority + cosigner)
+// ---------------------------------------------------------------------------
+
+fn rotate_authority(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramResult {
+    let args = parse_rotate_authority(rest)?;
+    validate_new_authorities(&args.new_authority, &args.new_cosigner)?;
+
+    let authority = account(accounts, 0)?;
+    let cosigner = account(accounts, 1)?;
+    let config_ai = account(accounts, 2)?;
+
+    let mut config = load_config(program_id, config_ai)?;
+
+    validate_authorities(
+        authority.key,
+        cosigner.key,
+        authority.is_signer,
+        cosigner.is_signer,
+        &config,
+    )?;
+
+    let old_authority = config.authority;
+    let old_cosigner = config.cosigner;
+    config.authority = args.new_authority;
+    config.cosigner = args.new_cosigner;
+    write_config(config_ai, &config)?;
+
+    solana_program::msg!(
+        "EDGE_ROTATE_AUTHORITY:{}:{}:{}:{}",
+        old_authority,
+        old_cosigner,
+        config.authority,
+        config.cosigner
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
 
@@ -970,6 +1040,33 @@ mod tests {
             accumulate_return(u64::MAX, 1),
             Err(EdgeBridgeError::MathOverflow)
         );
+    }
+
+    #[test]
+    fn rotate_authority_parsing_and_validation() {
+        let a = Pubkey::new_from_array([11u8; 32]);
+        let b = Pubkey::new_from_array([22u8; 32]);
+        let mut buf = Vec::with_capacity(64);
+        buf.extend_from_slice(a.as_ref());
+        buf.extend_from_slice(b.as_ref());
+        let parsed = parse_rotate_authority(&buf).unwrap();
+        assert_eq!(parsed.new_authority, a);
+        assert_eq!(parsed.new_cosigner, b);
+        assert_eq!(validate_new_authorities(&a, &b), Ok(()));
+        assert_eq!(
+            validate_new_authorities(&Pubkey::default(), &b),
+            Err(EdgeBridgeError::InvalidArgument)
+        );
+        assert_eq!(
+            validate_new_authorities(&a, &Pubkey::default()),
+            Err(EdgeBridgeError::InvalidArgument)
+        );
+        assert_eq!(
+            validate_new_authorities(&a, &a),
+            Err(EdgeBridgeError::InvalidArgument)
+        );
+        assert!(parse_rotate_authority(&buf[..63]).is_err());
+        assert!(parse_rotate_authority(&[0u8; 65]).is_err());
     }
 }
 

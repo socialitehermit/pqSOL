@@ -2,7 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { base58Encode } from "./util.js";
+import {
+  base58Encode,
+  fetchTransactionWithV2,
+  isValidEdgenetTxSig,
+} from "./util.js";
 
 export { base58Encode };
 
@@ -19,7 +23,6 @@ export { base58Encode };
  */
 
 const U64_MAX = 0xffffffffffffffffn;
-const TX_SIG_PATTERN = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 
 export const JOURNAL_DIRECTIONS = Object.freeze([
@@ -70,14 +73,17 @@ function requireHash(value, field = "txMessageHash") {
 
 function requireTxSignature(value, field = "txSignature") {
   const text = requireText(value, field, 128);
-  if (!TX_SIG_PATTERN.test(text)) {
-    throw httpError(400, `${field} must be a base58 transaction signature`);
+  if (!isTxSignature(text)) {
+    throw httpError(
+      400,
+      `${field} must be a base58 transaction signature or 64-char hex V2 transaction ID`,
+    );
   }
   return text;
 }
 
 export function isTxSignature(value) {
-  return typeof value === "string" && TX_SIG_PATTERN.test(value);
+  return isValidEdgenetTxSig(value);
 }
 
 export function normalizeDirection(value) {
@@ -419,9 +425,8 @@ export async function proveTransactionNonLanding(
       return false;
     }
     if (typeof connection.getTransaction === "function") {
-      const historical = await connection.getTransaction(sig, {
+      const historical = await fetchTransactionWithV2(connection, sig, {
         commitment: "finalized",
-        maxSupportedTransactionVersion: 0,
       });
       if (historical && historical.meta && historical.meta.err == null) {
         // Contradictory history: fail closed rather than replace.
@@ -456,9 +461,8 @@ export async function proveTransactionNonLanding(
   if (typeof connection.getTransaction !== "function") {
     throw new Error("RPC connection cannot read transaction history");
   }
-  const historical = await connection.getTransaction(sig, {
+  const historical = await fetchTransactionWithV2(connection, sig, {
     commitment: "finalized",
-    maxSupportedTransactionVersion: 0,
   });
   if (historical) {
     // Historical lookup found the transaction despite a null status.

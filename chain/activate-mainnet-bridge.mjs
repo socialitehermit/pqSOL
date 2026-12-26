@@ -14,8 +14,8 @@
  *
  * Actions:
  * 1. Verifies the 2-of-2 Solana Mainnet SPL multisig & vault ATA on Mainnet RPC.
- * 2. Sends 2-of-2 signed edge-bridge::UpdateConfig on Edgenet Mainnet pinning
- *    mainnet_mint, max_release_lamports, max_return_lamports, paused=0.
+ * 2. Sends 2-of-2 ML-DSA-44 SIMD-0759 V2 signed edge-bridge::UpdateConfig on PQSOL L1
+ *    pinning mainnet_mint, max_release_lamports, max_return_lamports, paused=0.
  * 3. Updates /opt/pqsol/deploy.json and /etc/edgenet/edgenet-{web,cosigner}.env
  *    with SIMULATE_MAINNET=false and the pinned Mainnet identifiers.
  */
@@ -23,9 +23,15 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 
 const require = createRequire("/opt/pqsol/backend/package.json");
-const { Connection, Keypair, PublicKey, Transaction, sendAndConfirmTransaction } = require("@solana/web3.js");
+const { Connection, Keypair, PublicKey } = require("@solana/web3.js");
 const { getAccount, getMint, getMultisig } = require("@solana/spl-token");
 import { buildUpdateConfigInstruction, decodeBridgeConfig, deriveBridgeConfigPda } from "../backend/src/programs.js";
+import { buildSignedV2Transaction, loadMlDsa44KeypairFile } from "../backend/src/pq.js";
+
+const DEFAULT_AUTHORITY_PQ_KEY_PATH = "/var/lib/edgenet-l1/keys/authority-pq.json";
+const DEFAULT_COSIGNER_PQ_KEY_PATH = "/var/lib/edgenet-l1/keys/cosigner-pq.json";
+const DEFAULT_MAINNET_COSIGNER_KEY_PATH = "/var/lib/edgenet-l1/keys/cosigner.json";
+const CONFIRM_TIMEOUT_MS = 60_000;
 
 function parseArgs(argv) {
   const out = {};
@@ -44,8 +50,72 @@ function parseArgs(argv) {
   return out;
 }
 
-const loadKp = (p) =>
-  Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(p, "utf8"))));
+const loadEd25519Kp = (p) => {
+  const raw = JSON.parse(fs.readFileSync(p, "utf8"));
+  const bytes = Array.isArray(raw) ? raw : raw?.secretKey;
+  if (!Array.isArray(bytes) || bytes.length !== 64) {
+    throw new Error(`Ed25519 keypair at ${p} must hold 64 secret key bytes`);
+  }
+  return Keypair.fromSecretKey(Uint8Array.from(bytes));
+};
+
+async function rpcCall(rpcUrl, method, params = [], timeoutMs = 15_000) {
+  const res = await fetch(rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`RPC HTTP ${res.status}`);
+  const body = await res.json();
+  if (body?.error) throw new Error(body.error.message || "RPC error");
+  return body?.result ?? null;
+}
+
+async function confirmV2Tx(rpcUrl, txid, lastValidBlockHeight) {
+  const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
+  for (;;) {
+    let status = null;
+    try {
+      const res = await rpcCall(rpcUrl, "getSignatureStatuses", [
+        [txid],
+        { searchTransactionHistory: true },
+      ]);
+      status = res?.value?.[0] ?? null;
+    } catch {
+      /* retry until deadline */
+    }
+    if (status) {
+      if (status.err) {
+        throw new Error(`V2 transaction ${txid} failed: ${JSON.stringify(status.err)}`);
+      }
+      if (
+        status.confirmationStatus === "confirmed" ||
+        status.confirmationStatus === "finalized" ||
+        status.confirmations === null ||
+        status.confirmations === undefined
+      ) {
+        return status;
+      }
+    }
+    if (Number.isSafeInteger(lastValidBlockHeight)) {
+      try {
+        const height = await rpcCall(rpcUrl, "getBlockHeight", [
+          { commitment: "confirmed" },
+        ]);
+        if (Number.isSafeInteger(height) && height > lastValidBlockHeight) {
+          throw new Error(`V2 transaction ${txid} expired before confirmation`);
+        }
+      } catch (err) {
+        if (String(err?.message || "").includes("expired")) throw err;
+      }
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`timed out waiting for V2 transaction ${txid}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
 
 function upsertEnv(filePath, updates) {
   let lines = fs.existsSync(filePath)
@@ -84,8 +154,21 @@ async function main() {
   const deployPath = "/opt/pqsol/deploy.json";
   const deploy = JSON.parse(fs.readFileSync(deployPath, "utf8"));
   const bridgeProgramId = new PublicKey(deploy.bridgeProgramId);
-  const authority = loadKp("/var/lib/edgenet-l1/keys/authority.json");
-  const cosigner = loadKp("/var/lib/edgenet-l1/keys/cosigner.json");
+  const authorityPqPath =
+    args["authority-pq-key"] ||
+    process.env.AUTHORITY_PQ_KEY_PATH ||
+    DEFAULT_AUTHORITY_PQ_KEY_PATH;
+  const cosignerPqPath =
+    args["cosigner-pq-key"] ||
+    process.env.COSIGNER_PQ_KEY_PATH ||
+    DEFAULT_COSIGNER_PQ_KEY_PATH;
+  const mainnetCosignerPath =
+    args["cosigner-mainnet-key"] ||
+    process.env.COSIGNER_KEY_PATH ||
+    DEFAULT_MAINNET_COSIGNER_KEY_PATH;
+  const authorityPq = loadMlDsa44KeypairFile(authorityPqPath);
+  const cosignerPq = loadMlDsa44KeypairFile(cosignerPqPath);
+  const mainnetCosigner = loadEd25519Kp(mainnetCosignerPath);
 
   console.log("1. Verifying Solana Mainnet mint, 2-of-2 multisig, and vault ATA...");
   const mainnetConn = new Connection(mainnetRpc, "confirmed");
@@ -98,8 +181,8 @@ async function main() {
     throw new Error(`Mainnet multisig must be initialized 2-of-2 (got ${multisigInfo.m}-of-${multisigInfo.n})`);
   }
   const signers = [multisigInfo.signer1, multisigInfo.signer2].map((s) => s.toBase58());
-  if (!signers.includes(cosigner.publicKey.toBase58())) {
-    throw new Error(`Mainnet multisig signers ${signers.join(", ")} do not include cosigner ${cosigner.publicKey.toBase58()}`);
+  if (!signers.includes(mainnetCosigner.publicKey.toBase58())) {
+    throw new Error(`Mainnet multisig signers ${signers.join(", ")} do not include cosigner ${mainnetCosigner.publicKey.toBase58()}`);
   }
   const vaultInfo = await getAccount(mainnetConn, mainnetVault);
   if (!vaultInfo.mint.equals(mainnetMint) || !vaultInfo.owner.equals(mainnetMultisig)) {
@@ -107,28 +190,48 @@ async function main() {
   }
   console.log("   OK: Mainnet mint (6 dec), 2-of-2 multisig, and vault ATA verified.");
 
-  console.log("2. Updating on-chain edge-bridge::BridgeConfig on Edgenet Mainnet...");
+  console.log("2. Updating on-chain edge-bridge::BridgeConfig on PQSOL L1 (2-of-2 ML-DSA-44 V2)...");
   const edgenetConn = new Connection(edgenetRpc, "confirmed");
   const ix = buildUpdateConfigInstruction({
     programId: bridgeProgramId,
-    authority: authority.publicKey,
-    cosigner: cosigner.publicKey,
+    authority: authorityPq.address,
+    cosigner: cosignerPq.address,
     paused: 0,
     maxReleaseLamports,
     maxReturnLamports,
     mainnetMint,
   });
-  const sig = await sendAndConfirmTransaction(
-    edgenetConn,
-    new Transaction().add(ix),
-    [authority, cosigner],
-  );
+  const latestRes = await rpcCall(edgenetRpc, "getLatestBlockhash", [
+    { commitment: "confirmed" },
+  ]);
+  const latest = latestRes?.value ?? latestRes;
+  if (!latest?.blockhash) {
+    throw new Error("PQSOL RPC did not return a recent blockhash");
+  }
+  const built = buildSignedV2Transaction({
+    feePayer: authorityPq.address,
+    recentBlockhash: latest.blockhash,
+    instructions: [ix],
+    signers: [authorityPq, cosignerPq],
+  });
+  const sig = String(
+    (await rpcCall(edgenetRpc, "sendTransaction", [
+      built.base64,
+      {
+        encoding: "base64",
+        skipPreflight: false,
+        preflightCommitment: "confirmed",
+        maxRetries: 3,
+      },
+    ])) || built.txid,
+  ).toLowerCase();
+  await confirmV2Tx(edgenetRpc, sig, latest.lastValidBlockHeight ?? null);
   const cfgAcct = await edgenetConn.getAccountInfo(deriveBridgeConfigPda(bridgeProgramId), "confirmed");
   const cfg = decodeBridgeConfig(Buffer.from(cfgAcct.data));
   if (cfg.mainnetMint !== mainnetMint.toBase58() || cfg.paused !== 0) {
     throw new Error("On-chain BridgeConfig update verification failed");
   }
-  console.log(`   OK: UpdateConfig confirmed sig=${sig}`);
+  console.log(`   OK: UpdateConfig confirmed v2 txid=${sig} (${built.wireBytes.length} B)`);
 
   console.log("3. Updating deploy.json and /etc/edgenet/edgenet-{web,cosigner}.env...");
   deploy.mainnetMint = mainnetMint.toBase58();

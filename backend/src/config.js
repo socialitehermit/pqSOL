@@ -129,6 +129,12 @@ export const EDGENET_AUTHORITY_PUBKEY = text(
 export const EDGENET_COSIGNER_PUBKEY = text(
   process.env.EDGENET_COSIGNER_PUBKEY || process.env.EDGE_COSIGNER_PUBKEY,
 );
+export const EDGENET_AUTHORITY_PQ_PUBKEY = text(
+  process.env.EDGENET_AUTHORITY_PQ_PUBKEY,
+);
+export const EDGENET_COSIGNER_PQ_PUBKEY = text(
+  process.env.EDGENET_COSIGNER_PQ_PUBKEY,
+);
 
 /* ------------------------------------------------------------------ */
 /* Filesystem layout                                                    */
@@ -153,6 +159,14 @@ export const AUTHORITY_KEY_PATH = resolvePath(
 export const COSIGNER_KEY_PATH = resolvePath(
   process.env.COSIGNER_KEY_PATH,
   path.join(DATA_DIR, "cosigner.json"),
+);
+export const AUTHORITY_PQ_KEY_PATH = resolvePath(
+  process.env.AUTHORITY_PQ_KEY_PATH,
+  "",
+);
+export const COSIGNER_PQ_KEY_PATH = resolvePath(
+  process.env.COSIGNER_PQ_KEY_PATH,
+  "",
 );
 export const MAINNET_OPERATOR_KEY_PATH = resolvePath(
   process.env.MAINNET_OPERATOR_KEY_PATH ||
@@ -315,6 +329,30 @@ export function resolveCosignerPubkey() {
     deploy?.cosignerPubkey,
     deploy?.cosigner,
     deploy?.bridge?.cosignerPubkey,
+  ]);
+}
+
+export function resolveL1AuthorityPubkey() {
+  const deploy = readDeployFile();
+  return firstText([
+    EDGENET_AUTHORITY_PQ_PUBKEY,
+    text(process.env.EDGENET_AUTHORITY_PQ_PUBKEY),
+    deploy?.l1Authority,
+    deploy?.authorityPq,
+    deploy?.bridge?.l1Authority,
+    resolveAuthorityPubkey(),
+  ]);
+}
+
+export function resolveL1CosignerPubkey() {
+  const deploy = readDeployFile();
+  return firstText([
+    EDGENET_COSIGNER_PQ_PUBKEY,
+    text(process.env.EDGENET_COSIGNER_PQ_PUBKEY),
+    deploy?.l1Cosigner,
+    deploy?.cosignerPq,
+    deploy?.bridge?.l1Cosigner,
+    resolveCosignerPubkey(),
   ]);
 }
 
