@@ -4,7 +4,7 @@
   const W = window.EdgeWallet;
   const { fmt, escapeHtml, copyPill, apiGet, apiPost, parseUnits, unitsToDecimalString, isValidAddress, addressLink, txLink } = Edge;
   const $ = (id) => document.getElementById(id);
-  const state = { busy: false, address: '', balanceLamports: null, tokens: [], signatures: [], pendingBackup: null, rawVisible: false, createScheme: 'ml-dsa-44', nameResolve: { input: '', seq: 0, result: null, error: '' }, stake: { data: null, accounts: [], loaded: false, busy: false } };
+  const state = { busy: false, address: '', balanceLamports: null, tokens: [], signatures: [], pendingBackup: null, rawVisible: false, createScheme: 'ml-dsa-44', nameResolve: { input: '', seq: 0, result: null, error: '' }, stake: { data: null, accounts: [], loaded: false, busy: false }, portfolio: null, stPqsolMint: '', hdSpec: null };
   let nameResolveTimer = null;
   const SCHEME_NOTES = {
     'ml-dsa-44': 'ML-DSA-44 post-quantum signatures (FIPS-204, 2,420 B). Default.',
@@ -276,6 +276,7 @@
       renderActivity();
     }
     renderAccountHeader();
+    refreshPortfolio();
   }
 
   function render() {
@@ -285,11 +286,12 @@
     renderTokens();
     renderActivity();
     updateSwapWalletNote();
+    const active = W.getActive();
+    const isAct = Boolean(active && active.address);
     const cw = document.querySelector('.cw');
-    if (cw) {
-      const active = W.getActive();
-      cw.classList.toggle('is-active', Boolean(active && active.address));
-    }
+    if (cw) cw.classList.toggle('is-active', isAct);
+    const wrap = document.querySelector('.phantom-wrap');
+    if (wrap) wrap.classList.toggle('is-active', isAct);
   }
 
   /* ---------- self-custody actions ---------- */
@@ -928,9 +930,334 @@
     }
   });
 
+  /* ---------- Unified PQ Portfolio ---------- */
+  function renderPortfolio() {
+    const pf = state.portfolio;
+    const handleBadge = $('pfHandleBadge');
+    const handleText = $('pfHandleText');
+    const nativeEl = $('pfNativeBalance');
+    const nativeSub = $('pfNativeSub');
+    const tokCountEl = $('pfTokenCount');
+    const tokListEl = $('pfTokenList');
+    const streamsCountEl = $('pfStreamsCount');
+    const streamsValEl = $('pfStreamsValue');
+    const squadsCountEl = $('pfSquadsCount');
+    const feesEl = $('pfCreatorFees');
+    const fetchedEl = $('pfFetchedAt');
+
+    const active = W.getActive();
+    if (!active || !active.address || !pf) {
+      if (handleBadge) handleBadge.hidden = true;
+      if (handleText) handleText.textContent = 'None';
+      if (nativeEl) nativeEl.textContent = '—';
+      if (nativeSub) nativeSub.textContent = 'Available balance';
+      if (tokCountEl) tokCountEl.textContent = '—';
+      if (tokListEl) tokListEl.innerHTML = '';
+      if (streamsCountEl) streamsCountEl.textContent = '—';
+      if (streamsValEl) streamsValEl.innerHTML = '<a href="/streams">Open Latch Streams ↗</a>';
+      if (squadsCountEl) squadsCountEl.textContent = '—';
+      if (feesEl) feesEl.textContent = '—';
+      if (fetchedEl) fetchedEl.textContent = '';
+      return;
+    }
+
+    const handle = pf.sns?.primaryHandle || '';
+    if (handleBadge) {
+      handleBadge.hidden = !handle;
+      handleBadge.textContent = handle;
+    }
+    if (handleText) {
+      handleText.innerHTML = handle
+        ? `<a href="/names?q=${encodeURIComponent(handle)}">${escapeHtml(handle)}</a>`
+        : 'None';
+    }
+
+    const lamports = Edge.toBigIntInteger(pf.nativeBalance?.lamports) ?? 0n;
+    if (nativeEl) nativeEl.textContent = `${fmt.units(lamports, 9, { maxFrac: 4 })} PQSOL`;
+    if (nativeSub) nativeSub.textContent = `${fmt.num(Number(pf.nativeBalance?.lamports ?? 0))} lamports`;
+
+    const tokens = Array.isArray(pf.tokens) ? pf.tokens : [];
+    if (tokCountEl) tokCountEl.textContent = `${Number(pf.tokenCount ?? tokens.length)} token${tokens.length === 1 ? '' : 's'}`;
+    if (tokListEl) {
+      if (!tokens.length) {
+        tokListEl.innerHTML = '<span class="hint" style="margin:0">No SPL / Token-2022 balances yet.</span>';
+      } else {
+        tokListEl.innerHTML = tokens
+          .slice(0, 12)
+          .map((t) => {
+            const isSt = Boolean(state.stPqsolMint && t.mint === state.stPqsolMint);
+            const label = isSt ? 'stPQSOL' : Edge.shortAddr(t.mint, 4, 4);
+            const amtText = t.uiAmountString !== null && t.uiAmountString !== undefined
+              ? t.uiAmountString
+              : t.amount || '0';
+            return `<a class="pw-token-chip ${isSt ? 'is-stpq' : ''}" href="${addressLink(t.mint)}" title="${escapeHtml(t.mint)}"><span>${escapeHtml(label)}</span><span>${escapeHtml(amtText)}</span></a>`;
+          })
+          .join('');
+      }
+    }
+
+    const st = pf.streams || {};
+    if (streamsCountEl) {
+      streamsCountEl.textContent = st.configured ? `${Number(st.activeCount ?? 0)} active` : 'N/A';
+    }
+    if (streamsValEl) {
+      const withdrawable = Edge.toBigIntInteger(st.totalWithdrawableLamports) ?? 0n;
+      streamsValEl.innerHTML = `${escapeHtml(fmt.units(withdrawable, 9, { maxFrac: 4 }))} PQSOL claimable · <a href="/streams">Streams ↗</a>`;
+    }
+
+    const sq = pf.squads || {};
+    if (squadsCountEl) {
+      squadsCountEl.textContent = sq.configured ? `${Number(sq.membershipCount ?? 0)}` : 'N/A';
+    }
+
+    if (feesEl) {
+      const feeLamports = Edge.toBigIntInteger(pf.creatorFees?.accruedLamports) ?? 0n;
+      feesEl.textContent = `${fmt.units(feeLamports, 9, { maxFrac: 6 })} PQSOL`;
+    }
+
+    if (fetchedEl) {
+      fetchedEl.textContent = pf.fetchedAt ? `Updated ${fmt.time(pf.fetchedAt)}` : '';
+    }
+  }
+
+  async function refreshPortfolio() {
+    const active = W.getActive();
+    if (!active || !active.address) {
+      state.portfolio = null;
+      renderPortfolio();
+      return;
+    }
+    try {
+      const [pfRes, specRes] = await Promise.allSettled([
+        apiGet(`/api/wallet/portfolio/${encodeURIComponent(active.address)}`),
+        state.stPqsolMint ? Promise.resolve({ pdas: { poolMint: state.stPqsolMint } }) : apiGet('/api/stake-pool/spec'),
+      ]);
+      if (specRes.status === 'fulfilled' && specRes.value?.pdas?.poolMint) {
+        state.stPqsolMint = specRes.value.pdas.poolMint;
+      }
+      state.portfolio = pfRes.status === 'fulfilled' ? pfRes.value : null;
+    } catch {
+      state.portfolio = null;
+    }
+    renderPortfolio();
+  }
+
+  /* ---------- Pre-Sign Transaction Simulator ---------- */
+  function formatSignedPqsolDelta(deltaStr) {
+    const d = Edge.toBigIntInteger(deltaStr) ?? 0n;
+    const sign = d > 0n ? '+' : d < 0n ? '-' : '';
+    const abs = d < 0n ? -d : d;
+    return {
+      text: `${sign}${fmt.units(abs, 9, { maxFrac: 9 })} PQSOL`,
+      cls: d > 0n ? 'pw-delta-pos' : d < 0n ? 'pw-delta-neg' : '',
+    };
+  }
+
+  function renderSimulationResult(res) {
+    const out = $('simOutput');
+    if (!out) return;
+    out.hidden = false;
+
+    const metricsEl = $('simMetrics');
+    if (metricsEl) {
+      const okBadge = res.ok
+        ? '<span class="badge badge-soft-mint">Simulation OK</span>'
+        : '<span class="badge badge-danger">Simulation Failed</span>';
+      const capText = res.fitsV2Cap ? 'Fits V2 cap (≤4,928 B)' : 'Exceeds V2 cap!';
+      metricsEl.innerHTML = `
+        <div class="pw-kpi"><span>Status</span><b>${okBadge}</b><small>${res.err ? escapeHtml(typeof res.err === 'string' ? res.err : JSON.stringify(res.err)) : 'No execution error'}</small></div>
+        <div class="pw-kpi"><span>Wire Size</span><b>${fmt.num(res.wireBytes)} B</b><small>${escapeHtml(capText)} · ${escapeHtml(String(res.shredsUsed ?? '—'))} shreds</small></div>
+        <div class="pw-kpi"><span>Compute Units</span><b>${fmt.num(res.computeUnits ?? 0)} CU</b><small>ML-DSA signers: ${escapeHtml(String(res.mlDsaSigners ?? 0))}</small></div>
+        <div class="pw-kpi"><span>Programs Touched</span><b>${escapeHtml(String((res.programsTouched || []).length))}</b><small>${escapeHtml(String((res.balanceChanges || []).length))} balance diffs</small></div>`;
+    }
+
+    const warnEl = $('simWarnings');
+    if (warnEl) {
+      const warnings = Array.isArray(res.warnings) ? res.warnings : [];
+      if (!warnings.length) {
+        warnEl.className = 'pw-sim-warnings is-clean';
+        warnEl.innerHTML = '<strong>No security warnings detected.</strong>';
+      } else {
+        warnEl.className = 'pw-sim-warnings';
+        warnEl.innerHTML = `<strong>${warnings.length} warning${warnings.length === 1 ? '' : 's'}</strong><ul>${warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul>`;
+      }
+    }
+
+    const balEl = $('simBalanceChanges');
+    if (balEl) {
+      const changes = Array.isArray(res.balanceChanges) ? res.balanceChanges : [];
+      if (!changes.length) {
+        balEl.innerHTML = '<p class="hint" style="margin:10px 0">No tracked balance changes returned.</p>';
+      } else {
+        balEl.innerHTML = `<h3 style="margin:14px 0 8px;font:700 14px/1.2 var(--font)">Balance changes</h3>
+          <div class="table-wrap plain"><table class="table" style="min-width:0">
+            <thead><tr><th>Account</th><th class="num">Before</th><th class="num">After</th><th class="num">Delta</th></tr></thead>
+            <tbody>${changes
+              .map((c) => {
+                const delta = formatSignedPqsolDelta(c.deltaLamports);
+                return `<tr>
+                  <td>${copyPill(c.address, { short: true, mono: true, title: 'Copy account' })}</td>
+                  <td class="num">${escapeHtml(fmt.units(Edge.toBigIntInteger(c.beforeLamports) ?? 0n, 9, { maxFrac: 6 }))}</td>
+                  <td class="num">${escapeHtml(fmt.units(Edge.toBigIntInteger(c.afterLamports) ?? 0n, 9, { maxFrac: 6 }))}</td>
+                  <td class="num ${delta.cls}">${escapeHtml(delta.text)}</td>
+                </tr>`;
+              })
+              .join('')}</tbody>
+          </table></div>`;
+      }
+    }
+
+    const progEl = $('simPrograms');
+    if (progEl) {
+      const progs = Array.isArray(res.programsTouched) ? res.programsTouched : [];
+      if (!progs.length) {
+        progEl.innerHTML = '';
+      } else {
+        progEl.innerHTML = `<h3 style="margin:14px 0 8px;font:700 14px/1.2 var(--font)">Programs touched</h3>
+          <div class="pw-prog-list">${progs
+            .map((p) => {
+              const title = p.label || p.program || 'Program';
+              const ixs = Array.isArray(p.instructions) && p.instructions.length ? p.instructions.join(', ') : '—';
+              return `<div class="pw-prog-item">
+                <div><b>${escapeHtml(title)}</b> <span class="hint" style="display:inline">· ${escapeHtml(ixs)}</span></div>
+                ${p.programId ? copyPill(p.programId, { short: true, mono: true, title: 'Copy program ID' }) : '<span class="muted">—</span>'}
+              </div>`;
+            })
+            .join('')}</div>`;
+      }
+    }
+
+    const logsWrap = $('simLogsWrap');
+    const logsPre = $('simLogsPre');
+    const logsSummary = $('simLogsSummary');
+    const logs = Array.isArray(res.logs) ? res.logs : [];
+    if (logsWrap && logsPre) {
+      logsWrap.hidden = !logs.length;
+      if (logsSummary) logsSummary.textContent = `Simulation logs (${logs.length} line${logs.length === 1 ? '' : 's'})`;
+      logsPre.textContent = logs.join('\n');
+    }
+  }
+
+  async function runSimulation(wireBase64, feePayerOverride = '') {
+    showError('simError', '');
+    const btn = $('simRunBtn');
+    const clean = String(wireBase64 || '').trim();
+    if (!clean) {
+      showError('simError', 'Paste a base64 transaction or click “Preview tx” in the Send form.');
+      return;
+    }
+    const active = W.getActive();
+    const feePayer = String(feePayerOverride || $('simFeePayer')?.value || active?.address || '').trim();
+    if (feePayer && !isValidAddress(feePayer)) {
+      showError('simError', 'Fee payer override must be a valid base58 PQSOL address.');
+      return;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Simulating…';
+    }
+    try {
+      const payload = { wireBase64: clean };
+      if (feePayer) payload.feePayer = feePayer;
+      const res = await apiPost('/api/wallet/simulate-preview', payload);
+      renderSimulationResult(res);
+    } catch (err) {
+      if ($('simOutput')) $('simOutput').hidden = true;
+      showError('simError', err?.message || 'Simulation preview failed.');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Simulate Transaction';
+      }
+    }
+  }
+
+  $('simForm')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    runSimulation($('simWireInput')?.value || '', $('simFeePayer')?.value || '');
+  });
+
+  $('simClearBtn')?.addEventListener('click', () => {
+    if ($('simWireInput')) $('simWireInput').value = '';
+    if ($('simFeePayer')) $('simFeePayer').value = '';
+    if ($('simOutput')) $('simOutput').hidden = true;
+    showError('simError', '');
+  });
+
+  $('sendPreviewBtn')?.addEventListener('click', async () => {
+    showError('sendError', '');
+    const active = W.getActive();
+    if (!active) return showError('sendError', 'Connect or create a wallet first.');
+    const rawTo = $('sendTo').value.trim();
+    let to = rawTo;
+    if (rawTo.toLowerCase().endsWith('.pq')) {
+      let resolved = state.nameResolve.input === rawTo ? state.nameResolve.result : null;
+      if (!resolved || state.nameResolve.error) resolved = await resolvePqRecipient(rawTo);
+      if (!resolved || resolved.available || !isValidAddress(resolved.target)) {
+        return showError('sendError', `Could not resolve ${rawTo} to a valid PQSOL address.`);
+      }
+      to = resolved.target;
+    }
+    if (!isValidAddress(to)) return showError('sendError', 'Enter a valid PQSOL recipient address or .pq name.');
+    const lamports = parseUnits($('sendAmount').value, 9);
+    if (lamports === null || lamports <= 0n) return showError('sendError', 'Enter a valid amount greater than zero.');
+    const btn = $('sendPreviewBtn');
+    btn.disabled = true;
+    btn.textContent = 'Building…';
+    try {
+      const { tx } = await Edge.buildSystemTransferTx({ from: active.address, to, lamports });
+      const wireBytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+      const wireBase64 = Edge.bytesToBase64(wireBytes);
+      if ($('simWireInput')) $('simWireInput').value = wireBase64;
+      if ($('simFeePayer')) $('simFeePayer').value = active.address;
+      $('simSection')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      await runSimulation(wireBase64, active.address);
+    } catch (err) {
+      showError('sendError', err?.message || 'Could not build preview transaction.');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Preview tx';
+    }
+  });
+
+  $('refreshPortfolioBtn')?.addEventListener('click', () => refreshPortfolio());
+
+  /* ---------- window.pqsol SDK & HD Spec ---------- */
+  async function loadHdSpec() {
+    try {
+      const spec = await apiGet('/api/wallet/hd-spec');
+      state.hdSpec = spec;
+      if ($('hdStandard')) $('hdStandard').textContent = spec.standard || 'PQSOL HD ML-DSA-44';
+      if ($('hdDomain')) $('hdDomain').textContent = `Domain separator: ${spec.domainSeparator || '—'}`;
+      if ($('hdPathTemplate')) $('hdPathTemplate').textContent = spec.pathTemplate || "m/759'/501'/{accountIndex}'";
+      if ($('hdMigrationPath')) {
+        $('hdMigrationPath').textContent = `Ed25519 companion: ${spec.migrationCompanion?.pathTemplate || "m/44'/501'/{accountIndex}'/0'"}`;
+      }
+      if ($('hdKeySizes') && spec.keySizes) {
+        const ks = spec.keySizes;
+        $('hdKeySizes').textContent = `pk ${ks.publicKeyBytes}B · sig ${ks.signatureBytes}B · typed ${ks.typedSignatureBytes}B`;
+      }
+    } catch {
+      if ($('hdStandard')) $('hdStandard').textContent = 'Unavailable';
+    }
+  }
+
+  $('copySdkSnippet')?.addEventListener('click', async () => {
+    const snippet = '<script src="https://pqsol.xyz/api/wallet/provider-sdk.js"></script>';
+    await Edge.copyText(snippet);
+    Edge.toast('SDK script tag copied', 'success');
+  });
+
+  $('copySdkUsage')?.addEventListener('click', async () => {
+    const snippet = $('sdkUsageCode')?.textContent || '';
+    if (snippet) await Edge.copyText(snippet);
+    Edge.toast('SDK usage snippet copied', 'success');
+  });
+
   /* ---------- boot ---------- */
   window.addEventListener('edgewallet:change', () => {
     render();
+    refreshPortfolio();
     refreshStake();
   });
 
@@ -941,5 +1268,6 @@
     render();
     refreshAccount();
     refreshStake();
+    loadHdSpec();
   })();
 })();

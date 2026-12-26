@@ -1,15 +1,18 @@
-/* PQSOL Developer Docs — Dedicated tabs for all 9 ecosystem apps.
+/* PQSOL Developer Docs — Dedicated tabs for all 10 ecosystem apps & infrastructure (9-protocol PQ parity suite).
  * Plain, human explanations paired with exact source-verified references. */
 (() => {
   window.PQSOL_DOCS_TABS = window.PQSOL_DOCS_TABS || [];
 
   const C = {
     rpc: 'https://pqsol.xyz/rpc',
-    genesis: 'EekftZnZWiV9M782MKWGNGnJyzua3w2icCg3Y3iv3PjJ',
-    shred: '56003',
+    wsPump: 'wss://pqsol.xyz/ws/pump',
+    wsExplorer: 'wss://pqsol.xyz/ws/explorer',
+    genesis: 'B9Ke5rZEThwaFjaWZZpZRwgYv3XDTo8tbaguQPeL7aC5',
+    shred: '38750',
     agaveCommit: 'e06f5f3c071417afe930072b3552606fe4b0cddf',
     entrypoint: 'pqsol.xyz:8201',
     knownVal: 'CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb',
+    upgradeAuthority: '3yA5HzfPHnVWEURMf8TrtX51u6TabwhsUdP7Lc14Wmke',
     mainnetMint: 'kDSSosY1N6kYikrfgfLUnE587xqgXKZtdKjeXAupump',
     bridgeProg: 'ASQwY8JA3ieFwCwZQ16Ux4WUpTrn9CyoZjUSTuxXbq1V',
     bridgeConfig: 'Bri8puQyC3qKG7gLwocjDJXpdkDjf2dxRaZdAaPSGDHG',
@@ -29,6 +32,12 @@
     escrowProg: '6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS',
     namesProg: '8GnTdD3aTFvvfZZtVmSqvkq9W2CVWLvgoxkY8dki9ZSE',
     namesConfig: 'Dw3azdBEgH46NJ4mFYQCLLWRsNCj2PU97JuWRddicHAM',
+    squadsProg: '7Yz2UXgftVQnokTooQPxiZdtqyVAFdB2GyBEma9Esf7m',
+    stakePoolProg: '7SEYZU9fwDGscDoC1EkVpQjwJpMva558nBxk9RH8ndyZ',
+    stakePoolConfig: '3xS1UpX1Lvd6syhN23kr5sdmSGDNJ8ppHSy5tykcFGka',
+    stPqsolMint: '9MnvTeRRtXsoCYaf33iXb9GAAPmMAfvW2eZreqyJR96L',
+    stakePoolReserve: 'EbgjZZ87t69U2qRiaR8cyyPUsLzBxun6S7AizGHvT5pV',
+    validatorListPda: '9r3Ms4RtpKkPKULdR7CbbWxMXxcVtkBeBXeUJY3HS6p6',
     stakingPool: 'DHmqskJ6wuttWciVB8UyjpoHNYTHDSdHvLR4CtomEdAN',
     grantsWallet: '9SmCyd1TBA7ysXCVi3BCdwM2CDHaUitGZjkTpvHPtrYQ',
     foundationWallet: '1479c5ep2ycYTZmHRcUEosLn6Lzpg2J24HPhg2tdYcS',
@@ -154,8 +163,51 @@ const [address, bump] = PublicKey.findProgramAddressSync(
                 <p>To prevent misrouted transactions, Lattice Wallet only calls <code>solana:signTransaction</code>. The external wallet signs the PQSOL transaction locally and hands the signed bytes back to the app, which then sends them directly to <code>${C.rpc}</code>.</p>
                 <ul>
                   <li>Keep the same account selected in Phantom or Solflare when bridging between Solana Mainnet and PQSOL.</li>
-                  <li>External Ed25519 wallets work across TorusBridge, LocusPad, BasisDEX, Latch, PQNS, and StakePQ, and can sign the source side of a <a href="/docs/pqsol/dual-key-migration">dual-key migration</a> into an ML-DSA-44 address.</li>
+                  <li>External Ed25519 wallets work across TorusBridge, PQ Squads v4, LocusPad, BasisDEX, Latch, PQNS, and StakePQ, and can sign the source side of a <a href="/docs/pqsol/dual-key-migration">dual-key migration</a> into an ML-DSA-44 address.</li>
                 </ul>
+              `,
+            },
+            {
+              slug: 'provider-sdk',
+              title: 'window.pqsol, HD Spec & Simulator',
+              summary: 'Injectable browser dApp provider SDK, multi-account HD derivation, pre-sign balance-diff simulator, and unified portfolio API.',
+              keywords: 'window.pqsol provider-sdk.js simulate-preview portfolio hd-spec m/759/501 pqsol#initialized',
+              body: `
+                <h2>Injectable dApp provider (<code>window.pqsol</code>)</h2>
+                <p>Embed the zero-dependency browser provider script to expose <code>window.pqsol</code> and emit the <code>pqsol#initialized</code> DOM event:</p>
+                <pre data-lang="html">&lt;script src="https://pqsol.xyz/api/wallet/provider-sdk.js"&gt;&lt;/script&gt;</pre>
+                <div class="docs-table-wrap">
+                  <table class="docs-table">
+                    <thead><tr><th>Member / Method</th><th>Description</th></tr></thead>
+                    <tbody>
+                      <tr><td><code>isPQSol</code>, <code>name</code>, <code>version</code></td><td><code>true</code>, <code>"PQ Phantom"</code>, <code>"1.0.0"</code></td></tr>
+                      <tr><td><code>configure({ apiBase })</code></td><td>Set custom API origin for simulation calls</td></tr>
+                      <tr><td><code>connect(opts)</code> / <code>disconnect()</code></td><td>Connect or disconnect account; emits <code>connect</code>, <code>disconnect</code>, <code>accountChanged</code></td></tr>
+                      <tr><td><code>getAccounts()</code></td><td>Return connected account addresses</td></tr>
+                      <tr><td><code>signTransaction(tx)</code></td><td>Sign a V0/V2 transaction locally without broadcasting</td></tr>
+                      <tr><td><code>signAndSendTransaction(tx, opts)</code></td><td>Sign and broadcast via wallet bridge</td></tr>
+                      <tr><td><code>signMessage(message)</code></td><td>Sign arbitrary bytes (used for <code>PQSOL_COMMENT_V1</code> etc.)</td></tr>
+                      <tr><td><code>simulatePreview(params)</code></td><td>Calls <code>POST /api/wallet/simulate-preview</code> before prompting to sign</td></tr>
+                      <tr><td><code>on(event, fn)</code> / <code>off(event, fn)</code></td><td>Subscribe/unsubscribe to provider lifecycle events</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <h2>Pre-sign balance-diff simulator</h2>
+                <p><code>POST /api/wallet/simulate-preview</code> dry-runs a serialized transaction and returns <code>ok</code>, <code>err</code>, <code>wireBytes</code>, <code>shredsUsed</code>, <code>fitsV2Cap</code>, <code>mlDsaSigners</code>, <code>computeUnits</code>, <code>logs</code>, <code>balanceChanges</code>, <code>programsTouched</code>, and human-readable <code>warnings</code>.</p>
+
+                <h2>Unified portfolio API</h2>
+                <p><code>GET /api/wallet/portfolio/:address</code> aggregates native PQSOL, SPL tokens, <code>stPQSOL</code> liquid staking positions, pending unstake tickets, PQ Squads v4 multisigs, active/vesting streams, creator fee vaults, and resolved <code>.pq</code> handles in one call.</p>
+
+                <h2>Multi-account HD derivation spec (<code>GET /api/wallet/hd-spec</code>)</h2>
+                <p>Derive unlimited deterministic ML-DSA-44 accounts from a single 32-byte master seed:</p>
+                <pre data-lang="javascript">// ML-DSA-44 account path: m/759'/501'/{accountIndex}'
+childSeed = SHA-256(utf8("pqsol-hd-mldsa44-v1") || masterSeed32 || u32le(accountIndex))
+keypair   = deriveMlDsa44Keypair(childSeed)
+
+// Companion Ed25519 migration key: m/44'/501'/{accountIndex}'/0'
+edSeed    = SHA-256(utf8("pqsol-hd-ed25519-v1") || masterSeed32 || u32le(accountIndex))</pre>
+                <p>Key sizes: <code>masterSeedBytes=32</code>, <code>childSeedBytes=32</code>, <code>publicKeyBytes=1312</code>, <code>signatureBytes=2420</code>, <code>typedSignatureBytes=3734</code>, <code>maxAccountIndex=0x7fffffff</code>.</p>
               `,
             },
           ],
@@ -383,6 +435,174 @@ const unlock = await fetch('https://pqsol.xyz/api/bridge/return', {
       ],
     },
 
+    /* ================================================================ 2.5 PQ SQUADS V4 */
+    {
+      id: 'pq-squads',
+      label: 'PQ Squads v4',
+      title: 'PQ Squads v4',
+      kicker: 'MULTISIG & TREASURY',
+      desc: 'Post-quantum M-of-N multisig, vaults, buffers, batches & spending limits.',
+      appHref: null,
+      groups: [
+        {
+          label: 'Multisig Guide & Specs',
+          pages: [
+            {
+              slug: 'overview',
+              title: 'Overview & Why Classical Breaks',
+              summary: 'Why upstream Squads v4 overflows Transaction V2 at 12.1–15.8 KB and how pq-squads fits every instruction in one ML-DSA-44 signer.',
+              keywords: 'pq-squads squads v4 multisig treasury 12133 15861 4032 3987 pda sbpfv3',
+              body: `
+                <h2>Program identity</h2>
+                <p><code>pq-squads</code> is deployed at Slot 0 as an Agave 5 <strong>SBPFv3 (<code>e_flags=3</code>)</strong> binary (<code>165,592 B</code>) under ML-DSA-44 upgrade authority <code>${C.upgradeAuthority}</code>:</p>
+                <p>Program ID: <code>${C.squadsProg}</code></p>
+
+                <h2>Why classical Squads v4 breaks on PQSOL</h2>
+                <div class="docs-table-wrap">
+                  <table class="docs-table">
+                    <thead><tr><th>Property</th><th>Upstream Squads v4 (<code>SQDS4e…</code>)</th><th>PQ Squads v4 (<code>pq-squads</code>)</th></tr></thead>
+                    <tbody>
+                      <tr><td>Runtime format</td><td>Immutable SBPFv0</td><td>Native SBPFv3 (<code>e_flags=3</code>)</td></tr>
+                      <tr><td><code>MultisigCreate</code> signers</td><td>2 signers (creator + random <code>create_key</code>)</td><td><strong>1 signer</strong> (PDA derived from <code>creator + salt:u64</code>)</td></tr>
+                      <tr><td>Wire size (ML-DSA-44)</td><td><code>12,133 – 15,861 B</code> (exceeds 4,928 B cap)</td><td><strong>~3,987 – 4,032 B</strong> (<code>MultisigCreate</code> measured at <code>4,032 B</code>)</td></tr>
+                      <tr><td>Off-curve PDA signers</td><td>Rejects off-curve ML-DSA-44 keys</td><td>Zero <code>is_on_curve()</code> checks; curve-independent</td></tr>
+                      <tr><td>Large multi-ix payloads</td><td>Hits single-tx limit</td><td><strong>Transaction Buffers</strong> stage up to <code>4,096 B</code> across 1-signer txs</td></tr>
+                      <tr><td>Batch execution</td><td>Classical Ed25519 batches</td><td><strong>Batches</strong> execute ordered multi-tx sequences under 1 M-of-N approval</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <h2>Key governance constants</h2>
+                <ul>
+                  <li><strong>Max members:</strong> <code>16</code> (<code>MEMBER_SIZE = 33 B</code>: 32 B key + 1 B permission bitmask)</li>
+                  <li><strong>Permission bitmask:</strong> <code>PERM_INITIATE = 1</code>, <code>PERM_VOTE = 2</code>, <code>PERM_EXECUTE = 4</code>, <code>PERM_ALL = 7</code></li>
+                  <li><strong>Max time lock:</strong> <code>7,776,000 s</code> (90 days, exact Squads v4 parity)</li>
+                  <li><strong>Proposal statuses:</strong> <code>0=Draft</code>, <code>1=Active</code>, <code>2=Rejected</code>, <code>3=Approved</code>, <code>4=Executing</code>, <code>5=Executed</code>, <code>6=Cancelled</code></li>
+                  <li><strong>Spending limit periods:</strong> <code>0=OneTime</code>, <code>1=Day</code>, <code>2=Week</code>, <code>3=Month</code></li>
+                </ul>
+              `,
+            },
+            {
+              slug: 'program-spec',
+              title: 'PDAs & Account Layouts',
+              summary: 'All 8 pq-squads account types, seeds, discriminators, byte sizes, and error codes (6400–6447).',
+              keywords: 'Multisig VaultTransaction Proposal ConfigTransaction SpendingLimit TransactionBuffer Batch BatchTransaction PQSQMS01',
+              body: `
+                <h2>All 8 account layouts &amp; PDA seeds</h2>
+                <p>All PDAs share prefix <code>b"pq-squads"</code> and all integers are little-endian:</p>
+                <div class="docs-table-wrap">
+                  <table class="docs-table">
+                    <thead><tr><th>Account</th><th>Disc</th><th>Size</th><th>PDA Seeds</th><th>Key Fields</th></tr></thead>
+                    <tbody>
+                      <tr><td><code>Multisig</code></td><td><code>PQSQMS01</code></td><td>664 B</td><td><code>["pq-squads","multisig",creator,salt_le8]</code></td><td>creator, salt, config_authority, threshold(u16), time_lock(u32), tx_index, stale_tx_index, rent_collector, bump, members[16]</td></tr>
+                      <tr><td><code>Vault</code></td><td>—</td><td>0 B</td><td><code>["pq-squads","vault",multisig,vault_idx_u8]</code></td><td>System-owned treasury PDA signed out via <code>invoke_signed</code></td></tr>
+                      <tr><td><code>Proposal</code></td><td><code>PQSQPR01</code></td><td>1,597 B</td><td><code>["pq-squads","proposal",multisig,tx_index_le8]</code></td><td>multisig, tx_index, status(u8), status_timestamp(i64), bump, approved/rejected/cancelled pubkey arrays (16 each)</td></tr>
+                      <tr><td><code>VaultTransaction</code></td><td><code>PQSQVT01</code></td><td>84 B hdr + ixs</td><td><code>["pq-squads","transaction",multisig,tx_index_le8]</code></td><td>multisig, creator, index, vault_index, vault_bump, bump, num_ixs (max 8 ixs, 16 accts/ix, 1,024 B data)</td></tr>
+                      <tr><td><code>ConfigTransaction</code></td><td><code>PQSQCT01</code></td><td>82 B hdr + actions</td><td><code>["pq-squads","transaction",multisig,tx_index_le8]</code></td><td>multisig, creator, index, bump, num_actions (max 8 config actions)</td></tr>
+                      <tr><td><code>SpendingLimit</code></td><td><code>PQSQSL01</code></td><td>517 B</td><td><code>["pq-squads","spending_limit",multisig,seed32]</code></td><td>multisig, seed, vault_index, mint, amount, period(u8), remaining_amount, last_reset, members[8], destinations[4]</td></tr>
+                      <tr><td><code>TransactionBuffer</code></td><td><code>PQSQBF01</code></td><td>111 B hdr + data</td><td><code>["pq-squads","tx_buffer",multisig,creator,buf_idx]</code></td><td>multisig, creator, buffer_index, vault_index, final_buffer_hash(32), final_buffer_size(u16, max 4,096 B), written_len, bump</td></tr>
+                      <tr><td><code>Batch</code></td><td><code>PQSQBT01</code></td><td>104 B</td><td><code>["pq-squads","batch",multisig,tx_index_le8]</code></td><td>multisig, creator, index, vault_index, vault_bump, size(u32), executed_transaction_index(u32), bump</td></tr>
+                      <tr><td><code>BatchTransaction</code></td><td><code>PQSQBX01</code></td><td>53 B hdr + ixs</td><td><code>["pq-squads","batch_tx",multisig,batch_idx_le8,tx_idx_le4]</code></td><td>multisig, batch_index, transaction_index, bump, serialized instructions</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <h2>Config action tags (used in <code>ConfigTransaction</code>)</h2>
+                <ul>
+                  <li><code>0</code> AddMember · <code>1</code> RemoveMember · <code>2</code> ChangeThreshold · <code>3</code> SetTimeLock · <code>4</code> SetRentCollector · <code>5</code> AddSpendingLimit · <code>6</code> RemoveSpendingLimit</li>
+                </ul>
+
+                <h2>Custom error codes (<code>6400–6447</code>)</h2>
+                <div class="docs-table-wrap">
+                  <table class="docs-table">
+                    <thead><tr><th>Range</th><th>Errors</th></tr></thead>
+                    <tbody>
+                      <tr><td><code>6400–6409</code></td><td><code>InvalidInstruction</code>, <code>InvalidPda</code>, <code>InvalidAccountOwner</code>, <code>AlreadyInitialized</code>, <code>NotAMember</code>, <code>Unauthorized</code>, <code>DuplicateMember</code>, <code>EmptyMembers</code>, <code>TooManyMembers</code>, <code>UnknownPermission</code></td></tr>
+                      <tr><td><code>6410–6419</code></td><td><code>NoProposers</code>, <code>NoVoters</code>, <code>NoExecutors</code>, <code>InvalidThreshold</code>, <code>TimeLockExceedsMax</code>, <code>InvalidTransactionIndex</code>, <code>InvalidProposalStatus</code>, <code>AlreadyApproved</code>, <code>AlreadyRejected</code>, <code>AlreadyCancelled</code></td></tr>
+                      <tr><td><code>6420–6429</code></td><td><code>StaleProposal</code>, <code>TimeLockNotReleased</code>, <code>RemoveLastMember</code>, <code>InvalidVaultIndex</code>, <code>InvalidTransactionMessage</code>, <code>ProtectedAccount</code>, <code>MissingAccount</code>, <code>SpendingLimitInvalidAmount</code>, <code>SpendingLimitInvalidPeriod</code>, <code>SpendingLimitExceeded</code></td></tr>
+                      <tr><td><code>6430–6439</code></td><td><code>InvalidMint</code>, <code>InvalidDestination</code>, <code>DecimalsMismatch</code>, <code>BadSystemProgram</code>, <code>BadTokenProgram</code>, <code>InvalidTokenAccount</code>, <code>ArithmeticOverflow</code>, <code>InvalidMemberKey</code>, <code>TooManyDestinations</code>, <code>InvalidAccountData</code></td></tr>
+                      <tr><td><code>6440–6447</code></td><td><code>PrivilegeEscalation</code>, <code>InvalidBufferSize</code>, <code>BufferOverflow</code>, <code>BufferNotComplete</code>, <code>BufferHashMismatch</code>, <code>BatchEmpty</code>, <code>BatchExecutionComplete</code>, <code>ProposalNotClosable</code></td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              `,
+            },
+            {
+              slug: 'instructions',
+              title: 'Instructions (Tags 0–20)',
+              summary: 'Complete binary instruction reference for all 21 pq-squads instructions.',
+              keywords: 'MultisigCreate ProposalCreate ProposalApprove VaultTransactionCreate ConfigTransactionCreate SpendingLimitAdd TransactionBufferCreate BatchCreate ProposalClose',
+              body: `
+                <p>Every instruction below fits inside a single 1-signer SIMD-0759 ML-DSA-44 Transaction V2 (&le; 4,928 bytes):</p>
+                <div class="docs-table-wrap">
+                  <table class="docs-table">
+                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th></tr></thead>
+                    <tbody>
+                      <tr><td><code>0</code></td><td><code>MultisigCreate</code></td><td><code>[0, salt:u64, config_auth:32, threshold:u16, time_lock:u32, rent_collector:32, n:u8, (key:32, perms:u8)*n]</code></td></tr>
+                      <tr><td><code>1</code></td><td><code>ProposalCreate</code></td><td><code>[1, tx_index:u64, draft:u8]</code></td></tr>
+                      <tr><td><code>2</code></td><td><code>ProposalActivate</code></td><td><code>[2]</code></td></tr>
+                      <tr><td><code>3</code></td><td><code>ProposalApprove</code></td><td><code>[3]</code></td></tr>
+                      <tr><td><code>4</code></td><td><code>ProposalReject</code></td><td><code>[4]</code></td></tr>
+                      <tr><td><code>5</code></td><td><code>ProposalCancel</code></td><td><code>[5]</code></td></tr>
+                      <tr><td><code>6</code></td><td><code>VaultTransactionCreate</code></td><td><code>[6, vault_index:u8, num_ixs:u8, ixs...]</code></td></tr>
+                      <tr><td><code>7</code></td><td><code>VaultTransactionExecute</code></td><td><code>[7]</code></td></tr>
+                      <tr><td><code>8</code></td><td><code>ConfigTransactionCreate</code></td><td><code>[8, num_actions:u8, actions...]</code></td></tr>
+                      <tr><td><code>9</code></td><td><code>ConfigTransactionExecute</code></td><td><code>[9]</code></td></tr>
+                      <tr><td><code>10</code></td><td><code>SpendingLimitAdd</code></td><td><code>[10, seed:32, vault_index:u8, mint:32, amount:u64, period:u8, m_len:u8, m*32, d_len:u8, d*32]</code></td></tr>
+                      <tr><td><code>11</code></td><td><code>SpendingLimitRemove</code></td><td><code>[11]</code></td></tr>
+                      <tr><td><code>12</code></td><td><code>SpendingLimitUse</code></td><td><code>[12, amount:u64, decimals:u8]</code></td></tr>
+                      <tr><td><code>13</code></td><td><code>TransactionBufferCreate</code></td><td><code>[13, buffer_index:u8, vault_index:u8, final_buffer_hash:32, final_buffer_size:u16 LE, initial_chunk...]</code></td></tr>
+                      <tr><td><code>14</code></td><td><code>TransactionBufferExtend</code></td><td><code>[14, buffer_index:u8, chunk...]</code></td></tr>
+                      <tr><td><code>15</code></td><td><code>TransactionBufferClose</code></td><td><code>[15, buffer_index:u8]</code></td></tr>
+                      <tr><td><code>16</code></td><td><code>VaultTxCreateFromBuffer</code></td><td><code>[16, buffer_index:u8]</code></td></tr>
+                      <tr><td><code>17</code></td><td><code>BatchCreate</code></td><td><code>[17, vault_index:u8]</code></td></tr>
+                      <tr><td><code>18</code></td><td><code>BatchAddTransaction</code></td><td><code>[18, batch_index:u64 LE, serialized_ixs...]</code></td></tr>
+                      <tr><td><code>19</code></td><td><code>BatchExecuteTransaction</code></td><td><code>[19, batch_index:u64 LE]</code></td></tr>
+                      <tr><td><code>20</code></td><td><code>ProposalClose</code></td><td><code>[20, tx_index:u64 LE]</code></td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              `,
+            },
+            {
+              slug: 'api-sdk',
+              title: 'REST API & SDK Examples',
+              summary: 'Query multisigs, proposals, batches, and spending limits and build unsigned 1-signer instructions via /api/squads/*.',
+              keywords: 'squads api build create approve execute buffer-create batch-create spending-limit-use',
+              body: `
+                <h2>Read endpoints</h2>
+                <pre data-lang="shell">curl -s https://pqsol.xyz/api/squads/spec
+curl -s https://pqsol.xyz/api/squads/member/&lt;MEMBER_PUBKEY&gt;
+curl -s https://pqsol.xyz/api/squads/multisig/&lt;MULTISIG_PDA&gt;
+curl -s https://pqsol.xyz/api/squads/multisig/&lt;MULTISIG_PDA&gt;/proposals
+curl -s https://pqsol.xyz/api/squads/multisig/&lt;MULTISIG_PDA&gt;/batches
+curl -s https://pqsol.xyz/api/squads/multisig/&lt;MULTISIG_PDA&gt;/spending-limits</pre>
+
+                <h2>Build unsigned instructions (<code>POST /api/squads/build/:action</code>)</h2>
+                <p>Supported <code>:action</code> values (all 21 instructions): <code>create</code>, <code>proposal-create</code>, <code>proposal-activate</code>, <code>vault-tx-create</code>, <code>approve</code>, <code>reject</code>, <code>cancel</code>, <code>execute</code>, <code>config-tx-create</code>, <code>config-tx-execute</code>, <code>spending-limit-add</code>, <code>spending-limit-remove</code>, <code>spending-limit-use</code>, <code>buffer-create</code>, <code>buffer-extend</code>, <code>buffer-close</code>, <code>vault-tx-from-buffer</code>, <code>batch-create</code>, <code>batch-add-tx</code>, <code>batch-execute-tx</code>, <code>proposal-close</code>.</p>
+                <pre data-lang="javascript">// Build a 1-signer ML-DSA-44 MultisigCreate instruction (no create_key signer needed)
+const res = await fetch('https://pqsol.xyz/api/squads/build/create', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    creator: keypair.addressBase58,
+    salt: '1',
+    threshold: 2,
+    timeLock: 0,
+    members: [
+      { key: memberA, permissions: 7 }, // PERM_ALL
+      { key: memberB, permissions: 7 },
+    ],
+  }),
+}).then((r) => r.json());
+// Sign res.instruction with ML-DSA-44 V2 (~4,032 B total wire size)</pre>
+              `,
+            },
+          ],
+        },
+      ],
+    },
+
     /* ================================================================ 3. LOCUSPAD */
     {
       id: 'locuspad',
@@ -446,6 +666,31 @@ const unlock = await fetch('https://pqsol.xyz/api/bridge/return', {
                   </table>
                 </div>
                 <p>Emits program log: <code>EDGE_MARKET_CREATE:&lt;mint&gt;:&lt;creator&gt;:&lt;symbol&gt;</code>.</p>
+
+                <h2>1-signer PQ launch: <code>CreateMarketPq</code> (Tag <code>7</code>)</h2>
+                <p>Upstream Pump.fun requires 2–3 signers (creator + mint keypair + creator ATA), which balloons to <code>8,400–12,400 B</code> under ML-DSA-44 and fails the 4,928 B V2 cap. Tag <code>7</code> derives both the mint (<code>["pq-mint", creator, salt_le8]</code>) and creator token account (<code>["pq-creator-tok", creator, mint]</code>) as PDAs — fitting a full launch into <strong>1 ML-DSA-44 signer at 4,348 bytes</strong>.</p>
+                <pre data-lang="layout">[7u8,
+  salt(u64 LE),
+  name_len(u8, max 32),   name_bytes[name_len],
+  symbol_len(u8, max 10), symbol_bytes[symbol_len],
+  uri_len(u8, max 128),   uri_bytes[uri_len],
+  initial_buy_edge(u64 LE),
+  min_tokens_out(u64 LE),
+  creator_fee_bps(u16 LE, max 100)] // 1% creator fee cap</pre>
+
+                <h2>Creator fees, sharing, cashback &amp; Block-0 sniper tax (Tags 8, 14–17)</h2>
+                <div class="docs-table-wrap">
+                  <table class="docs-table">
+                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout &amp; Purpose</th></tr></thead>
+                    <tbody>
+                      <tr><td><code>8</code></td><td><code>CollectCreatorFee</code></td><td><code>[8]</code> — Withdraw accrued lamports from <code>creator_vault</code> PDA (<code>["creator-vault", creator]</code>).</td></tr>
+                      <tr><td><code>14</code></td><td><code>SetCreatorFeeSharing</code></td><td><code>[14, num_shares:u8 (1..=5), (recipient:32, share_bps:u16)*N]</code> — Split creator fees across 1–5 wallets (<code>PQFSHR01</code>).</td></tr>
+                      <tr><td><code>15</code></td><td><code>DistributeSharedCreatorFees</code></td><td><code>[15]</code> — Distribute pooled fees from <code>pool-creator-vault</code> PDA according to configured shares.</td></tr>
+                      <tr><td><code>16</code></td><td><code>AccrueOrClaimCashback</code></td><td><code>[16, mode:u8 (0=fund, 1=claim), amount_lamports:u64]</code> — Trader cashback vault (<code>["pq-cashback", trader]</code>).</td></tr>
+                      <tr><td><code>17</code></td><td><code>ConfigureBlock0Tax</code></td><td><code>[17, extra_burn_bps:u16 (0..=5000), window_slots:u8 (0..=10)]</code> — Optional anti-sniper extra burn window (<code>PQB0TX01</code>, configurable within 2 grace slots of launch).</td></tr>
+                    </tbody>
+                  </table>
+                </div>
               `,
             },
             {
@@ -503,6 +748,16 @@ const ix = buildCreateMarketInstruction({
   minTokensOut: 0n,
 });
 // Sign with both pqKeypair (ML-DSA-44) and mintKeypair (Ed25519) in one V2 transaction</pre>
+
+                <h2>Live callouts, KOTH, trending &amp; signed comments</h2>
+                <ul>
+                  <li><strong>Live callouts:</strong> Connect to <code>${C.wsPump}</code> (emits <code>snapshot</code>, <code>callout</code>, <code>WHALE_ALERT</code>, <code>NEW_COMMENT</code>) or SSE fallback <code>GET /api/pump/stream</code> and recent list <code>GET /api/pump/callouts?limit=50</code>.</li>
+                  <li><strong>Discovery &amp; holders:</strong> <code>GET /api/pump/koth</code>, <code>GET /api/pump/trending</code> (<code>koth</code>, <code>graduating</code>, <code>graduated</code>, <code>new</code>, <code>trending</code>), <code>GET /api/pump/holders/:mint</code>, and <code>GET /api/pump/profile/:address</code>.</li>
+                  <li><strong>Signed comments (<code>PQSOL_COMMENT_V1</code>):</strong> <code>POST /api/pump/comments/:mint</code> verifies either a typed ML-DSA-44 signature (3,734 B), raw ML-DSA-44 (1,312 B pk + 2,420 B sig), or Ed25519 (64 B) over the exact message:
+                    <br /><code>PQSOL_COMMENT_V1:{mint}:{parentId || 0}:{timestampSec}:{body}</code>
+                  </li>
+                  <li><strong>Unsigned build API:</strong> <code>POST /api/pump/build/:action</code> supports <code>set-fee-sharing</code>, <code>distribute-fee-sharing</code>, <code>claim-cashback</code>, <code>accrue-cashback</code>, and <code>configure-block0-tax</code>.</li>
+                </ul>
               `,
             },
           ],
@@ -571,6 +826,37 @@ const ix = buildCreateMarketInstruction({
                       <tr><td><code>176..208</code></td><td><code>created_slot</code>, <code>graduated_slot</code>, <code>volume_edge</code>, <code>trade_count</code></td><td>4 × <code>u64</code></td></tr>
                       <tr><td><code>208..213</code></td><td><code>graduated</code>, <code>decimals</code>, <code>pool_bump</code>, <code>edge_vault_bump</code>, <code>token_vault_bump</code></td><td>5 × <code>u8</code></td></tr>
                       <tr><td><code>213..386</code></td><td><code>name</code> (1+32 B), <code>symbol</code> (1+10 B), <code>uri</code> (1+128 B)</td><td>Length-prefixed UTF-8</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <h2>PumpSwap CPMM Pools &amp; Extended PDAs (Tags 9–17)</h2>
+                <div class="docs-table-wrap">
+                  <table class="docs-table">
+                    <thead><tr><th>Account / PDA</th><th>Disc / Size</th><th>Seeds</th></tr></thead>
+                    <tbody>
+                      <tr><td><code>CreatorFeeConfig</code></td><td><code>PQCFEE01</code> · 64 B</td><td><code>["pq-creator-fee", pool]</code></td></tr>
+                      <tr><td><code>AmmPool</code></td><td><code>PQPSWP01</code> · 288 B</td><td><code>["pq-amm-pool", mint, pool_index_le2]</code></td></tr>
+                      <tr><td><code>LP Mint</code></td><td>SPL Mint (6 dec)</td><td><code>["pq-lp-mint", amm_pool]</code></td></tr>
+                      <tr><td><code>AmmEdgeVault</code> / <code>AmmTokenVault</code></td><td>Native / SPL</td><td><code>["pq-amm-edge", amm_pool]</code> · <code>["pq-amm-tok", amm_pool]</code></td></tr>
+                      <tr><td><code>FeeSharingConfig</code></td><td><code>PQFSHR01</code> · 256 B</td><td><code>["pq-fee-share", pool]</code></td></tr>
+                      <tr><td><code>Block0TaxConfig</code></td><td><code>PQB0TX01</code> · 64 B</td><td><code>["pq-block0-tax", pool]</code></td></tr>
+                      <tr><td><code>CashbackVault</code></td><td>Native PDA</td><td><code>["pq-cashback", trader]</code></td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <h2>PumpSwap AMM instructions (Tags 9–13)</h2>
+                <p>Upstream PumpSwap requires <code>~8,000–11,500 B</code> with pool + LP mint signers. On PQSOL, PDA-derived pool/LP vaults keep <code>AmmSwap</code> at <strong>4,201 B</strong> (1 ML-DSA-44 signer, <code>MINIMUM_LIQUIDITY = 1,000</code> locked, max LP fee <code>300 bps</code>, default protocol fee <code>5 bps</code>):</p>
+                <div class="docs-table-wrap">
+                  <table class="docs-table">
+                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th></tr></thead>
+                    <tbody>
+                      <tr><td><code>9</code></td><td><code>CreateAmmPool</code></td><td><code>[9, pool_index:u16, base_amount_in:u64, quote_edge_in:u64, lp_fee_bps:u16]</code></td></tr>
+                      <tr><td><code>10</code></td><td><code>DepositLiquidity</code></td><td><code>[10, lp_tokens_out:u64, max_base_in:u64, max_quote_edge_in:u64]</code></td></tr>
+                      <tr><td><code>11</code></td><td><code>WithdrawLiquidity</code></td><td><code>[11, lp_tokens_in:u64, min_base_out:u64, min_quote_edge_out:u64]</code></td></tr>
+                      <tr><td><code>12</code></td><td><code>MultiHopSwap</code></td><td><code>[12, amount_in:u64, min_amount_out:u64]</code> (Token A &rarr; PQSOL &rarr; Token B)</td></tr>
+                      <tr><td><code>13</code></td><td><code>AmmSwap</code></td><td><code>[13, is_buy:u8, amount_in:u64, min_out:u64]</code></td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -650,6 +936,15 @@ const tx = buildSignedV2Transaction({
 
 const txid = await client.sendV2Transaction(tx);
 console.log('Swap finalized:', txid);</pre>
+
+                <h2>PumpSwap REST endpoints</h2>
+                <ul>
+                  <li><code>GET /api/pump/spec</code> — full Tags 7–13 spec and V2 wire-byte comparison</li>
+                  <li><code>GET /api/pump/pools</code> — all PumpSwap CPMM pools (<code>PQPSWP01</code>) with reserves, LP supply, and fees</li>
+                  <li><code>GET /api/pump/quote-multihop</code> — quote Token A &rarr; PQSOL &rarr; Token B routes</li>
+                  <li><code>GET /api/pump/candles/:mint</code> — OHLCV price candles</li>
+                  <li><code>GET /api/pump/creator-fees/:creator</code> — accrued creator vault balances</li>
+                </ul>
               `,
             },
           ],
@@ -716,10 +1011,11 @@ console.log('Swap finalized:', txid);</pre>
             },
             {
               slug: 'instructions',
-              title: 'Instructions (Tags 0–2)',
-              summary: 'CreateSchedule, ClaimSchedule, and CancelSchedule data layouts and accounts.',
-              keywords: 'CreateSchedule ClaimSchedule CancelSchedule edge-escrow instructions',
+              title: 'Instructions (Tags 0–12)',
+              summary: 'Conditional escrows (Tags 0–2), Streamflow linear/cliff streams & auto-withdraw cranker (Tags 3–9), and SHA-256 Merkle airdrops (Tags 10–12).',
+              keywords: 'CreateSchedule ClaimSchedule CancelSchedule CreateStream WithdrawStream CrankWithdrawStream CreateAirdrop ClaimAirdrop ClawbackAirdrop FLAG_AUTO_WITHDRAW',
               body: `
+                <h2>Conditional escrows (Tags 0–2)</h2>
                 <div class="docs-table-wrap">
                   <table class="docs-table">
                     <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th><th>Accounts</th></tr></thead>
@@ -730,6 +1026,49 @@ console.log('Swap finalized:', txid);</pre>
                     </tbody>
                   </table>
                 </div>
+
+                <h2>Streamflow 1:1 token streams &amp; auto-withdraw cranker (Tags 3–9)</h2>
+                <p>Upstream Streamflow exceeds <code>7,468 B</code> in signatures alone for 2 signers. On PQSOL, PDA-derived stream &amp; vault accounts fit <code>CreateStream</code> in <strong>4,057 B (1 ML-DSA-44 signer)</strong>.</p>
+                <ul>
+                  <li><code>StreamAccount</code> (<strong>261 B</strong>, disc <code>PQSTRM01</code>): seeds <code>["pq-stream", sender, stream_id_le8]</code></li>
+                  <li>Native vault: <code>["pq-stream-vault", stream_pda]</code> · SPL vault: <code>ATA(stream_pda, mint, allowOwnerOffCurve=true)</code></li>
+                  <li><strong>Status enum:</strong> <code>0=Active</code>, <code>1=Paused</code>, <code>2=Cancelled</code>, <code>3=Completed</code></li>
+                  <li><strong>Flags bitmask:</strong> <code>1</code> cancelSender · <code>2</code> cancelRecipient · <code>4</code> transferSender · <code>8</code> transferRecipient · <code>16</code> pausable · <code>32</code> canTopup · <strong><code>64</code> <code>FLAG_AUTO_WITHDRAW</code></strong> (enables permissionless Tag 9 cranker; max bounty <code>10,000,000</code> lamports / <code>0.01 PQSOL</code>)</li>
+                </ul>
+                <div class="docs-table-wrap">
+                  <table class="docs-table">
+                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th></tr></thead>
+                    <tbody>
+                      <tr><td><code>3</code></td><td><code>CreateStream</code></td><td><code>[3, stream_id:u64, start_time:i64, cliff_time:i64, cliff_amount:u64, period_seconds:u64, amount_per_period:u64, deposited_amount:u64, flags:u8, name_len:u8, name]</code></td></tr>
+                      <tr><td><code>4</code></td><td><code>WithdrawStream</code></td><td><code>[4, requested_amount:u64]</code> (<code>0</code> = withdraw max unlocked)</td></tr>
+                      <tr><td><code>5</code></td><td><code>CancelStream</code></td><td><code>[5]</code> (splits unlocked to recipient, remainder refunded to sender)</td></tr>
+                      <tr><td><code>6</code></td><td><code>TransferStream</code></td><td><code>[6, new_recipient:32]</code></td></tr>
+                      <tr><td><code>7</code></td><td><code>TopupStream</code></td><td><code>[7, topup_amount:u64]</code></td></tr>
+                      <tr><td><code>8</code></td><td><code>TogglePauseStream</code></td><td><code>[8, pause:u8]</code> (<code>1</code> = pause, <code>0</code> = resume)</td></tr>
+                      <tr><td><code>9</code></td><td><code>CrankWithdrawStream</code></td><td><code>[9]</code> (permissionless auto-withdraw cranker when <code>FLAG_AUTO_WITHDRAW=64</code>)</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <h2>SHA-256 Merkle token airdrop distributor (Tags 10–12)</h2>
+                <p>Supports Merkle trees up to <strong>depth 20 (1,048,576 recipients)</strong> using the native <code>sol_sha256</code> syscall. A full depth-20 SPL <code>ClaimAirdrop</code> (640 B proof) fits in <strong>~4,701–4,709 B</strong> (&le; 4,928 B V2 cap, 1 ML-DSA-44 signer).</p>
+                <ul>
+                  <li><code>DistributorAccount</code> (<strong>184 B</strong>, disc <code>PQADRP01</code>): seeds <code>["pq-airdrop", creator, distributor_id_le8]</code></li>
+                  <li><code>ClaimStatus</code> (<strong>64 B</strong>, disc <code>PQACLM01</code>): seeds <code>["pq-airdrop-claim", distributor_pda, index_le8]</code></li>
+                  <li>Vault: native <code>["pq-airdrop-vault", distributor_pda]</code> · SPL <code>ATA(distributor_pda, mint, allowOwnerOffCurve=true)</code></li>
+                  <li><strong>Domain hashes:</strong> leaf = <code>SHA-256("PQSOL_AIRDROP_LEAF_V1" || index_le8 || claimant || amount_le8)</code>; node = <code>SHA-256("PQSOL_AIRDROP_NODE_V1" || min(a,b) || max(a,b))</code></li>
+                </ul>
+                <div class="docs-table-wrap">
+                  <table class="docs-table">
+                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th></tr></thead>
+                    <tbody>
+                      <tr><td><code>10</code></td><td><code>CreateAirdrop</code></td><td><code>[10, distributor_id:u64, merkle_root:32, max_total_claim:u64, max_num_nodes:u64, start_ts:i64, end_ts:i64, clawback_ts:i64]</code></td></tr>
+                      <tr><td><code>11</code></td><td><code>ClaimAirdrop</code></td><td><code>[11, index:u64, amount:u64, proof_len:u8 (&le;20), proof_nodes:32*proof_len]</code></td></tr>
+                      <tr><td><code>12</code></td><td><code>ClawbackAirdrop</code></td><td><code>[12]</code> (reclaim unclaimed tokens after <code>clawback_ts</code>)</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p>Custom errors span <code>6200–6231</code> (schedules, streams, auto-withdraw, and Merkle proof/cap/clawback checks).</p>
               `,
             },
             {
@@ -753,10 +1092,17 @@ const ix = buildCreateScheduleInstruction({
   memo: 'Milestone 1 payout',
 });</pre>
 
-                <h2>REST endpoints</h2>
+                <h2>REST endpoints (Schedules, Streams &amp; Airdrops)</h2>
                 <ul>
                   <li><code>GET /api/schedules?address=&lt;pubkey&gt;&amp;status=locked|claimed|cancelled</code></li>
                   <li><code>GET /api/schedules/:escrowPda</code></li>
+                  <li><code>GET /api/streams/spec</code> — discriminators, flags, PDA seeds, crank bounty cap &amp; airdrop spec</li>
+                  <li><code>GET /api/streams/crankable</code> — streams with <code>FLAG_AUTO_WITHDRAW=64</code> ready to crank</li>
+                  <li><code>GET /api/streams/address/:address</code> &amp; <code>GET /api/streams/:streamPda</code></li>
+                  <li><code>POST /api/streams/build/:action</code> — <code>create</code>, <code>withdraw</code>, <code>cancel</code>, <code>transfer</code>, <code>topup</code>, <code>pause</code>, <code>resume</code>, <code>crank</code></li>
+                  <li><code>GET /api/streams/airdrops</code> &amp; <code>GET /api/streams/airdrops/:pda</code></li>
+                  <li><code>POST /api/streams/airdrops/build-tree</code> — compute deterministic SHA-256 Merkle root &amp; proofs</li>
+                  <li><code>POST /api/streams/airdrops/build/:action</code> — <code>create</code>, <code>claim</code>, <code>clawback</code></li>
                 </ul>
               `,
             },
@@ -784,11 +1130,13 @@ const ix = buildCreateScheduleInstruction({
               keywords: 'stakepq staking delegation validator rewards zero inflation',
               body: `
                 <h2>Staking yield without diluting supply</h2>
-                <p><a href="/wallet#staking">StakePQ</a> uses the native Solana Stake Program (<code>Stake11111111111111111111111111111111111111</code>). Because PQSOL has 0% inflation, staking rewards come from real network revenues distributed every epoch through the 70 / 27 / 3 Ecosystem Fee Loop.</p>
+                <p><a href="/wallet#staking">StakePQ</a> combines the native Solana Stake Program (<code>Stake11111111111111111111111111111111111111</code>) with the live Slot-0 <strong><code>pq-stake-pool</code> (<code>stPQSOL</code>)</strong> SBPFv3 liquid staking program (<code>${C.stakePoolProg}</code>, <code>117,384 B</code>, <code>e_flags=3</code>). Because PQSOL has 0% inflation, staking rewards come from real network revenues distributed every epoch through the 70 / 27 / 3 Ecosystem Fee Loop.</p>
                 <ul>
-                  <li><strong>Minimum delegation:</strong> 1 PQSOL.</li>
-                  <li><strong>Refundable account rent:</strong> <code>0.00228288 PQSOL</code> (2,282,880 lamports) per stake account, returned in full when you withdraw.</li>
-                  <li><strong>Non-custodial:</strong> Your wallet remains both staker and withdrawer authority; validators never hold your principal.</li>
+                  <li><strong>Liquid staking token:</strong> <code>stPQSOL</code> Mint PDA <code>${C.stPqsolMint}</code> (9 decimals)</li>
+                  <li><strong>PoolConfig PDA (240 B, <code>PQSTKP01</code>):</strong> <code>${C.stakePoolConfig}</code></li>
+                  <li><strong>ReserveVault PDA:</strong> <code>${C.stakePoolReserve}</code></li>
+                  <li><strong>ValidatorList PDA (3,088 B, <code>PQSTKV01</code>, max 32 validators):</strong> <code>${C.validatorListPda}</code></li>
+                  <li><strong>Withdrawal modes:</strong> instant withdrawal (default <code>10 bps</code> / 0.1% anti-flash-loan fee) OR <strong>1-epoch zero-fee delayed unstake ticket</strong> (<code>DelayedUnstakeTicket</code>, 105 B, <code>PQSTKT01</code>).</li>
                   <li><strong>Bootstrap validator vote account:</strong> <code>${C.bootstrapVote}</code></li>
                 </ul>
               `,
@@ -830,15 +1178,42 @@ const ix = buildCreateScheduleInstruction({
             },
             {
               slug: 'staking-api',
-              title: 'Staking REST API',
-              summary: 'Read validator stake totals, fee-loop balances, epoch payouts, and per-wallet stake accounts.',
-              keywords: 'staking api accounts distributions validators',
+              title: 'Liquid Staking (Tags 0–12) & API',
+              summary: 'pq-stake-pool stPQSOL instructions, multi-validator Stake Program CPI delegation, error codes, and /api/stake-pool/* endpoints.',
+              keywords: 'pq-stake-pool stPQSOL DepositPqsol WithdrawInstant OrderUnstake ClaimUnstake InjectRewards ValidatorList 6600',
               body: `
-                <h2>Endpoints</h2>
+                <h2><code>pq-stake-pool</code> instructions (Tags 0–12, all 1 ML-DSA-44 signer)</h2>
+                <div class="docs-table-wrap">
+                  <table class="docs-table">
+                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th><th>Group</th></tr></thead>
+                    <tbody>
+                      <tr><td><code>0</code></td><td><code>InitPool</code></td><td><code>[0, deposit_fee_bps:u16, withdrawal_fee_bps:u16]</code></td><td>Pool Admin (max 500 bps)</td></tr>
+                      <tr><td><code>1</code></td><td><code>DepositPqsol</code></td><td><code>[1, lamports_in:u64, min_pool_tokens_out:u64]</code></td><td>Mint <code>stPQSOL</code></td></tr>
+                      <tr><td><code>2</code></td><td><code>WithdrawInstant</code></td><td><code>[2, pool_tokens_in:u64, min_lamports_out:u64]</code></td><td>Instant reserve exit (default 10 bps fee)</td></tr>
+                      <tr><td><code>3</code></td><td><code>OrderUnstake</code></td><td><code>[3, ticket_id:u64, pool_tokens_in:u64]</code></td><td>1-epoch zero-fee ticket (<code>PQSTKT01</code>)</td></tr>
+                      <tr><td><code>4</code></td><td><code>ClaimUnstake</code></td><td><code>[4, ticket_id:u64]</code></td><td>Claim unlocked lamports</td></tr>
+                      <tr><td><code>5</code></td><td><code>InjectRewards</code></td><td><code>[5, lamports_in:u64]</code></td><td>Inject 70% fee-loop yield (raises rate)</td></tr>
+                      <tr><td><code>6</code></td><td><code>UpdateConfig</code></td><td><code>[6, deposit_fee_bps:u16, withdrawal_fee_bps:u16, paused:u8]</code></td><td>Pool Admin</td></tr>
+                      <tr><td><code>7</code></td><td><code>RotateManager</code></td><td><code>[7, new_manager:32]</code></td><td>Pool Admin</td></tr>
+                      <tr><td><code>8</code></td><td><code>InitValidatorList</code></td><td><code>[8]</code></td><td>Init <code>ValidatorList</code> PDA</td></tr>
+                      <tr><td><code>9</code></td><td><code>AddValidatorToPool</code></td><td><code>[9]</code></td><td>Register validator (max 32)</td></tr>
+                      <tr><td><code>10</code></td><td><code>IncreaseValidatorStake</code></td><td><code>[10, lamports:u64]</code></td><td>CPI delegate via Stake Program</td></tr>
+                      <tr><td><code>11</code></td><td><code>DecreaseValidatorStake</code></td><td><code>[11]</code></td><td>CPI deactivate validator stake</td></tr>
+                      <tr><td><code>12</code></td><td><code>HarvestValidatorStake</code></td><td><code>[12, lamports:u64]</code></td><td>CPI withdraw back to reserve</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p>Custom error codes span <code>6600–6627</code> (<code>InvalidInstruction</code> through <code>InvalidVoteAccount</code>). Multi-validator PDAs derive from <code>["pq-stake-pool", "validators"]</code> (<code>${C.validatorListPda}</code>) and <code>["pq-stake-pool", "vstake", vote_account]</code>.</p>
+
+                <h2>Liquid staking &amp; native staking REST endpoints</h2>
                 <ul>
-                  <li><code>GET /api/staking</code> returns the current epoch, <code>splitBps</code>, live balances for all three ML-DSA-44 pool wallets, active validators, and recent epoch distributions with on-chain transaction IDs.</li>
-                  <li><code>GET /api/staking/accounts/:address</code> lists all stake accounts controlled by <code>:address</code> along with their state (<code>activating</code>, <code>active</code>, <code>deactivating</code>, or <code>inactive</code>).</li>
-                  <li><code>POST /api/staking/index</code> accepts <code>{"stakeAccount": "&lt;pubkey&gt;"}</code> to index a newly created stake account right away.</li>
+                  <li><code>GET /api/stake-pool/spec</code> — live exchange rate, TVL, PDAs, fees, and cooldown epochs</li>
+                  <li><code>GET /api/stake-pool/quote</code> — exact u128 deposit &amp; withdrawal quotes</li>
+                  <li><code>GET /api/stake-pool/tickets/:owner</code> — pending delayed unstake tickets</li>
+                  <li><code>GET /api/stake-pool/validators</code> — decoded <code>ValidatorList</code> entries &amp; statuses</li>
+                  <li><code>POST /api/stake-pool/build/:action</code> — <code>deposit</code>, <code>withdraw-instant</code>, <code>order-unstake</code>, <code>claim-unstake</code>, <code>inject-rewards</code>, <code>init-validator-list</code>, <code>add-validator</code>, <code>increase-stake</code>, <code>decrease-stake</code>, <code>harvest-stake</code></li>
+                  <li><code>GET /api/staking</code> — epoch, <code>splitBps</code>, 70/27/3 ML-DSA-44 pool wallets, validators &amp; payouts</li>
+                  <li><code>GET /api/staking/accounts/:address</code> &amp; <code>POST /api/staking/index</code></li>
                 </ul>
               `,
             },
@@ -889,27 +1264,46 @@ const ix = buildCreateScheduleInstruction({
                       <tr><td><code>NamesConfig</code></td><td><code>[b"names-config"]</code></td><td>140 B (<code>PQNAME01</code>)</td><td>Stores authority, burn sink, treasury, fees, and total registrations/burn.</td></tr>
                       <tr><td><code>NameRecord</code></td><td><code>[b"pq-name", lowercase_name]</code></td><td>122 B (<code>PQNAME02</code>)</td><td>Maps a <code>.pq</code> name to its <code>owner</code> and resolved <code>target</code> address.</td></tr>
                       <tr><td><code>ReverseRecord</code></td><td><code>[b"pq-reverse", target_pubkey]</code></td><td>74 B (<code>PQNAME03</code>)</td><td>Maps an address back to its primary display name.</td></tr>
+                      <tr><td><code>SubdomainRecord</code></td><td><code>[b"pq-sub", parent_pda, sub]</code></td><td>180 B (<code>PQSUB001</code>)</td><td>Hierarchical subdomain record owned independently from parent.</td></tr>
+                      <tr><td><code>ProfileRecord</code></td><td><code>[b"pq-rec", domain_pda, type_u8]</code></td><td>216 B (<code>PQREC001</code>)</td><td>Typed SNS-IP-1 record (<code>0..=11</code>, value UTF-8 max 160 B).</td></tr>
+                      <tr><td><code>NameListing</code></td><td><code>[b"pq-listing", name_pda]</code></td><td>104 B (<code>PQLST001</code>)</td><td>Fixed-price listing with optional expiry (<code>0</code> = never expires).</td></tr>
+                      <tr><td><code>NameOffer</code></td><td><code>[b"pq-offer", name_pda, buyer]</code></td><td>104 B (<code>PQOFR001</code>)</td><td>Escrowed buyer offer; funds sit in <code>["pq-offer-escrow", offer_pda]</code>.</td></tr>
                     </tbody>
                   </table>
                 </div>
+                <h2>All 12 SNS-IP-1 typed profile records (<code>0..=11</code>)</h2>
+                <p><code>0</code> PQSOL · <code>1</code> SOL · <code>2</code> URL · <code>3</code> IPFS · <code>4</code> X · <code>5</code> GitHub · <code>6</code> Discord · <code>7</code> Telegram · <code>8</code> Avatar · <code>9</code> Bio · <code>10</code> Email · <code>11</code> ContentHash</p>
+                <p>Marketplace trades charge a <strong>2.5% fee (<code>250 bps</code>)</strong> split <strong>80% burned</strong> to <code>BurnSink</code> and <strong>20% treasury</strong> (min listing price <code>1,000,000</code> lamports / <code>0.001 PQSOL</code>). Custom errors span <code>6300–6326</code>.</p>
                 <p>Reverse lookups always verify that the forward <code>NameRecord.target</code> still points to the queried address, so stale reverse records are automatically ignored if a name is transferred or repointed.</p>
               `,
             },
             {
               slug: 'instructions',
-              title: 'Instructions (Tags 0–4)',
-              summary: 'RegisterName, UpdateTarget, TransferName, and SetReverse formats.',
-              keywords: 'RegisterName UpdateTarget TransferName SetReverse edge-names',
+              title: 'Instructions (Tags 0–16)',
+              summary: 'Names, subdomains, typed SNS-IP-1 records, ClearReverse, and on-chain .pq domain marketplace instructions.',
+              keywords: 'RegisterName UpdateTarget TransferName SetReverse CreateSubdomain SetRecord ClearReverse ListName BuyListedName MakeOffer AcceptOffer edge-names',
               body: `
                 <div class="docs-table-wrap">
                   <table class="docs-table">
-                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th><th>Accounts</th></tr></thead>
+                    <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th></tr></thead>
                     <tbody>
-                      <tr><td><code>0</code></td><td><code>InitNamesConfig</code></td><td><code>[0, burn_sink(32), treasury(32), base_fee(u64), short_fee(u64), burn_bps(u16)]</code></td><td>Authority (signer, writable), config PDA (writable), System Program.</td></tr>
-                      <tr><td><code>1</code></td><td><code>RegisterName</code></td><td><code>[1, name_len(u8), name_bytes, target(32)]</code></td><td>Payer/owner (signer, writable), config PDA, burn sink, treasury, name PDA (writable), System Program.</td></tr>
-                      <tr><td><code>2</code></td><td><code>UpdateTarget</code></td><td><code>[2, name_len(u8), name_bytes, new_target(32)]</code></td><td>Owner (signer), config PDA, name PDA (writable).</td></tr>
-                      <tr><td><code>3</code></td><td><code>TransferName</code></td><td><code>[3, name_len(u8), name_bytes, new_owner(32)]</code></td><td>Owner (signer), config PDA, name PDA (writable).</td></tr>
-                      <tr><td><code>4</code></td><td><code>SetReverse</code></td><td><code>[4, name_len(u8), name_bytes]</code></td><td>Owner (signer, writable), config PDA, name PDA, reverse PDA (writable), System Program.</td></tr>
+                      <tr><td><code>0</code></td><td><code>InitNamesConfig</code></td><td><code>[0, burn_sink(32), treasury(32), base_fee(u64), short_fee(u64), burn_bps(u16)]</code></td></tr>
+                      <tr><td><code>1</code></td><td><code>RegisterName</code></td><td><code>[1, name_len(u8), name_bytes, target(32)]</code></td></tr>
+                      <tr><td><code>2</code></td><td><code>UpdateTarget</code></td><td><code>[2, name_len(u8), name_bytes, new_target(32)]</code></td></tr>
+                      <tr><td><code>3</code></td><td><code>TransferName</code></td><td><code>[3, name_len(u8), name_bytes, new_owner(32)]</code></td></tr>
+                      <tr><td><code>4</code></td><td><code>SetReverse</code></td><td><code>[4, name_len(u8), name_bytes]</code></td></tr>
+                      <tr><td><code>5</code></td><td><code>RotateAuthority</code></td><td><code>[5, new_authority(32)]</code></td></tr>
+                      <tr><td><code>6</code></td><td><code>CreateSubdomain</code></td><td><code>[6, parent_len(u8), parent, sub_len(u8), sub, owner(32), target(32)]</code></td></tr>
+                      <tr><td><code>7</code></td><td><code>UpdateSubdomain</code></td><td><code>[7, parent_len(u8), parent, sub_len(u8), sub, new_owner(32), new_target(32)]</code></td></tr>
+                      <tr><td><code>8</code></td><td><code>SetRecord</code></td><td><code>[8, domain_kind(0=root,1=sub), record_type(0..=11), val_len(u8), val]</code></td></tr>
+                      <tr><td><code>9</code></td><td><code>DeleteRecord</code></td><td><code>[9, record_type(0..=11)]</code></td></tr>
+                      <tr><td><code>10</code></td><td><code>ClearReverse</code></td><td><code>[10]</code></td></tr>
+                      <tr><td><code>11</code></td><td><code>ListName</code></td><td><code>[11, name_len(u8), name_bytes, price_lamports(u64), expires_at(i64)]</code></td></tr>
+                      <tr><td><code>12</code></td><td><code>CancelListing</code></td><td><code>[12, name_len(u8), name_bytes]</code></td></tr>
+                      <tr><td><code>13</code></td><td><code>BuyListedName</code></td><td><code>[13, name_len(u8), name_bytes, max_price_lamports(u64)]</code> (2.5% fee / 80% burned)</td></tr>
+                      <tr><td><code>14</code></td><td><code>MakeOffer</code></td><td><code>[14, name_len(u8), name_bytes, price_lamports(u64), expires_at(i64)]</code> (escrowed)</td></tr>
+                      <tr><td><code>15</code></td><td><code>CancelOffer</code></td><td><code>[15, name_len(u8), name_bytes]</code></td></tr>
+                      <tr><td><code>16</code></td><td><code>AcceptOffer</code></td><td><code>[16, name_len(u8), name_bytes, min_price_lamports(u64)]</code> (2.5% fee / 80% burned)</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -917,14 +1311,23 @@ const ix = buildCreateScheduleInstruction({
             },
             {
               slug: 'names-api',
-              title: 'Resolution API',
-              summary: 'Resolve .pq names and look up primary reverse handles over HTTP.',
-              keywords: 'names api resolve reverse lookup',
+              title: 'SNS & Marketplace REST API',
+              summary: 'Resolve .pq names, fetch typed profile records, query active listings/offers, and build unsigned instructions.',
+              keywords: 'names api sns resolve reverse profile listings offers marketplace',
               body: `
-                <h2>Forward &amp; reverse lookups</h2>
+                <h2>Forward, reverse &amp; profile lookups</h2>
                 <pre data-lang="shell">curl -s https://pqsol.xyz/api/names/resolve/alice
-curl -s https://pqsol.xyz/api/names/reverse/DHmqskJ6wuttWciVB8UyjpoHNYTHDSdHvLR4CtomEdAN</pre>
-                <p>If your app submits <code>RegisterName</code> directly via RPC, you can call <code>POST /api/names/index</code> with <code>{"name": "alice"}</code> so the directory reflects the registration immediately.</p>
+curl -s https://pqsol.xyz/api/names/reverse/DHmqskJ6wuttWciVB8UyjpoHNYTHDSdHvLR4CtomEdAN
+curl -s https://pqsol.xyz/api/sns/spec
+curl -s https://pqsol.xyz/api/sns/profile/alice.pq
+curl -s 'https://pqsol.xyz/api/sns/reverse-batch?addresses=addr1,addr2'
+curl -s https://pqsol.xyz/api/sns/marketplace/listings
+curl -s https://pqsol.xyz/api/sns/marketplace/offers/alice.pq</pre>
+                <ul>
+                  <li><code>POST /api/names/index</code> — immediately index a newly registered name (<code>{"name": "alice"}</code>).</li>
+                  <li><code>POST /api/sns/build/:action</code> — build unsigned <code>create-subdomain</code>, <code>update-subdomain</code>, <code>set-record</code>, <code>delete-record</code>, or <code>clear-reverse</code> instructions.</li>
+                  <li><code>POST /api/sns/marketplace/build/:action</code> — build unsigned <code>list</code>, <code>cancel-listing</code>, <code>buy</code>, <code>make-offer</code>, <code>cancel-offer</code>, or <code>accept-offer</code> instructions.</li>
+                </ul>
               `,
             },
           ],
@@ -983,15 +1386,31 @@ curl -s https://pqsol.xyz/api/names/reverse/DHmqskJ6wuttWciVB8UyjpoHNYTHDSdHvLR4
             },
             {
               slug: 'explorer-api',
-              title: 'Explorer REST API',
-              summary: 'HTTP endpoints for recent blocks, decoded transactions, addresses, and archived V2 proofs.',
-              keywords: 'explorer api recent block tx address pq recent',
+              title: 'Explorer, Metrics API & WS Firehose',
+              summary: 'HTTP endpoints and /ws/explorer WebSocket firehose for blocks, transactions, PQ metrics, token holders, and the 9-protocol matrix.',
+              keywords: 'explorer api recent block tx address pq tx-metrics block-metrics token-holders program-stats protocol-matrix /ws/explorer',
               body: `
+                <h2>Live WebSocket block-metrics firehose (<code>${C.wsExplorer}</code>)</h2>
+                <p>Connect to <code>${C.wsExplorer}</code> to receive an immediate snapshot of the latest block followed by real-time <code>{"type":"block-metrics", ...}</code> frames on every block update.</p>
+
+                <h2>Explorer &amp; PQ telemetry REST API</h2>
                 <pre data-lang="shell">curl -s https://pqsol.xyz/api/explorer/recent
 curl -s https://pqsol.xyz/api/explorer/block/165
 curl -s https://pqsol.xyz/api/explorer/tx/&lt;TXID_OR_SIG&gt;
 curl -s https://pqsol.xyz/api/explorer/address/${C.bridgeVault}
-curl -s 'https://pqsol.xyz/api/pq/recent?limit=10'</pre>
+curl -s 'https://pqsol.xyz/api/pq/recent?limit=10'
+curl -s https://pqsol.xyz/api/pq/tx-metrics/&lt;TXID_OR_SIG&gt;
+curl -s https://pqsol.xyz/api/pq/block-metrics/&lt;SLOT&gt;
+curl -s https://pqsol.xyz/api/pq/token-holders/&lt;MINT&gt;
+curl -s https://pqsol.xyz/api/pq/program-stats
+curl -s https://pqsol.xyz/api/pq/protocol-matrix</pre>
+                <ul>
+                  <li><code>/api/pq/tx-metrics/:sig</code> — wire bytes, shreds used, ML-DSA signer count, compute units, programs touched, and resolved <code>.pq</code> handles.</li>
+                  <li><code>/api/pq/block-metrics/:slot</code> — aggregated V2 transaction share, total wire bytes, and ML-DSA verifications for a slot.</li>
+                  <li><code>/api/pq/token-holders/:mint</code> — top holders and distribution metrics for any SPL mint.</li>
+                  <li><code>/api/pq/program-stats</code> — live usage statistics across all 6 Slot-0 L1 programs.</li>
+                  <li><code>/api/pq/protocol-matrix</code> — canonical 9-protocol PQ parity matrix with live ELF sizes, runtimes, and V2 wire-byte proofs.</li>
+                </ul>
               `,
             },
           ],

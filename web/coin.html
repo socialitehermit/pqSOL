@@ -15,12 +15,250 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css?v=20261226c" />
-    <script defer src="/shared.js?v=20261226c"></script>
+    <link rel="preload" href="/assets/fonts/heros-regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/fonts.css?v=20261226k" />
+    <link rel="stylesheet" href="/style.css?v=20261226o" />
+    <script defer src="/shared.js?v=20261226w"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226c"></script>
-    <script defer src="/coin.js?v=20261226c"></script>
+    <script defer src="/wallet-core.js?v=20261226w"></script>
+    <script defer src="/coin.js?v=20261226w"></script>
+    <style>
+      body.page-coin .candle-controls {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      body.page-coin .candle-btn {
+        padding: 4px 9px;
+        border: 1px solid var(--edge-soft);
+        background: var(--panel);
+        color: var(--muted);
+        font: 600 11.5px/1 var(--mono);
+        cursor: pointer;
+      }
+      body.page-coin .candle-btn[aria-pressed="true"] {
+        background: var(--ink);
+        border-color: var(--ink);
+        color: var(--white);
+      }
+      body.page-coin .candle-stage {
+        position: relative;
+        width: 100%;
+        height: 280px;
+        background: #0b1120;
+        border: 1px solid var(--edge-soft);
+        overflow: hidden;
+      }
+      body.page-coin .candle-stage canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      body.page-coin .candle-empty {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        color: #94a3b8;
+        font: 500 13px/1.4 var(--mono);
+        text-align: center;
+        padding: 16px;
+        pointer-events: none;
+      }
+      body.page-coin .candle-meta {
+        margin-top: 8px;
+        font: 500 11.5px/1.4 var(--mono);
+        color: var(--muted);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px;
+      }
+      body.page-coin .quick-buy-row {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+      }
+      body.page-coin .quick-buy-chip {
+        padding: 6px 4px;
+        border: 1px solid var(--edge-soft);
+        background: var(--panel);
+        font: 600 11.5px/1 var(--mono);
+        color: var(--ink);
+        cursor: pointer;
+      }
+      body.page-coin .quick-buy-chip:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      body.page-coin .holders-kpis {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      body.page-coin .holders-kpi {
+        padding: 9px 10px;
+        border: 1px solid var(--edge-soft);
+        background: var(--panel);
+      }
+      body.page-coin .holders-kpi span {
+        display: block;
+        font-size: 10.5px;
+        color: var(--muted);
+        text-transform: uppercase;
+      }
+      body.page-coin .holders-kpi b {
+        display: block;
+        margin-top: 3px;
+        font: 700 14px/1.2 var(--mono);
+      }
+      body.page-coin .holders-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 290px;
+        overflow-y: auto;
+      }
+      body.page-coin .holder-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 9px;
+        border: 1px solid var(--edge-soft);
+        font: 500 12px/1.2 var(--mono);
+      }
+      body.page-coin .holder-left {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        overflow: hidden;
+      }
+      body.page-coin .comment-form textarea {
+        width: 100%;
+        padding: 10px;
+        border: 1px solid var(--edge);
+        background: var(--white);
+        resize: vertical;
+        font: 400 13.5px/1.45 var(--font);
+      }
+      body.page-coin .comment-reply-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 10px;
+        margin-bottom: 8px;
+        background: var(--panel-2);
+        border: 1px solid var(--edge-soft);
+        font: 500 12px/1.2 var(--mono);
+      }
+      body.page-coin .comments-list {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        margin-top: 14px;
+      }
+      body.page-coin .comment-item {
+        padding: 11px 12px;
+        border: 1px solid var(--edge-soft);
+        background: var(--white);
+      }
+      body.page-coin .comment-item.is-reply {
+        margin-left: 24px;
+        background: var(--panel);
+      }
+      body.page-coin .comment-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        font: 500 11.5px/1.2 var(--mono);
+        color: var(--muted);
+      }
+      body.page-coin .comment-head b {
+        color: var(--ink);
+      }
+      body.page-coin .comment-body {
+        margin-top: 7px;
+        font-size: 13.5px;
+        line-height: 1.45;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      body.page-coin .comment-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-top: 8px;
+      }
+      body.page-coin .comment-action-btn {
+        border: 1px solid var(--edge-soft);
+        background: var(--panel);
+        padding: 3px 9px;
+        font: 600 11px/1.2 var(--mono);
+        cursor: pointer;
+      }
+      body.page-coin .comment-action-btn:hover {
+        border-color: var(--ink);
+      }
+      body.page-coin .creator-tools-details > summary {
+        cursor: pointer;
+        font-weight: 700;
+        font-size: 15px;
+        list-style: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      body.page-coin .creator-tools-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+        margin-top: 14px;
+      }
+      @media (max-width: 820px) {
+        body.page-coin .creator-tools-grid { grid-template-columns: 1fr; }
+      }
+      body.page-coin .ct-box {
+        padding: 14px;
+        border: 1px solid var(--edge-soft);
+        background: var(--panel);
+      }
+      body.page-coin .ct-box h3 {
+        font-size: 14px;
+        margin-bottom: 8px;
+      }
+      body.page-coin .ct-share-row {
+        display: grid;
+        grid-template-columns: 1fr 90px auto;
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+      body.page-coin .ct-share-row input {
+        padding: 6px 8px;
+        border: 1px solid var(--edge);
+        background: var(--white);
+        font: 500 12px/1.2 var(--mono);
+        min-width: 0;
+      }
+      body.page-coin .ct-b0-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      body.page-coin .ct-b0-grid input {
+        width: 100%;
+        padding: 6px 8px;
+        border: 1px solid var(--edge);
+        background: var(--white);
+        font: 500 12px/1.2 var(--mono);
+      }
+    </style>
   </head>
   <body class="page-coin">
     <div class="site">
@@ -62,53 +300,162 @@
             <div id="coinStats" class="wall is-part coin-stats-wall"></div>
 
             <div class="wall is-part">
-              <section class="pane col-1-9">
-                <div class="card-head">
-                  <h2>Recent trades</h2>
-                  <button type="button" class="button btn-sm" id="refreshCoin">Refresh</button>
-                </div>
-                <div id="tradesWrap" class="table-wrap"><div class="loading">Loading trades…</div></div>
-              </section>
+              <div class="col-1-9" style="display:flex;flex-direction:column;gap:16px">
+                <section class="pane" id="candleCard">
+                  <div class="card-head">
+                    <h2>Price chart (OHLCV)</h2>
+                    <div class="candle-controls" role="group" aria-label="Chart interval" id="candleInterval">
+                      <button type="button" class="candle-btn" data-interval="60" aria-pressed="true">1m</button>
+                      <button type="button" class="candle-btn" data-interval="300" aria-pressed="false">5m</button>
+                      <button type="button" class="candle-btn" data-interval="900" aria-pressed="false">15m</button>
+                      <button type="button" class="candle-btn" data-interval="3600" aria-pressed="false">1h</button>
+                    </div>
+                  </div>
+                  <div class="candle-stage">
+                    <canvas id="candleCanvas"></canvas>
+                    <div class="candle-empty" id="candleEmpty">No trades yet — make the first swap</div>
+                  </div>
+                  <div class="candle-meta" id="candleMeta">Waiting for candle data…</div>
+                </section>
 
-              <section class="pane col-9-13 swap-card" id="swapCard">
-                <div class="card-head">
-                  <h2>Trade</h2>
-                  <span class="badge badge-neutral" id="swapBadge">Bonding Curve</span>
-                </div>
-                <div class="tabs" role="group" aria-label="Trade side">
-                  <button type="button" class="buy" id="tabBuy" aria-pressed="true">Buy</button>
-                  <button type="button" class="sell" id="tabSell" aria-pressed="false">Sell</button>
-                </div>
-                <form id="swapForm" class="swap-box" novalidate>
-                  <div class="swap-field">
-                    <input id="swapAmount" inputmode="decimal" autocomplete="off" placeholder="0.0" aria-label="Amount to trade" />
-                    <span class="swap-suffix" id="swapSuffix">PQSOL</span>
+                <section class="pane">
+                  <div class="card-head">
+                    <h2>Recent trades</h2>
+                    <button type="button" class="button btn-sm" id="refreshCoin">Refresh</button>
                   </div>
-                  <div class="swap-balance">
-                    <span id="swapBalance">Balance: —</span>
-                    <button type="button" id="swapMax">Max</button>
+                  <div id="tradesWrap" class="table-wrap"><div class="loading">Loading trades…</div></div>
+                </section>
+
+                <section class="pane" id="commentsCard">
+                  <div class="card-head">
+                    <h2>Token discussion</h2>
+                    <span class="badge badge-neutral" id="commentsCount">0 comments</span>
                   </div>
-                  <label class="field">Slippage tolerance
-                    <select id="slippageBps">
-                      <option value="50">0.5% (50 bps)</option>
-                      <option value="100" selected>1% (100 bps)</option>
-                      <option value="300">3% (300 bps)</option>
-                      <option value="500">5% (500 bps)</option>
-                      <option value="1000">10% (1000 bps)</option>
-                    </select>
-                  </label>
-                  <div class="quote-rows" id="quoteRows">
-                    <div class="quote-row"><span>You pay</span><b id="qPay">—</b></div>
-                    <div class="quote-row"><span>You receive</span><b id="qReceive">—</b></div>
-                    <div class="quote-row"><span>Trade fee</span><b id="qFee">—</b></div>
-                    <div class="quote-row"><span>Fee burned (80%)</span><b id="qBurn">—</b></div>
-                    <div class="quote-row"><span>Min received</span><b id="qMin">—</b></div>
+                  <form id="commentForm" class="comment-form" novalidate>
+                    <div class="comment-reply-bar" id="commentReplyBar" hidden>
+                      <span id="commentReplyLabel">Replying to #—</span>
+                      <button type="button" class="comment-action-btn" id="commentReplyCancel">Cancel</button>
+                    </div>
+                    <textarea id="commentBody" rows="2" maxlength="500" placeholder="Share a thesis, signed client-side with ML-DSA-44 (PQSOL_COMMENT_V1)…"></textarea>
+                    <div class="between" style="margin-top:8px;gap:10px;flex-wrap:wrap">
+                      <span class="hint" id="commentSchemeNote" style="margin:0">Connect a Lattice Wallet to post signed comments.</span>
+                      <button type="submit" class="button button-primary btn-sm" id="commentSubmit">Sign &amp; Post</button>
+                    </div>
+                    <p class="error-text" id="commentError" role="alert" hidden style="margin-top:6px"></p>
+                  </form>
+                  <div id="commentsList" class="comments-list"><div class="empty">Loading discussion…</div></div>
+                </section>
+              </div>
+
+              <div class="col-9-13" style="display:flex;flex-direction:column;gap:16px">
+                <section class="pane swap-card" id="swapCard">
+                  <div class="card-head">
+                    <h2>Trade</h2>
+                    <span class="badge badge-neutral" id="swapBadge">Bonding Curve</span>
                   </div>
-                  <p class="error-text" id="swapError" role="alert" hidden></p>
-                  <div id="swapWalletNote" class="hint" style="margin:0"></div>
-                  <button type="submit" class="button button-primary swap-submit" id="swapSubmit">Buy —</button>
-                  <div id="swapResult" class="result-box" hidden></div>
-                </form>
+                  <div class="tabs" role="group" aria-label="Trade side">
+                    <button type="button" class="buy" id="tabBuy" aria-pressed="true">Buy</button>
+                    <button type="button" class="sell" id="tabSell" aria-pressed="false">Sell</button>
+                  </div>
+                  <form id="swapForm" class="swap-box" novalidate>
+                    <div class="swap-field">
+                      <input id="swapAmount" inputmode="decimal" autocomplete="off" placeholder="0.0" aria-label="Amount to trade" />
+                      <span class="swap-suffix" id="swapSuffix">PQSOL</span>
+                    </div>
+                    <div class="quick-buy-row" id="quickBuyRow" aria-label="Quick buy amounts">
+                      <button type="button" class="quick-buy-chip" data-qbuy="1">1</button>
+                      <button type="button" class="quick-buy-chip" data-qbuy="10">10</button>
+                      <button type="button" class="quick-buy-chip" data-qbuy="50">50</button>
+                      <button type="button" class="quick-buy-chip" data-qbuy="100">100</button>
+                    </div>
+                    <div class="swap-balance">
+                      <span id="swapBalance">Balance: —</span>
+                      <button type="button" id="swapMax">Max</button>
+                    </div>
+                    <label class="field">Slippage tolerance
+                      <select id="slippageBps">
+                        <option value="50">0.5% (50 bps)</option>
+                        <option value="100" selected>1% (100 bps)</option>
+                        <option value="300">3% (300 bps)</option>
+                        <option value="500">5% (500 bps)</option>
+                        <option value="1000">10% (1000 bps)</option>
+                      </select>
+                    </label>
+                    <div class="quote-rows" id="quoteRows">
+                      <div class="quote-row"><span>You pay</span><b id="qPay">—</b></div>
+                      <div class="quote-row"><span>You receive</span><b id="qReceive">—</b></div>
+                      <div class="quote-row"><span>Trade fee</span><b id="qFee">—</b></div>
+                      <div class="quote-row"><span>Fee burned (80%)</span><b id="qBurn">—</b></div>
+                      <div class="quote-row"><span>Min received</span><b id="qMin">—</b></div>
+                    </div>
+                    <p class="error-text" id="swapError" role="alert" hidden></p>
+                    <div id="swapWalletNote" class="hint" style="margin:0"></div>
+                    <button type="submit" class="button button-primary swap-submit" id="swapSubmit">Buy —</button>
+                    <div id="swapResult" class="result-box" hidden></div>
+                  </form>
+                </section>
+
+                <section class="pane" id="holdersCard">
+                  <div class="card-head">
+                    <h2>Top holders</h2>
+                    <button type="button" class="button btn-sm" id="refreshHolders">↻</button>
+                  </div>
+                  <div class="holders-kpis">
+                    <div class="holders-kpi"><span>Curve</span><b id="hCurvePct">—</b></div>
+                    <div class="holders-kpi"><span>Dev</span><b id="hDevPct">—</b></div>
+                    <div class="holders-kpi"><span>Top 10</span><b id="hTop10Pct">—</b></div>
+                  </div>
+                  <div id="holdersWrap" class="holders-list"><div class="loading">Loading holders…</div></div>
+                </section>
+              </div>
+            </div>
+
+            <div class="wall is-part">
+              <section class="pane col-1-13" id="creatorToolsCard">
+                <details id="creatorToolsDetails" class="creator-tools-details">
+                  <summary>
+                    <span>Creator Tools (Fee Sharing &amp; Block-0 Sniper Tax)</span>
+                    <span class="badge badge-neutral">Tags 14, 15, 17</span>
+                  </summary>
+                  <p class="hint" style="margin:8px 0 0">On-chain creator administration signed natively with your connected PQSOL wallet via <span class="mono">/api/pump/build/:action</span>.</p>
+                  <div class="creator-tools-grid">
+                    <div class="ct-box">
+                      <h3>Fee Sharing (Tags 14 &amp; 15)</h3>
+                      <p class="hint" style="margin:0 0 8px">Up to 5 recipients. Shares must sum to 10,000 bps (100%).</p>
+                      <div id="ctShareRows"></div>
+                      <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+                        <button type="button" class="button btn-sm" id="ctAddShareBtn">+ Recipient</button>
+                        <span class="mono tiny muted" id="ctShareSum">Total: 10000 bps</span>
+                      </div>
+                      <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+                        <button type="button" class="button button-primary btn-sm" id="ctSetSharingBtn">Set Fee Sharing</button>
+                        <button type="button" class="button btn-sm" id="ctDistributeBtn">Distribute Fees</button>
+                      </div>
+                      <p class="error-text" id="ctShareError" role="alert" hidden style="margin-top:6px"></p>
+                      <div id="ctShareResult" class="result-box" hidden style="margin-top:8px"></div>
+                    </div>
+                    <div class="ct-box">
+                      <h3>Block-0 Sniper Tax (Tag 17)</h3>
+                      <p class="hint" style="margin:0 0 8px">Burn extra fees during early launch slots (0–5,000 bps, 0–10 slots).</p>
+                      <div class="ct-b0-grid">
+                        <label class="field">Extra burn (bps)
+                          <input id="ctBlock0Bps" type="number" min="0" max="5000" step="100" value="1000" />
+                        </label>
+                        <label class="field">Window (slots)
+                          <input id="ctBlock0Slots" type="number" min="0" max="10" step="1" value="5" />
+                        </label>
+                      </div>
+                      <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+                        <button type="button" class="comment-action-btn" data-ct-b0="0:0">Off</button>
+                        <button type="button" class="comment-action-btn" data-ct-b0="1000:5">10% · 5 slots</button>
+                        <button type="button" class="comment-action-btn" data-ct-b0="2500:5">25% · 5 slots</button>
+                      </div>
+                      <button type="button" class="button button-primary btn-sm" id="ctSetBlock0Btn" style="margin-top:10px">Configure Block-0 Tax</button>
+                      <p class="error-text" id="ctBlock0Error" role="alert" hidden style="margin-top:6px"></p>
+                      <div id="ctBlock0Result" class="result-box" hidden style="margin-top:8px"></div>
+                    </div>
+                  </div>
+                </details>
               </section>
             </div>
 

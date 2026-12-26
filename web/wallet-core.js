@@ -1666,6 +1666,44 @@
     return Edge.toBigIntInteger(value);
   }
 
+  async function signMessage(message) {
+    const active = getActive();
+    if (!active || !active.address) {
+      throw errorWith('Connect or create a PQSOL wallet first.', 'NO_WALLET');
+    }
+    const msgBytes =
+      typeof message === 'string' ? new TextEncoder().encode(message) : Edge.toUint8Array(message);
+    if (!msgBytes || !msgBytes.length) {
+      throw errorWith('Message to sign cannot be empty.', 'BAD_MESSAGE');
+    }
+    if (active.type === 'self' && isPqRecord(record)) {
+      await ensureUnlocked();
+      const pq = pqLib();
+      if (!unlockedPqKeypair) throw errorWith('Unlock the ML-DSA-44 wallet to sign.', 'LOCKED');
+      const sigBytes = pq.signMlDsa44(msgBytes, unlockedPqKeypair.secretKey);
+      return {
+        scheme: PQ_SCHEME,
+        signingScheme: PQ_SCHEME,
+        author: active.address,
+        signatureBase64: Edge.bytesToBase64(sigBytes),
+        publicKeyBase64: Edge.bytesToBase64(unlockedPqKeypair.publicKey),
+        bump: unlockedPqKeypair.bump,
+      };
+    }
+    if (active.type === 'self') {
+      const secret = await ensureUnlocked();
+      const seed = secret.slice(0, 32);
+      const sigBytes = await ed25519SignSeed(seed, msgBytes);
+      return {
+        scheme: 'ed25519',
+        signingScheme: 'ed25519',
+        author: active.address,
+        signatureBase64: Edge.bytesToBase64(sigBytes),
+      };
+    }
+    throw errorWith('Message signing requires an unlocked Lattice Wallet (ML-DSA-44 or Ed25519).', 'UNSUPPORTED_WALLET');
+  }
+
   /* ------------------------- exports ------------------------- */
   const EdgeWallet = {
     PASS_MIN,
@@ -1695,6 +1733,7 @@
     disconnectExternal,
     disconnectMainnet,
     ensureUnlocked,
+    signMessage,
     signAndSendEdgenet,
     signAndSendMainnet,
     waitForSignature,

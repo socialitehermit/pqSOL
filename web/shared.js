@@ -1544,23 +1544,74 @@
   ];
 
   function isRouteActive(href, path) {
-    if (href === '/markets') return path === '/markets' || path.startsWith('/coin/');
+    if (href === '/markets') return path === '/markets' || path === '/coin' || path.startsWith('/coin/');
     if (href === '/explorer') return path === '/explorer' || path.startsWith('/explorer/');
-    if (href === '/ecosystem') return path === '/ecosystem' || path === '/schedules' || path === '/names';
+    if (href === '/ecosystem') {
+      return (
+        path === '/ecosystem' ||
+        path === '/schedules' ||
+        path === '/names' ||
+        path === '/stake' ||
+        path === '/squads' ||
+        path === '/multisig'
+      );
+    }
     return path === href || path.startsWith(`${href}/`);
   }
 
+  const SUBDOMAIN_BRANDS = {
+    lattice: { name: 'Lattice Wallet', logo: '/assets/ecosystem/signet.svg?v=20261226k', home: '/wallet', accent: '#0A0D14' },
+    torus: { name: 'TorusBridge', logo: '/assets/ecosystem/span.svg?v=20261226k', home: '/bridge', accent: '#0044FF' },
+    locus: { name: 'LocusPad', logo: '/assets/ecosystem/flint.svg?v=20261226k', home: '/launchpad', accent: '#FF4D2E' },
+    basis: { name: 'BasisDEX', logo: '/assets/ecosystem/verge.svg?v=20261226k', home: '/markets', accent: '#0D9468' },
+    latch: { name: 'Latch', logo: '/assets/ecosystem/cadence.svg?v=20261226k', home: '/schedules', accent: '#6D28D9' },
+    stake: { name: 'StakePQ', logo: '/assets/ecosystem/staking.svg?v=20261226k', home: '/stake', accent: '#0891B2' },
+    squads: { name: 'PQ Squads', logo: '/assets/ecosystem/cadence.svg?v=20261226k', home: '/squads', accent: '#6366F1' },
+    pqns: { name: 'PQNS', logo: '/assets/ecosystem/names.svg?v=20261226k', home: '/names', accent: '#3B38F5' },
+    pqscan: { name: 'PQScan', logo: '/assets/ecosystem/edgescan.svg?v=20261226k', home: '/explorer', accent: '#2563EB' },
+    pqnode: { name: 'PQNode', logo: '/assets/ecosystem/edgenode.svg?v=20261226k', home: '/network', accent: '#D97706' },
+  };
+
+  function detectSubdomainApp() {
+    const host = (location.hostname || '').toLowerCase();
+    const m = host.match(/^([a-z0-9-]+)\.pqsol\.xyz$/);
+    if (!m) return null;
+    return SUBDOMAIN_BRANDS[m[1]] || null;
+  }
+
+  function applySubdomainFavicon(sub) {
+    if (!sub || !sub.logo) return;
+    let link = document.querySelector('link[rel="icon"]');
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'icon';
+      link.type = 'image/svg+xml';
+      document.head.appendChild(link);
+    }
+    link.href = sub.logo;
+  }
+
   function brandInner() {
+    const sub = detectSubdomainApp();
+    if (sub) {
+      return `<img class="brand-mark brand-mark-app" src="${sub.logo}" alt="" width="26" height="26" /><span class="brand-name">${escapeHtml(sub.name)}</span>`;
+    }
     return `<img class="brand-mark" src="/assets/edge-mark.svg" alt="" width="26" height="26" /><span class="brand-name">PQSOL</span>`;
   }
 
   function brandHtml() {
+    const sub = detectSubdomainApp();
+    if (sub) {
+      return `<div class="brand-cluster"><a class="brand" href="${sub.home}" aria-label="${escapeHtml(sub.name)}">${brandInner()}</a><a class="brand-parent-pill" href="https://pqsol.xyz" title="Back to PQSOL">PQSOL ↗</a></div>`;
+    }
     return `<a class="brand" href="/" aria-label="PQSOL home">${brandInner()}</a>`;
   }
 
   function initHeader() {
     const header = document.querySelector('header.wrap') || document.querySelector('header');
     if (!header) return;
+    const subApp = detectSubdomainApp();
+    if (subApp) applySubdomainFavicon(subApp);
     const path = currentPath();
     const navHtml = NAV_ITEMS.map((item) => {
       const active = isRouteActive(item.href, path);
@@ -1627,19 +1678,21 @@
   /* ------------------------------------------------------------------ */
 
   const FINDER_STATIC = [
-    { group: 'Apps', title: 'Markets', desc: 'Live bonding curves and locked AMM pools', href: '/markets', tag: 'App' },
-    { group: 'Apps', title: 'Launchpad', desc: 'Launch a fixed-supply token in native $PQSOL', href: '/launchpad', tag: 'App' },
-    { group: 'Apps', title: 'Bridge', desc: '1:1 Solana Mainnet SPL ↔ native PQSOL bridge', href: '/bridge', tag: 'App' },
-    { group: 'Apps', title: 'Cadence Schedules', desc: 'On-chain recurring transfers signed with ML-DSA-44', href: '/schedules', tag: 'App' },
-    { group: 'Apps', title: '.pq Names', desc: 'Human-readable post-quantum name registry', href: '/names', tag: 'App' },
-    { group: 'Apps', title: 'PQ Wallet', desc: 'Create or unlock an ML-DSA-44 self-custody wallet', href: '/wallet', tag: 'App' },
-    { group: 'Apps', title: 'PQScan Explorer', desc: 'Inspect blocks, accounts, and 0x82 V2 wire proofs', href: '/explorer', tag: 'App' },
-    { group: 'Apps', title: 'Ecosystem', desc: 'All live protocols and tools on PQSOL', href: '/ecosystem', tag: 'Directory' },
+    { group: 'Apps', title: 'BasisDEX · Markets', desc: 'Live bonding curves and locked AMM pools', href: '/markets', tag: 'DEX' },
+    { group: 'Apps', title: 'LocusPad · Launchpad', desc: 'Launch a fixed-supply token in native $PQSOL', href: '/launchpad', tag: 'Launch' },
+    { group: 'Apps', title: 'TorusBridge', desc: '1:1 Solana Mainnet SPL ↔ native PQSOL bridge', href: '/bridge', tag: 'Bridge' },
+    { group: 'Apps', title: 'Latch · Escrow', desc: 'Conditional & scheduled transfers signed with ML-DSA-44', href: '/schedules', tag: 'Escrow' },
+    { group: 'Apps', title: 'PQNS (.pq Names)', desc: 'Human-readable post-quantum name registry', href: '/names', tag: 'PQNS' },
+    { group: 'Apps', title: 'Lattice Wallet', desc: 'Create or unlock an ML-DSA-44 self-custody wallet', href: '/wallet', tag: 'Wallet' },
+    { group: 'Apps', title: 'StakePQ · Liquid & Native Staking', desc: 'stPQSOL liquid staking & 70% epoch fee loop delegation', href: '/stake', tag: 'Stake' },
+    { group: 'Apps', title: 'PQ Squads · Multisig v4', desc: 'Post-quantum M-of-N treasury multisig, spending limits & batches', href: '/squads', tag: 'Multisig' },
+    { group: 'Apps', title: 'PQScan Explorer', desc: 'Inspect blocks, accounts, and 0x82 V2 wire proofs', href: '/explorer', tag: 'Explorer' },
+    { group: 'Apps', title: 'Ecosystem', desc: 'All live post-quantum protocols on PQSOL', href: '/ecosystem', tag: 'Directory' },
     { group: 'Apps', title: 'Network Telemetry', desc: 'Live 200ms block times, validators, and MTU budget', href: '/network', tag: 'Status' },
     { group: 'Docs', title: 'Docs overview', desc: 'RPC endpoints, V2 wire format, and protocol specs', href: '/docs', tag: 'Docs' },
-    { group: 'Docs', title: 'Run a PQSOL node', desc: 'Join consensus with Agave 5 and Alpenglow', href: '/docs#node', tag: 'Docs' },
-    { group: 'Docs', title: 'Zero-dep pqsol.mjs starter', desc: 'Verify a live ML-DSA-44 block from your terminal', href: '/docs#sdk', tag: 'Docs' },
-    { group: 'Docs', title: 'Bridge transparency', desc: 'Vault PDAs, 2-of-2 signers, and replay protection', href: '/docs#bridge', tag: 'Docs' },
+    { group: 'Docs', title: 'PQNode · Run a validator', desc: 'Join consensus with Agave 5 and Alpenglow', href: '/docs#validators', tag: 'Docs' },
+    { group: 'Docs', title: 'Zero-dep pqsol.mjs starter', desc: 'Verify a live ML-DSA-44 block from your terminal', href: '/docs#starter', tag: 'Docs' },
+    { group: 'Docs', title: 'TorusBridge transparency', desc: 'Vault PDAs, 2-of-2 signers, and replay protection', href: '/docs#bridge', tag: 'Docs' },
   ];
 
   function initFinder() {
@@ -1698,7 +1751,7 @@
         out.push({
           group: 'Direct lookup',
           title: clean,
-          desc: 'Resolve or register in .pq Names',
+          desc: 'Resolve or register in PQNS',
           href: `/names?q=${encodeURIComponent(clean.replace(/\.pq$/, ''))}`,
           tag: '.pq',
         });
@@ -1850,7 +1903,7 @@
       <span class="pq-strip-slot">Next slot</span>
       <div class="pq-cube is-pending" data-strip-pending>
         <b>#—</b>
-        <span>Alpenglow 200ms</span>
+        <span>Finalizing</span>
         <span class="pq-strip-prog" aria-hidden="true"><i data-strip-bar></i></span>
       </div>
       <span class="pq-strip-meta" data-strip-clock>target 200ms</span>
@@ -1956,11 +2009,11 @@
         if (!entry.hasV2) {
           cube.animate(
             [
-              { backgroundColor: '#0044ff', color: '#ffffff', borderColor: '#0044ff' },
-              { backgroundColor: '#0044ff', color: '#ffffff', borderColor: '#0044ff', offset: 0.35 },
+              { backgroundColor: '#dce7ff', color: '#0b0e14', borderColor: '#0044ff' },
+              { backgroundColor: '#dce7ff', color: '#0b0e14', borderColor: '#0044ff', offset: 0.35 },
               { backgroundColor: '#f6f8ff', color: '#000000', borderColor: '#000000' },
             ],
-            { duration: SLIDE_MS + 140, easing: 'linear' },
+            { duration: SLIDE_MS + 140, easing: 'ease-out' },
           );
         }
       }
@@ -2088,8 +2141,8 @@
       <a href="/ecosystem">Ecosystem</a>
       <a href="/launchpad">Launchpad</a>
       <a href="/bridge">Bridge</a>
-      <a href="/names">.pq Names</a>
-      <a href="/schedules">Schedules</a>
+      <a href="/names">PQNS</a>
+      <a href="/schedules">Latch</a>
       <a href="/wallet">Wallet</a>
       <a href="/explorer">Explorer</a>
       <a href="/network">Network</a>
@@ -2321,6 +2374,8 @@
 
   function initAppBackdrop() {
     if (!hasDOM || !document.body) return;
+    // Standalone branded app sites use their own native product surfaces.
+    if (document.body.classList.contains('app-standalone')) return;
     const isApp = ONCHAIN_APP_CLASSES.some((cls) => document.body.classList.contains(cls));
     if (!isApp) return;
     document.body.classList.add('is-onchain-app');
@@ -2776,6 +2831,32 @@
     buildSwapTx,
     buildCreateMarketTx,
     buildSystemTransferTx,
+    buildTxFromApiInstructions: async (ixOrList, payer, options = {}) => {
+      const sdk = await loadSolanaWeb3();
+      const list = Array.isArray(ixOrList) ? ixOrList : [ixOrList];
+      const tx = new sdk.Transaction();
+      tx.feePayer = new sdk.PublicKey(payer);
+      tx.recentBlockhash = options.blockhash || (await latestBlockhash());
+      for (const item of list) {
+        if (!item) continue;
+        const meta = item.instruction && typeof item.instruction === 'object' ? item.instruction : item;
+        const dataBytes = meta.dataBase64
+          ? base64ToBytes(meta.dataBase64)
+          : toUint8Array(meta.data || new Uint8Array(0));
+        tx.add(
+          new sdk.TransactionInstruction({
+            programId: new sdk.PublicKey(meta.programId),
+            keys: (meta.keys || []).map((k) => ({
+              pubkey: new sdk.PublicKey(k.pubkey),
+              isSigner: Boolean(k.isSigner),
+              isWritable: Boolean(k.isWritable),
+            })),
+            data: dataBytes,
+          })
+        );
+      }
+      return tx;
+    },
     STAKE_PROGRAM_ID,
     STAKE_ACCOUNT_RENT_LAMPORTS,
     buildDelegateStakeTx,

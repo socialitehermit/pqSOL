@@ -3,246 +3,846 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Cadence · Scheduled $PQSOL Payments · PQSOL</title>
-    <meta name="description" content="Scheduled and conditional $PQSOL payments on PQSOL. Lock native $PQSOL in edge-escrow and release it when a date, slot, or recipient balance condition is met." />
+    <title>Latch · PQ Streamflow &amp; Conditional Escrow · PQSOL</title>
+    <meta name="description" content="Conditional $PQSOL escrows, linear/cliff vesting streams, batch payroll, permissionless auto-withdraw cranking, and Merkle token airdrops on PQSOL edge-escrow." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="PQSOL" />
-    <meta property="og:title" content="Cadence · Scheduled $PQSOL Payments · PQSOL" />
-    <meta property="og:description" content="Scheduled and conditional $PQSOL payments on PQSOL. Lock native $PQSOL in edge-escrow and release it when a date, slot, or recipient balance condition is met." />
+    <meta property="og:title" content="Latch · PQ Streamflow &amp; Conditional Escrow · PQSOL" />
+    <meta property="og:description" content="Conditional $PQSOL escrows, linear/cliff vesting streams, batch payroll, permissionless auto-withdraw cranking, and Merkle token airdrops on PQSOL edge-escrow." />
     <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
-    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css?v=20261226c" />
-    <script defer src="/shared.js?v=20261226c"></script>
+    <link rel="icon" href="/assets/ecosystem/cadence.svg?v=20261226k" type="image/svg+xml" />
+    <link rel="preload" href="/assets/fonts/heros-regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@400;500;600;700&display=swap" />
+    <link rel="stylesheet" href="/fonts.css?v=20261226l" />
+    <link rel="stylesheet" href="/style.css?v=20261226o" />
+    <link rel="stylesheet" href="/apps-redesign.css?v=20261226t" />
+    <style>
+      body.app-latch .sablier-nav button {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: #b4a5d1;
+        font: 500 14px/1.2 var(--font);
+        text-align: left;
+        cursor: pointer;
+        transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+      }
+      body.app-latch .sablier-nav button:hover,
+      body.app-latch .sablier-nav button.is-active {
+        background: rgba(183, 148, 255, 0.14);
+        color: #ffffff;
+      }
+      body.app-latch .sablier-nav button.is-active {
+        border-color: rgba(183, 148, 255, 0.28);
+        color: #d8c2ff;
+        font-weight: 600;
+      }
+      body.app-latch .nav-pill {
+        font: 600 11px/1 var(--mono);
+        padding: 3px 7px;
+        border-radius: 999px;
+        background: rgba(183, 148, 255, 0.12);
+        color: #c8afff;
+        border: 1px solid rgba(183, 148, 255, 0.22);
+      }
+      body.app-latch .sablier-nav-sep {
+        height: 1px;
+        background: #241942;
+        margin: 8px 4px;
+      }
+      body.app-latch .latch-tab[hidden] {
+        display: none !important;
+      }
+      body.app-latch .latch-flag-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+        gap: 8px;
+      }
+      body.app-latch .latch-flag-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 11px;
+        border-radius: 10px;
+        background: #140e26;
+        border: 1px solid #2c2052;
+        font-size: 13px;
+        color: #dfd4f7;
+        cursor: pointer;
+      }
+      body.app-latch .latch-flag-item input {
+        margin: 0;
+        accent-color: #b794ff;
+      }
+      body.app-latch .latch-flag-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      body.app-latch .latch-chip {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: #1f153b;
+        border: 1px solid #352761;
+        color: #cbb5ff;
+        font: 500 11px/1.2 var(--mono);
+      }
+      body.app-latch .latch-chip.is-bounty {
+        background: rgba(52, 211, 153, 0.14);
+        border-color: rgba(52, 211, 153, 0.34);
+        color: #6ee7b7;
+      }
+      body.app-latch .latch-chip.is-warn {
+        background: rgba(251, 191, 36, 0.14);
+        border-color: rgba(251, 191, 36, 0.34);
+        color: #fcd34d;
+      }
+      body.app-latch .latch-stream-card {
+        background: #140e26;
+        border: 1px solid #281d4a;
+        border-radius: 16px;
+        padding: 18px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      body.app-latch .latch-inline-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: #0e091c;
+        border: 1px solid #2d2052;
+      }
+      body.app-latch .latch-inline-bar input {
+        flex: 1 1 180px;
+        min-width: 140px;
+        height: 36px;
+        padding: 0 10px;
+      }
+      body.app-latch .latch-table-wrap {
+        overflow-x: auto;
+        border: 1px solid #281d4a;
+        border-radius: 12px;
+        background: #0e091c;
+      }
+      body.app-latch .latch-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+      body.app-latch .latch-table th,
+      body.app-latch .latch-table td {
+        padding: 10px 12px;
+        text-align: left;
+        border-bottom: 1px solid #20163b;
+        vertical-align: middle;
+      }
+      body.app-latch .latch-table th {
+        font: 600 11px/1.2 var(--mono);
+        text-transform: uppercase;
+        color: #9b8cb8;
+        background: #140e26;
+      }
+      body.app-latch .latch-table tr:last-child td {
+        border-bottom: 0;
+      }
+      body.app-latch .latch-progress {
+        height: 8px;
+        border-radius: 999px;
+        background: #221740;
+        overflow: hidden;
+      }
+      body.app-latch .latch-progress > span {
+        display: block;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #8b5cf6, #b794ff, #6ee7b7);
+        transition: width 0.35s ease;
+      }
+      body.app-latch .latch-subkpis {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 10px;
+        margin-bottom: 18px;
+      }
+      body.app-latch .latch-subkpi {
+        background: #140e26;
+        border: 1px solid #281d4a;
+        border-radius: 12px;
+        padding: 12px 14px;
+      }
+      body.app-latch .latch-subkpi span {
+        display: block;
+        font: 500 10.5px/1.2 var(--mono);
+        text-transform: uppercase;
+        color: #9b8cb8;
+      }
+      body.app-latch .latch-subkpi b {
+        display: block;
+        margin-top: 5px;
+        font: 700 17px/1.2 var(--mono);
+        color: #e8dcff;
+      }
+      body.app-latch .latch-grid-2 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+        gap: 16px;
+      }
+      body.app-latch .latch-card-list {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+        gap: 14px;
+      }
+      body.app-latch textarea.mono-csv {
+        font: 500 12.5px/1.55 var(--mono);
+        min-height: 132px;
+        width: 100%;
+        padding: 12px;
+        resize: vertical;
+      }
+      body.app-latch .field-row-3 {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+      }
+      body.app-latch .latch-spec-banner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 14px;
+        margin-bottom: 16px;
+        border-radius: 12px;
+        background: #140e26;
+        border: 1px solid #281d4a;
+        font-size: 12.5px;
+        color: #b4a5d1;
+      }
+      @media (max-width: 900px) {
+        body.app-latch .sablier-shell {
+          grid-template-columns: 1fr;
+        }
+        body.app-latch .sablier-sidebar {
+          border-right: 0;
+          border-bottom: 1px solid #241942;
+        }
+        body.app-latch .sablier-nav {
+          flex-direction: row;
+          flex-wrap: wrap;
+        }
+        body.app-latch .sablier-nav button {
+          width: auto;
+        }
+        body.app-latch .field-row-3 {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+    <script defer src="/shared.js?v=20261226w"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226c"></script>
-    <script defer src="/schedules.js?v=20261226c"></script>
+    <script defer src="/wallet-core.js?v=20261226w"></script>
+    <script defer src="/schedules.js?v=20261226w"></script>
   </head>
-  <body class="page-schedules">
+  <body class="page-schedules app-standalone app-product app-latch">
     <div class="site">
       <header class="wrap"></header>
       <div id="mintStrip" class="solc-strip"></div>
       <main class="page">
-        <div class="wrap inner">
-          <div class="page-head">
-            <div>
-              <h1>Cadence</h1>
-              <p class="lead">Scheduled and conditional $PQSOL payments. Lock native $PQSOL in <code>edge-escrow</code> and release it when a date, slot, or recipient balance condition is met. Claims are permissionless once every condition holds.</p>
-            </div>
-            <div class="head-actions">
-              <img src="/assets/ecosystem/cadence.svg" width="48" height="48" alt="Cadence emblem" />
-              <a class="button btn-sm" href="/docs#programs">Program docs</a>
-            </div>
-          </div>
-
-          <div class="split-layout">
-            <form id="scheduleForm" class="panel-card" novalidate>
-              <div class="card-head">
-                <h2>Create scheduled payment</h2>
-                <span class="badge badge-soft-mint">edge-escrow</span>
+        <!-- app.sablier.com — Persistent Dark Plum Left Sidebar + PQ Streamflow Dashboard -->
+        <div class="sablier-shell">
+          <aside class="sablier-sidebar" aria-label="Latch navigation">
+            <div class="sablier-brand">
+              <img src="/assets/ecosystem/cadence.svg?v=20261226k" width="34" height="34" alt="" />
+              <div>
+                <b>Latch</b>
+                <small>edge-escrow · V2</small>
               </div>
-              <div class="stack">
-                <label class="field">Recipient address<input id="schedRecipient" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address" /></label>
-                <div class="field-row">
-                  <label class="field">Amount
-                    <div class="input-wrap"><input id="schedAmount" inputmode="decimal" autocomplete="off" placeholder="0" /><span class="field-suffix">PQSOL</span></div>
-                  </label>
-                  <label class="field">Memo (optional)
-                    <input id="schedMemo" maxlength="55" autocomplete="off" placeholder="e.g. Q1 vesting" />
-                    <small id="memoBytes">0 / 55 bytes</small>
-                  </label>
-                </div>
+            </div>
+            <nav class="sablier-nav" id="latchNav" role="tablist" aria-label="Latch sections">
+              <button type="button" class="is-active" role="tab" aria-selected="true" data-tab="escrow">
+                <span>Conditional Escrow</span>
+                <span class="nav-pill" id="navEscrowCount">0</span>
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-tab="streams">
+                <span>Linear / Cliff Streams</span>
+                <span class="nav-pill" id="navStreamCount">0</span>
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-tab="payroll">
+                <span>Batch Payroll</span>
+                <span class="nav-pill">CSV</span>
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-tab="crank">
+                <span>Cranker Queue</span>
+                <span class="nav-pill" id="navCrankCount">0</span>
+              </button>
+              <button type="button" role="tab" aria-selected="false" data-tab="airdrops">
+                <span>Merkle Airdrops</span>
+                <span class="nav-pill" id="navAirdropCount">0</span>
+              </button>
+              <div class="sablier-nav-sep" role="separator"></div>
+              <a href="/docs/latch/overview">Protocol docs ↗</a>
+            </nav>
+            <div class="sablier-side-meta">
+              <b>1-signer ML-DSA-44</b>
+              Streams &amp; Merkle airdrops use PDAs so every create fits inside PQSOL's 4,928 B V2 limit.
+            </div>
+          </aside>
 
-                <div class="panel">
-                  <div class="label">Release conditions (choose 1–3)</div>
-                  <div class="stack mt">
-                    <div class="between">
-                      <label class="row"><input type="checkbox" id="condTimeEnabled" /><span>Date / time arrives</span></label>
-                      <span class="hint">Unlocks at a Unix timestamp</span>
+          <div class="sablier-main">
+            <div class="sablier-head">
+              <div>
+                <h1 id="latchHeading">Vesting &amp; Escrow Streams</h1>
+                <p id="latchSubheading">Lock native PQSOL inside conditional PDAs, linear/cliff vesting streams, batch payroll, and Merkle token airdrops.</p>
+              </div>
+              <button type="button" class="button button-primary" id="latchPrimaryCta" style="height:38px;padding:0 16px;display:inline-flex;align-items:center">+ New linear stream</button>
+            </div>
+
+            <div class="latch-spec-banner" id="streamSpecBanner">
+              <span><b>PQ Streamflow Spec</b> · <span id="streamSpecText">Loading /api/streams/spec…</span></span>
+              <span class="mono tiny" id="latchWalletBadge">Wallet: not connected</span>
+            </div>
+
+            <!-- ============ TAB 1: CONDITIONAL ESCROW (existing) ============ -->
+            <section class="latch-tab" id="tab-escrow" data-tab-panel="escrow" role="tabpanel">
+              <section class="sablier-kpis" aria-label="Latch schedule metrics">
+                <div class="sablier-kpi">
+                  <span>Total schedules</span>
+                  <b id="statTotal">—</b>
+                  <small>On-chain escrow PDAs</small>
+                </div>
+                <div class="sablier-kpi">
+                  <span>Locked PQSOL</span>
+                  <b id="statLockedEdge">—</b>
+                  <small>Held in escrow vaults</small>
+                </div>
+                <div class="sablier-kpi">
+                  <span>Ready to claim</span>
+                  <b id="statClaimable">—</b>
+                  <small>All conditions met</small>
+                </div>
+                <div class="sablier-kpi">
+                  <span>Settled</span>
+                  <b id="statSettled">—</b>
+                  <small>Claimed or cancelled</small>
+                </div>
+              </section>
+
+              <div class="app-body" style="padding:0">
+                <div class="split-layout">
+                  <form id="scheduleForm" class="panel-card" novalidate>
+                    <div class="card-head">
+                      <h2>Create scheduled payment</h2>
+                      <span class="badge badge-soft-mint">edge-escrow</span>
                     </div>
-                    <div class="field-row">
-                      <label class="field">Unlock date &amp; time<input type="datetime-local" id="schedUnlockTime" disabled /></label>
-                      <div class="field">Quick presets
-                        <div class="segmented mt" role="group" aria-label="Quick time presets">
-                          <button type="button" data-preset-minutes="1">+1 min</button>
-                          <button type="button" data-preset-minutes="60">+1 hour</button>
-                          <button type="button" data-preset-minutes="1440">+24 hours</button>
-                          <button type="button" data-preset-minutes="43200">+30 days</button>
+                    <div class="stack">
+                      <label class="field">Recipient address<input id="schedRecipient" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address" /></label>
+                      <div class="field-row">
+                        <label class="field">Amount
+                          <div class="input-wrap"><input id="schedAmount" inputmode="decimal" autocomplete="off" placeholder="0" /><span class="field-suffix">PQSOL</span></div>
+                        </label>
+                        <label class="field">Memo (optional)
+                          <input id="schedMemo" maxlength="55" autocomplete="off" placeholder="e.g. Q1 vesting" />
+                          <small id="memoBytes">0 / 55 bytes</small>
+                        </label>
+                      </div>
+
+                      <div class="panel">
+                        <div class="label">Release conditions (choose 1–3)</div>
+                        <div class="stack mt">
+                          <div class="between">
+                            <label class="row"><input type="checkbox" id="condTimeEnabled" /><span>Date / time arrives</span></label>
+                            <span class="hint">Unlocks at a Unix timestamp</span>
+                          </div>
+                          <div class="field-row">
+                            <label class="field">Unlock date &amp; time<input type="datetime-local" id="schedUnlockTime" disabled /></label>
+                            <div class="field">Quick presets
+                              <div class="segmented mt" role="group" aria-label="Quick time presets">
+                                <button type="button" data-preset-minutes="1">+1 min</button>
+                                <button type="button" data-preset-minutes="60">+1 hour</button>
+                                <button type="button" data-preset-minutes="1440">+24 hours</button>
+                                <button type="button" data-preset-minutes="43200">+30 days</button>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div class="between">
+                            <label class="row"><input type="checkbox" id="condSlotEnabled" /><span>Slot is reached</span></label>
+                            <span class="hint">Current slot <b id="schedCurrentSlot" data-slot-current class="mono">—</b></span>
+                          </div>
+                          <div class="field-row">
+                            <label class="field">Target slot<input type="number" id="schedUnlockSlot" min="1" step="1" placeholder="e.g. 5000" disabled /></label>
+                            <div class="field">Quick preset
+                              <button type="button" class="button btn-sm mt" id="slotPlus50">+50 slots (~10s)</button>
+                            </div>
+                          </div>
+
+                          <div class="between">
+                            <label class="row"><input type="checkbox" id="condBalanceEnabled" /><span>Recipient balance reaches</span></label>
+                            <span class="hint">Checked on-chain at claim time</span>
+                          </div>
+                          <label class="field">Minimum recipient balance
+                            <div class="input-wrap"><input id="schedMinBalance" inputmode="decimal" placeholder="e.g. 100" disabled /><span class="field-suffix">PQSOL</span></div>
+                          </label>
                         </div>
                       </div>
+
+                      <div class="panel">
+                        <div class="between">
+                          <div>
+                            <div class="label">Revocability</div>
+                            <p class="hint" id="revocableHint">Irrevocable. The recipient is paid once every condition holds.</p>
+                          </div>
+                          <div class="segmented" role="group" aria-label="Revocability">
+                            <button type="button" data-revocable="0" aria-pressed="true">Irrevocable</button>
+                            <button type="button" data-revocable="1" aria-pressed="false">Cancellable</button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="panel">
+                        <div class="between">
+                          <div>
+                            <div class="label">Signing wallet</div>
+                            <div id="schedWallet" class="mono tiny">No wallet connected. Create or connect one on the Wallet page.</div>
+                          </div>
+                          <a class="button btn-sm" href="/wallet">Manage wallet</a>
+                        </div>
+                      </div>
+
+                      <div class="panel">
+                        <div class="between">
+                          <h3>Live summary</h3>
+                          <span class="badge">Local preview</span>
+                        </div>
+                        <div class="facts">
+                          <div>Amount locked <b id="sumAmount">—</b></div>
+                          <div>Conditions <b id="sumConditions">No conditions selected</b></div>
+                          <div>Revocability <b id="sumRevocable">Irrevocable</b></div>
+                          <div>Schedule ID <b id="sumScheduleId" class="mono">—</b></div>
+                          <div>Escrow PDA <b id="sumEscrow">Connect wallet to preview</b></div>
+                          <div>Vault PDA <b id="sumVault">—</b></div>
+                        </div>
+                        <p class="hint">The escrow PDA is derived from your wallet, the schedule ID, and the <span class="mono">edge-escrow</span> program. Rent (~0.0022 $PQSOL) is paid by the sender when the escrow account is created.</p>
+                      </div>
+
+                      <ol class="settle-rail" id="schedSettleRail" aria-label="Schedule creation progress">
+                        <li class="settle-step" data-step="0"><div class="settle-step-top"><i class="settle-dot"></i><span>01</span></div><b>Build V2 tx</b><small>Derive PDAs</small></li>
+                        <li class="settle-step" data-step="1"><div class="settle-step-top"><i class="settle-dot"></i><span>02</span></div><b>Sign</b><small>Wallet approval</small></li>
+                        <li class="settle-step" data-step="2"><div class="settle-step-top"><i class="settle-dot"></i><span>03</span></div><b>Confirm L1</b><small>200 ms slot</small></li>
+                        <li class="settle-step" data-step="3"><div class="settle-step-top"><i class="settle-dot"></i><span>04</span></div><b>Active</b><small>Escrow live</small></li>
+                      </ol>
+
+                      <p class="error-text" id="scheduleError" role="alert" hidden></p>
+                      <div id="scheduleResult" class="result-box" hidden></div>
+                      <div class="actions">
+                        <button class="button button-primary full" type="submit" id="scheduleSubmit">Lock &amp; schedule $PQSOL</button>
+                      </div>
+                    </div>
+                  </form>
+
+                  <aside class="side-stack">
+                    <section class="panel-card">
+                      <div class="between">
+                        <p class="label">Live escrow vault</p>
+                        <span class="badge badge-soft-mint">On-chain</span>
+                      </div>
+                      <div class="balance-value" id="sideLockedEdge">—</div>
+                      <p class="pane-note">Native $PQSOL locked across all Latch schedules</p>
+                      <div class="facts">
+                        <div>Ready to claim <b id="sideClaimable">—</b></div>
+                        <div>Current slot <b id="liveSlot" class="mono">—</b></div>
+                        <div>Escrow program <b id="sideProgram">—</b></div>
+                        <div>PDA seeds <b>escrow / escrow-vault</b></div>
+                        <div>Claim policy <b>Permissionless when conditions hold</b></div>
+                      </div>
+                      <div class="actions">
+                        <button type="button" class="button btn-sm" id="refreshSide">Refresh</button>
+                        <a class="button btn-sm" href="/explorer/address/6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS">Explore program</a>
+                      </div>
+                    </section>
+                    <section class="panel-card">
+                      <div class="between"><h2>How Latch settles</h2></div>
+                      <p class="body">Each schedule is a 188-byte <code>EscrowAccount</code> PDA owned by <code>edge-escrow</code>. Locked lamports sit in a separate system-owned vault PDA, so the recorded amount stays exact.</p>
+                      <div class="facts">
+                        <div>Account discriminator <b class="mono">EDGESC01</b></div>
+                        <div>Conditions <b>Timestamp · Slot · Recipient balance</b></div>
+                        <div>Claim <b>Any signer can crank once all conditions hold</b></div>
+                        <div>Cancel <b>Sender only, before claim, if cancellable</b></div>
+                        <div>Signing <b>Ed25519 or ML-DSA-44 wallets</b></div>
+                      </div>
+                      <section class="hop-map" id="schedHopMap" aria-label="Latch execution path">
+                        <div class="hop-map-head">
+                          <strong>Execution lifecycle</strong>
+                          <span>4 on-chain hops</span>
+                        </div>
+                        <div class="hop-nodes" id="schedHopNodes" role="group" aria-label="Latch lifecycle hops">
+                          <button type="button" class="hop-node is-active" data-hop="0" aria-pressed="true"><span class="hop-node-step">01</span><b>PQ Wallet</b><small>ML-DSA-44 sign</small></button>
+                          <button type="button" class="hop-node" data-hop="1" aria-pressed="false"><span class="hop-node-step">02</span><b>Escrow PDA</b><small>Lock funds</small></button>
+                          <button type="button" class="hop-node" data-hop="2" aria-pressed="false"><span class="hop-node-step">03</span><b>Agave 5 Clock</b><small>Slot &amp; rules</small></button>
+                          <button type="button" class="hop-node" data-hop="3" aria-pressed="false"><span class="hop-node-step">04</span><b>Claim Release</b><small>Permissionless</small></button>
+                        </div>
+                        <div class="hop-detail" id="schedHopDetail" aria-live="polite"></div>
+                      </section>
+                    </section>
+                  </aside>
+                </div>
+
+                <div class="markets-toolbar mt-lg">
+                  <div class="segmented" id="schedFilters" role="group" aria-label="Filter schedules">
+                    <button type="button" data-filter="all" aria-pressed="true">All</button>
+                    <button type="button" data-filter="mine" aria-pressed="false">My schedules</button>
+                    <button type="button" data-filter="claimable" aria-pressed="false">Ready to claim</button>
+                    <button type="button" data-filter="locked" aria-pressed="false">Locked</button>
+                    <button type="button" data-filter="settled" aria-pressed="false">Settled</button>
+                  </div>
+                  <div class="row">
+                    <button type="button" class="button btn-sm" id="refreshSchedules">Refresh</button>
+                  </div>
+                </div>
+
+                <p class="error-text" id="directoryError" role="alert" hidden></p>
+                <div id="schedulesGrid" class="wall" aria-live="polite">
+                  <div class="loading">Loading on-chain schedules…</div>
+                </div>
+
+                <section class="explain-card mt-lg">
+                  <h2>Verify before you sign</h2>
+                  <p class="body">Schedules are created directly by your wallet with the <a href="/docs#programs"><code>edge-escrow</code></a> program <code>6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS</code>. Release conditions and the cancellability flag are written into the account at creation and cannot be changed afterward. If you choose Cancellable, only the sender can cancel, and only before the schedule is claimed.</p>
+                </section>
+              </div>
+            </section>
+
+            <!-- ============ TAB 2: LINEAR / CLIFF STREAMS (PQ Streamflow) ============ -->
+            <section class="latch-tab" id="tab-streams" data-tab-panel="streams" role="tabpanel" hidden>
+              <div class="latch-subkpis">
+                <div class="latch-subkpi"><span>My Streams</span><b id="stStatTotal">0</b></div>
+                <div class="latch-subkpi"><span>Active / Paused</span><b id="stStatActive">0</b></div>
+                <div class="latch-subkpi"><span>Withdrawable (Native)</span><b id="stStatWithdrawable">0 $PQSOL</b></div>
+                <div class="latch-subkpi"><span>Total Deposited (Native)</span><b id="stStatDeposited">0 $PQSOL</b></div>
+              </div>
+
+              <div class="split-layout">
+                <form id="streamForm" class="panel-card" novalidate>
+                  <div class="card-head">
+                    <h2>Create linear / cliff stream</h2>
+                    <span class="badge badge-soft-mint">PQSTRM01</span>
+                  </div>
+                  <div class="stack">
+                    <div class="field-row">
+                      <label class="field">Recipient address
+                        <input id="streamRecipient" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address" />
+                      </label>
+                      <label class="field">Stream name (optional)
+                        <input id="streamName" maxlength="64" autocomplete="off" placeholder="e.g. Core Team Vesting" />
+                        <small id="streamNameBytes">0 / 64 bytes</small>
+                      </label>
                     </div>
 
-                    <div class="between">
-                      <label class="row"><input type="checkbox" id="condSlotEnabled" /><span>Slot is reached</span></label>
-                      <span class="hint">Current slot <b id="schedCurrentSlot" data-slot-current class="mono">—</b></span>
-                    </div>
                     <div class="field-row">
-                      <label class="field">Target slot<input type="number" id="schedUnlockSlot" min="1" step="1" placeholder="e.g. 5000" disabled /></label>
-                      <div class="field">Quick preset
-                        <button type="button" class="button btn-sm mt" id="slotPlus50">+50 slots (~10s)</button>
+                      <label class="field">Asset mint (blank = native $PQSOL)
+                        <input id="streamMint" autocomplete="off" spellcheck="false" placeholder="11111111111111111111111111111111 (Native)" />
+                      </label>
+                      <label class="field">Token decimals
+                        <input id="streamDecimals" type="number" min="0" max="18" step="1" value="9" />
+                        <small>Use 9 for native $PQSOL (6 for standard SPL tokens).</small>
+                      </label>
+                    </div>
+
+                    <div class="field-row">
+                      <label class="field">Total deposit amount
+                        <input id="streamAmount" inputmode="decimal" autocomplete="off" placeholder="e.g. 100" />
+                      </label>
+                      <label class="field">Cliff unlock amount (optional)
+                        <input id="streamCliffAmount" inputmode="decimal" autocomplete="off" placeholder="0" />
+                      </label>
+                    </div>
+
+                    <div class="field-row">
+                      <label class="field">Start time (optional, defaults to now)
+                        <input id="streamStartTime" type="datetime-local" />
+                      </label>
+                      <label class="field">Cliff date &amp; time (optional)
+                        <input id="streamCliffTime" type="datetime-local" />
+                      </label>
+                    </div>
+
+                    <div class="field-row-3">
+                      <label class="field">Release interval
+                        <input id="streamPeriodValue" type="number" min="1" step="1" value="1" />
+                      </label>
+                      <label class="field">Interval unit
+                        <select id="streamPeriodUnit">
+                          <option value="1">Seconds</option>
+                          <option value="60" selected>Minutes</option>
+                          <option value="3600">Hours</option>
+                          <option value="86400">Days</option>
+                          <option value="604800">Weeks</option>
+                        </select>
+                      </label>
+                      <label class="field">Number of release periods
+                        <input id="streamPeriods" type="number" min="1" step="1" value="10" />
+                      </label>
+                    </div>
+
+                    <div class="panel">
+                      <div class="label" style="margin-bottom:8px">Stream permissions &amp; automation</div>
+                      <div class="latch-flag-grid">
+                        <label class="latch-flag-item"><input type="checkbox" id="flagCancelSender" checked /><span>Cancelable by sender</span></label>
+                        <label class="latch-flag-item"><input type="checkbox" id="flagCancelRecipient" /><span>Cancelable by recipient</span></label>
+                        <label class="latch-flag-item"><input type="checkbox" id="flagTransferSender" /><span>Transferable by sender</span></label>
+                        <label class="latch-flag-item"><input type="checkbox" id="flagTransferRecipient" /><span>Transferable by recipient</span></label>
+                        <label class="latch-flag-item"><input type="checkbox" id="flagPausable" checked /><span>Pausable by sender</span></label>
+                        <label class="latch-flag-item"><input type="checkbox" id="flagCanTopup" checked /><span>Allow top-ups</span></label>
+                        <label class="latch-flag-item"><input type="checkbox" id="flagAutoWithdraw" checked /><span>Auto-Withdraw Cranker (0.1% bounty)</span></label>
                       </div>
                     </div>
 
-                    <div class="between">
-                      <label class="row"><input type="checkbox" id="condBalanceEnabled" /><span>Recipient balance reaches</span></label>
-                      <span class="hint">Checked on-chain at claim time</span>
+                    <div class="panel">
+                      <div class="between"><h3>Stream preview</h3><span class="badge">1-signer V2</span></div>
+                      <div class="facts">
+                        <div>Period length <b id="stPrevPeriod">—</b></div>
+                        <div>Release per period <b id="stPrevPerPeriod">—</b></div>
+                        <div>Projected end <b id="stPrevEnd">—</b></div>
+                        <div>Flags bitmask <b id="stPrevFlags" class="mono">—</b></div>
+                      </div>
                     </div>
-                    <label class="field">Minimum recipient balance
-                      <div class="input-wrap"><input id="schedMinBalance" inputmode="decimal" placeholder="e.g. 100" disabled /><span class="field-suffix">PQSOL</span></div>
+
+                    <p class="error-text" id="streamFormError" role="alert" hidden></p>
+                    <div id="streamFormResult" class="result-box" hidden></div>
+                    <div class="actions">
+                      <button type="submit" class="button button-primary full" id="streamSubmit">Create vesting stream</button>
+                    </div>
+                  </div>
+                </form>
+
+                <aside class="side-stack">
+                  <section class="panel-card">
+                    <div class="card-head">
+                      <h2>Inspect stream PDA</h2>
+                      <span class="badge">Lookup</span>
+                    </div>
+                    <div class="stack">
+                      <label class="field">Stream PDA address
+                        <input id="lookupStreamPda" autocomplete="off" spellcheck="false" placeholder="Base58 stream PDA" />
+                      </label>
+                      <button type="button" class="button btn-sm" id="lookupStreamBtn">Fetch stream</button>
+                      <p class="error-text" id="lookupStreamError" role="alert" hidden></p>
+                      <div id="lookupStreamResult"></div>
+                    </div>
+                  </section>
+                  <section class="panel-card">
+                    <h2>Why 1-signer matters</h2>
+                    <p class="body">Upstream Streamflow requires two signatures (sender + metadata keypair = 7,468 B of ML-DSA-44 sigs, exceeding PQSOL's 4,928 B V2 limit). Latch derives <code>stream_pda</code> and <code>vault_pda</code> deterministically so every stream creation needs just 1 signature.</p>
+                    <div class="facts">
+                      <div>Discriminator <b class="mono">PQSTRM01 · 261 B</b></div>
+                      <div>Seeds <b class="mono">pq-stream / pq-stream-vault</b></div>
+                      <div>Max crank bounty <b>0.1% (cap 0.01 $PQSOL)</b></div>
+                    </div>
+                  </section>
+                </aside>
+              </div>
+
+              <div class="markets-toolbar mt-lg">
+                <div class="segmented" id="streamDirFilters" role="group" aria-label="Filter stream direction">
+                  <button type="button" data-dir="all" aria-pressed="true">All</button>
+                  <button type="button" data-dir="incoming" aria-pressed="false">Incoming</button>
+                  <button type="button" data-dir="outgoing" aria-pressed="false">Outgoing</button>
+                </div>
+                <button type="button" class="button btn-sm" id="refreshStreams">Refresh streams</button>
+              </div>
+              <p class="error-text" id="streamsError" role="alert" hidden></p>
+              <div id="myStreamsList" class="latch-card-list" aria-live="polite">
+                <div class="empty">Connect a wallet to load your linear / cliff streams.</div>
+              </div>
+            </section>
+
+            <!-- ============ TAB 3: BATCH PAYROLL ============ -->
+            <section class="latch-tab" id="tab-payroll" data-tab-panel="payroll" role="tabpanel" hidden>
+              <div class="panel-card">
+                <div class="card-head">
+                  <h2>Batch Payroll (CSV → Sequential Streams)</h2>
+                  <span class="badge badge-soft-mint">/api/streams/build/create</span>
+                </div>
+                <p class="body">Paste one payout per line as <code>recipient,amountPqsol</code> (optional third column <code>,streamName</code>). Each row builds and signs an individual 1-signer native <code>$PQSOL</code> stream transaction.</p>
+
+                <form id="payrollForm" class="stack mt" novalidate>
+                  <div class="field-row-3">
+                    <label class="field">Default stream name prefix
+                      <input id="payrollName" maxlength="48" value="Payroll" placeholder="e.g. Q1 Payroll" />
+                    </label>
+                    <label class="field">Start time (optional, defaults to now)
+                      <input id="payrollStart" type="datetime-local" />
+                    </label>
+                    <label class="field">Release periods
+                      <input id="payrollPeriods" type="number" min="1" step="1" value="4" />
                     </label>
                   </div>
-                </div>
+                  <div class="field-row">
+                    <label class="field">Release interval
+                      <input id="payrollPeriodValue" type="number" min="1" step="1" value="7" />
+                    </label>
+                    <label class="field">Interval unit
+                      <select id="payrollPeriodUnit">
+                        <option value="1">Seconds</option>
+                        <option value="60">Minutes</option>
+                        <option value="3600">Hours</option>
+                        <option value="86400" selected>Days</option>
+                        <option value="604800">Weeks</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="latch-flag-grid">
+                    <label class="latch-flag-item"><input type="checkbox" id="payrollCancelSender" checked /><span>Cancelable by sender</span></label>
+                    <label class="latch-flag-item"><input type="checkbox" id="payrollPausable" checked /><span>Pausable by sender</span></label>
+                    <label class="latch-flag-item"><input type="checkbox" id="payrollAutoWithdraw" checked /><span>Auto-Withdraw Cranker</span></label>
+                  </div>
 
-                <div class="panel">
+                  <label class="field">CSV recipients (<code>recipient,amountPqsol[,name]</code>)
+                    <textarea id="payrollCsv" class="mono-csv" placeholder="# recipient,amountPqsol,optionalName&#10;Address111111111111111111111111111111111111,25,Alice&#10;Address222222222222222222222222222222222222,40,Bob"></textarea>
+                  </label>
+
                   <div class="between">
-                    <div>
-                      <div class="label">Revocability</div>
-                      <p class="hint" id="revocableHint">Irrevocable. The recipient is paid once every condition holds.</p>
-                    </div>
-                    <div class="segmented" role="group" aria-label="Revocability">
-                      <button type="button" data-revocable="0" aria-pressed="true">Irrevocable</button>
-                      <button type="button" data-revocable="1" aria-pressed="false">Cancellable</button>
-                    </div>
+                    <span class="hint" id="payrollSummaryText">0 valid rows · 0 $PQSOL total</span>
+                    <button type="submit" class="button button-primary" id="payrollSubmit" style="height:40px;padding:0 20px">Create payroll streams sequentially</button>
                   </div>
-                </div>
+                  <p class="error-text" id="payrollError" role="alert" hidden></p>
+                </form>
 
-                <div class="panel">
-                  <div class="between">
-                    <div>
-                      <div class="label">Signing wallet</div>
-                      <div id="schedWallet" class="mono tiny">No wallet connected. Create or connect one on the Wallet page.</div>
-                    </div>
-                    <a class="button btn-sm" href="/wallet">Manage wallet</a>
-                  </div>
-                </div>
-
-                <div class="panel">
-                  <div class="between">
-                    <h3>Live summary</h3>
-                    <span class="badge">Local preview</span>
-                  </div>
-                  <div class="facts">
-                    <div>Amount locked <b id="sumAmount">—</b></div>
-                    <div>Conditions <b id="sumConditions">No conditions selected</b></div>
-                    <div>Revocability <b id="sumRevocable">Irrevocable</b></div>
-                    <div>Schedule ID <b id="sumScheduleId" class="mono">—</b></div>
-                    <div>Escrow PDA <b id="sumEscrow">Connect wallet to preview</b></div>
-                    <div>Vault PDA <b id="sumVault">—</b></div>
-                  </div>
-                  <p class="hint">The escrow PDA is derived from your wallet, the schedule ID, and the <span class="mono">edge-escrow</span> program. Rent (~0.0022 $PQSOL) is paid by the sender when the escrow account is created.</p>
-                </div>
-
-                <ol class="settle-rail" id="schedSettleRail" aria-label="Schedule creation progress">
-                  <li class="settle-step" data-step="0"><div class="settle-step-top"><i class="settle-dot"></i><span>01</span></div><b>Build V2 tx</b><small>Derive PDAs</small></li>
-                  <li class="settle-step" data-step="1"><div class="settle-step-top"><i class="settle-dot"></i><span>02</span></div><b>Sign</b><small>Wallet approval</small></li>
-                  <li class="settle-step" data-step="2"><div class="settle-step-top"><i class="settle-dot"></i><span>03</span></div><b>Confirm L1</b><small>200 ms slot</small></li>
-                  <li class="settle-step" data-step="3"><div class="settle-step-top"><i class="settle-dot"></i><span>04</span></div><b>Active</b><small>Escrow live</small></li>
-                </ol>
-
-                <p class="error-text" id="scheduleError" role="alert" hidden></p>
-                <div id="scheduleResult" class="result-box" hidden></div>
-                <div class="actions">
-                  <button class="button button-primary full" type="submit" id="scheduleSubmit">Lock &amp; schedule $PQSOL</button>
+                <div class="latch-table-wrap mt" id="payrollPreviewWrap">
+                  <table class="latch-table">
+                    <thead>
+                      <tr><th>#</th><th>Recipient</th><th>Name</th><th>Amount ($PQSOL)</th><th>Per Period</th><th>Status</th></tr>
+                    </thead>
+                    <tbody id="payrollPreviewBody">
+                      <tr><td colspan="6" class="hint">Paste CSV rows above to preview.</td></tr>
+                    </tbody>
+                  </table>
                 </div>
               </div>
-            </form>
+            </section>
 
-            <aside class="side-stack">
-              <section class="panel-card">
-                <div class="between">
-                  <p class="label">Live escrow vault</p>
-                  <span class="badge badge-soft-mint">On-chain</span>
-                </div>
-                <div class="balance-value" id="sideLockedEdge">—</div>
-                <p class="pane-note">Native $PQSOL locked across all Cadence schedules</p>
-                <div class="facts">
-                  <div>Ready to claim <b id="sideClaimable">—</b></div>
-                  <div>Current slot <b id="liveSlot" class="mono">—</b></div>
-                  <div>Escrow program <b id="sideProgram">—</b></div>
-                  <div>PDA seeds <b>escrow / escrow-vault</b></div>
-                  <div>Claim policy <b>Permissionless when conditions hold</b></div>
-                </div>
-                <div class="actions">
-                  <button type="button" class="button btn-sm" id="refreshSide">Refresh</button>
-                  <a class="button btn-sm" href="/explorer/address/6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS">Explore program</a>
-                </div>
-              </section>
-              <section class="panel-card">
-                <div class="between"><h2>How Cadence settles</h2></div>
-                <p class="body">Each schedule is a 188-byte <code>EscrowAccount</code> PDA owned by <code>edge-escrow</code>. Locked lamports sit in a separate system-owned vault PDA, so the recorded amount stays exact.</p>
-                <div class="facts">
-                  <div>Account discriminator <b class="mono">EDGESC01</b></div>
-                  <div>Conditions <b>Timestamp · Slot · Recipient balance</b></div>
-                  <div>Claim <b>Any signer can crank once all conditions hold</b></div>
-                  <div>Cancel <b>Sender only, before claim, if cancellable</b></div>
-                  <div>Signing <b>Ed25519 or ML-DSA-44 wallets</b></div>
-                </div>
-                <section class="hop-map" id="schedHopMap" aria-label="Cadence execution path">
-                  <div class="hop-map-head">
-                    <strong>Execution lifecycle</strong>
-                    <span>4 on-chain hops</span>
+            <!-- ============ TAB 4: CRANKER QUEUE ============ -->
+            <section class="latch-tab" id="tab-crank" data-tab-panel="crank" role="tabpanel" hidden>
+              <div class="latch-subkpis">
+                <div class="latch-subkpi"><span>Crankable Streams</span><b id="crankStatCount">0</b></div>
+                <div class="latch-subkpi"><span>Ready to Deliver</span><b id="crankStatVolume">0 $PQSOL</b></div>
+                <div class="latch-subkpi"><span>Est. Total Bounty</span><b id="crankStatBounty">0 $PQSOL</b></div>
+                <div class="latch-subkpi"><span>Fee Rule</span><b>0.1% · cap 0.01</b></div>
+              </div>
+
+              <div class="panel-card">
+                <div class="card-head">
+                  <div>
+                    <h2 style="margin:0">Permissionless Auto-Withdraw Cranker Queue</h2>
+                    <p class="hint" style="margin:4px 0 0">Anyone can crank an active stream with <code>FLAG_AUTO_WITHDRAW</code> set and earn 0.1% of the native payout (capped at 0.01 $PQSOL per crank).</p>
                   </div>
-                  <div class="hop-nodes" id="schedHopNodes" role="group" aria-label="Cadence lifecycle hops">
-                    <button type="button" class="hop-node is-active" data-hop="0" aria-pressed="true"><span class="hop-node-step">01</span><b>PQ Wallet</b><small>ML-DSA-44 sign</small></button>
-                    <button type="button" class="hop-node" data-hop="1" aria-pressed="false"><span class="hop-node-step">02</span><b>Escrow PDA</b><small>Lock funds</small></button>
-                    <button type="button" class="hop-node" data-hop="2" aria-pressed="false"><span class="hop-node-step">03</span><b>Agave 5 Clock</b><small>Slot &amp; rules</small></button>
-                    <button type="button" class="hop-node" data-hop="3" aria-pressed="false"><span class="hop-node-step">04</span><b>Claim Release</b><small>Permissionless</small></button>
+                  <button type="button" class="button btn-sm" id="refreshCrank">Refresh queue</button>
+                </div>
+                <p class="error-text" id="crankError" role="alert" hidden></p>
+                <div id="crankResult" class="result-box" hidden></div>
+                <div id="crankList" class="latch-card-list mt" aria-live="polite">
+                  <div class="loading">Loading crankable streams…</div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ============ TAB 5: MERKLE TOKEN AIRDROPS ============ -->
+            <section class="latch-tab" id="tab-airdrops" data-tab-panel="airdrops" role="tabpanel" hidden>
+              <div class="latch-grid-2">
+                <form id="airdropCreateForm" class="panel-card" novalidate>
+                  <div class="card-head">
+                    <h2>Create Merkle Airdrop</h2>
+                    <span class="badge badge-soft-mint">PQADRP01</span>
                   </div>
-                  <div class="hop-detail" id="schedHopDetail" aria-live="polite"></div>
-                </section>
-              </section>
-            </aside>
+                  <div class="stack">
+                    <div class="field-row">
+                      <label class="field">Asset mint (blank = native $PQSOL)
+                        <input id="airdropMint" autocomplete="off" spellcheck="false" placeholder="Native $PQSOL" />
+                      </label>
+                      <label class="field">Token decimals
+                        <input id="airdropDecimals" type="number" min="0" max="18" step="1" value="9" />
+                      </label>
+                    </div>
+                    <div class="field-row-3">
+                      <label class="field">Start time (optional)
+                        <input id="airdropStartTs" type="datetime-local" />
+                      </label>
+                      <label class="field">End time (optional)
+                        <input id="airdropEndTs" type="datetime-local" />
+                      </label>
+                      <label class="field">Clawback time (required)
+                        <input id="airdropClawbackTs" type="datetime-local" />
+                      </label>
+                    </div>
+                    <label class="field">Recipients CSV (<code>address,amount</code>)
+                      <textarea id="airdropCsv" class="mono-csv" placeholder="Address111111111111111111111111111111111111,10&#10;Address222222222222222222222222222222222222,25.5"></textarea>
+                    </label>
+                    <div class="actions tight">
+                      <button type="button" class="button btn-sm" id="buildAirdropTreeBtn">1. Build Merkle tree</button>
+                      <button type="submit" class="button button-primary" id="deployAirdropBtn" style="height:40px;padding:0 18px">2. Deploy airdrop on-chain</button>
+                    </div>
+                    <div id="airdropTreePreview" class="panel" hidden></div>
+                    <p class="error-text" id="airdropCreateError" role="alert" hidden></p>
+                    <div id="airdropCreateResult" class="result-box" hidden></div>
+                  </div>
+                </form>
+
+                <form id="airdropClaimForm" class="panel-card" novalidate>
+                  <div class="card-head">
+                    <h2>Check &amp; Claim Airdrop</h2>
+                    <span class="badge">Proof verifier</span>
+                  </div>
+                  <div class="stack">
+                    <label class="field">Distributor PDA
+                      <input id="claimDistributorPda" autocomplete="off" spellcheck="false" placeholder="Base58 distributor PDA" />
+                    </label>
+                    <label class="field">Claimant address (defaults to connected wallet)
+                      <input id="claimAddress" autocomplete="off" spellcheck="false" placeholder="Connected wallet address" />
+                    </label>
+                    <label class="field">Merkle proof tree JSON (auto-filled if created in this browser)
+                      <textarea id="claimProofJson" class="mono-csv" placeholder='Paste JSON from build-tree containing { "proofs": [{ "index": "0", "claimant": "...", "amount": "...", "proofHex": [...] }] }'></textarea>
+                    </label>
+                    <div class="actions tight">
+                      <button type="button" class="button btn-sm" id="checkAirdropBtn">Check eligibility</button>
+                      <button type="submit" class="button button-primary" id="claimAirdropBtn" style="height:40px;padding:0 18px" disabled>Claim airdrop</button>
+                    </div>
+                    <div id="claimEligibilityBox" class="panel" hidden></div>
+                    <p class="error-text" id="airdropClaimError" role="alert" hidden></p>
+                    <div id="airdropClaimResult" class="result-box" hidden></div>
+                  </div>
+                </form>
+              </div>
+
+              <div class="markets-toolbar mt-lg">
+                <h2 style="margin:0;font-size:18px">Live Merkle Airdrop Distributors</h2>
+                <button type="button" class="button btn-sm" id="refreshAirdrops">Refresh airdrops</button>
+              </div>
+              <p class="error-text" id="airdropsError" role="alert" hidden></p>
+              <div id="airdropsList" class="latch-card-list" aria-live="polite">
+                <div class="loading">Loading on-chain airdrops…</div>
+              </div>
+            </section>
           </div>
-
-          <section class="metrics-strip facts-wall mt-lg" aria-label="Cadence schedule metrics">
-            <div class="metric fact">
-              <p class="n" id="statTotal">—</p>
-              <p class="fact-label">Total schedules</p>
-              <p class="fact-sub">All on-chain escrow PDAs</p>
-            </div>
-            <div class="metric fact">
-              <p class="n" id="statLockedEdge">—</p>
-              <p class="fact-label">Locked $PQSOL</p>
-              <p class="fact-sub">Still held in escrow vaults</p>
-            </div>
-            <div class="metric fact">
-              <p class="n" id="statClaimable">—</p>
-              <p class="fact-label">Ready to claim</p>
-              <p class="fact-sub">All release conditions met</p>
-            </div>
-            <div class="metric fact">
-              <p class="n" id="statSettled">—</p>
-              <p class="fact-label">Settled</p>
-              <p class="fact-sub">Claimed or cancelled</p>
-            </div>
-          </section>
-
-          <div class="markets-toolbar">
-            <div class="segmented" id="schedFilters" role="group" aria-label="Filter schedules">
-              <button type="button" data-filter="all" aria-pressed="true">All</button>
-              <button type="button" data-filter="mine" aria-pressed="false">My schedules</button>
-              <button type="button" data-filter="claimable" aria-pressed="false">Ready to claim</button>
-              <button type="button" data-filter="locked" aria-pressed="false">Locked</button>
-              <button type="button" data-filter="settled" aria-pressed="false">Settled</button>
-            </div>
-            <div class="row">
-              <button type="button" class="button btn-sm" id="refreshSchedules">Refresh</button>
-            </div>
-          </div>
-
-          <p class="error-text" id="directoryError" role="alert" hidden></p>
-          <div id="schedulesGrid" class="wall" aria-live="polite">
-            <div class="loading">Loading on-chain schedules…</div>
-          </div>
-
-          <section class="explain-card">
-            <h2>Verify before you sign</h2>
-            <p class="body">Schedules are created directly by your wallet with the <a href="/docs#programs"><code>edge-escrow</code></a> program <code>6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS</code>. Release conditions and the cancellability flag are written into the account at creation and cannot be changed afterward. If you choose Cancellable, only the sender can cancel, and only before the schedule is claimed.</p>
-          </section>
         </div>
       </main>
       <footer class="wrap"></footer>

@@ -3,72 +3,350 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Markets · PQSOL</title>
-    <meta name="description" content="Native DEX and bonding-curve markets on PQSOL, priced and settled in $PQSOL." />
+    <title>BasisDEX · Native PQSOL Markets</title>
+    <meta name="description" content="Trade native PQSOL bonding-curve and graduated AMM markets on BasisDEX." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="PQSOL" />
-    <meta property="og:title" content="Markets · PQSOL" />
-    <meta property="og:description" content="Native DEX and bonding-curve markets on PQSOL, priced and settled in $PQSOL." />
+    <meta property="og:title" content="BasisDEX · Native PQSOL Markets" />
+    <meta property="og:description" content="Trade native PQSOL bonding-curve and graduated AMM markets on BasisDEX." />
     <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
-    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css?v=20261226c" />
-    <script defer src="/shared.js?v=20261226c"></script>
+    <link rel="icon" href="/assets/ecosystem/verge.svg?v=20261226k" type="image/svg+xml" />
+    <link rel="preload" href="/assets/fonts/heros-regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" />
+    <link rel="stylesheet" href="/fonts.css?v=20261226l" />
+    <link rel="stylesheet" href="/style.css?v=20261226o" />
+    <link rel="stylesheet" href="/apps-redesign.css?v=20261226t" />
+    <script defer src="/shared.js?v=20261226w"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226c"></script>
-    <script defer src="/markets.js?v=20261226c"></script>
+    <script defer src="/wallet-core.js?v=20261226w"></script>
+    <script defer src="/markets.js?v=20261226w"></script>
+    <style>
+      body.app-basis .callouts-bar {
+        background: #07110d;
+        border-bottom: 1px solid #162e24;
+        height: 36px;
+        display: flex;
+        align-items: center;
+        overflow: hidden;
+      }
+      body.app-basis .callouts-inner {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        width: 100%;
+        min-width: 0;
+      }
+      body.app-basis .callouts-live {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font: 700 10.5px/1 var(--mono);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: #4ef2b8;
+        padding-right: 12px;
+        border-right: 1px solid #183026;
+      }
+      body.app-basis .callouts-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: #4ef2b8;
+        box-shadow: 0 0 8px rgba(78, 242, 184, 0.8);
+      }
+      body.app-basis .callouts-dot.is-off {
+        background: #7f9e91;
+        box-shadow: none;
+      }
+      body.app-basis .callouts-scroll {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+      }
+      body.app-basis .callouts-track {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        white-space: nowrap;
+        animation: pqCalloutMarquee 36s linear infinite;
+      }
+      body.app-basis .callouts-scroll:hover .callouts-track {
+        animation-play-state: paused;
+      }
+      @keyframes pqCalloutMarquee {
+        0% { transform: translateX(0); }
+        100% { transform: translateX(-50%); }
+      }
+      body.app-basis .callout-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 9px;
+        background: #0b1611;
+        border: 1px solid #183026;
+        font: 500 11.5px/1 var(--mono);
+        color: #e8f5ef;
+        text-decoration: none;
+      }
+      body.app-basis .callout-chip:hover { border-color: #4ef2b8; color: #e8f5ef; }
+      body.app-basis .callout-tag {
+        font-weight: 700;
+        font-size: 10px;
+        letter-spacing: 0.04em;
+      }
+      body.app-basis .callout-tag.is-buy,
+      body.app-basis .callout-tag.is-graduated { color: #4ef2b8; }
+      body.app-basis .callout-tag.is-sell { color: #f87171; }
+      body.app-basis .callout-tag.is-whale,
+      body.app-basis .callout-tag.is-koth { color: #fbbf24; }
+      body.app-basis .callout-tag.is-launch,
+      body.app-basis .callout-tag.is-comment { color: #60a5fa; }
+      body.app-basis .koth-banner {
+        margin-bottom: 18px;
+        padding: 16px 20px;
+        background: linear-gradient(120deg, #0d1e17 0%, #091410 60%, #151e10 100%);
+        border: 1px solid rgba(251, 191, 36, 0.34);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      body.app-basis .koth-left {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        min-width: 0;
+        flex: 1;
+      }
+      body.app-basis .koth-crown {
+        width: 46px;
+        height: 46px;
+        border: 1px solid rgba(251, 191, 36, 0.5);
+        background: rgba(251, 191, 36, 0.1);
+        display: grid;
+        place-items: center;
+        font-size: 20px;
+        color: #fbbf24;
+        flex: none;
+        overflow: hidden;
+      }
+      body.app-basis .koth-crown img { width: 100%; height: 100%; object-fit: cover; }
+      body.app-basis .koth-info { min-width: 0; }
+      body.app-basis .koth-eyebrow {
+        font: 700 10.5px/1 var(--mono);
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #fbbf24;
+      }
+      body.app-basis .koth-title {
+        margin: 4px 0 2px;
+        font-size: 18px;
+        font-weight: 700;
+        color: #e8f5ef;
+      }
+      body.app-basis .koth-meta {
+        font: 500 12px/1.3 var(--mono);
+        color: #7f9e91;
+      }
+      body.app-basis .koth-progress-box {
+        flex: 1;
+        min-width: 220px;
+        max-width: 340px;
+      }
+      body.app-basis .koth-bar {
+        position: relative;
+        height: 8px;
+        background: #12241c;
+        border: 1px solid #183026;
+        margin: 6px 0;
+        overflow: hidden;
+      }
+      body.app-basis .koth-bar > span {
+        display: block;
+        height: 100%;
+        background: linear-gradient(90deg, #fbbf24, #4ef2b8);
+      }
+      body.app-basis .koth-bar-mark {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 50%;
+        width: 1px;
+        background: rgba(251, 191, 36, 0.7);
+      }
+      body.app-basis .dex-section {
+        margin-top: 24px;
+        padding: 20px;
+        background: #0b1611;
+        border: 1px solid #183026;
+      }
+      body.app-basis .dex-section-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+      body.app-basis .dex-section-head h2 {
+        margin: 0;
+        font-size: 18px;
+        color: #e8f5ef;
+      }
+      body.app-basis .dex-pools-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+        gap: 18px;
+      }
+      @media (max-width: 960px) {
+        body.app-basis .dex-pools-grid { grid-template-columns: 1fr; }
+      }
+      body.app-basis .mh-box {
+        padding: 16px;
+        background: #091410;
+        border: 1px solid #183026;
+      }
+      body.app-basis .mh-box h3 {
+        margin: 0 0 12px;
+        font-size: 14.5px;
+        color: #e8f5ef;
+      }
+      body.app-basis .mh-row {
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
+        gap: 8px;
+        align-items: end;
+      }
+      body.app-basis .mh-field {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        font-size: 11.5px;
+        color: #7f9e91;
+      }
+      body.app-basis .mh-field select,
+      body.app-basis .mh-field input {
+        width: 100%;
+        padding: 8px 10px;
+      }
+      body.app-basis .mh-quote-out {
+        margin-top: 12px;
+        padding: 12px;
+        background: #0b1611;
+        border: 1px solid #183026;
+        font: 500 12.5px/1.6 var(--mono);
+        color: #e8f5ef;
+      }
+      body.app-basis .mh-quote-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      body.app-basis .mh-quote-row span { color: #7f9e91; }
+      body.app-basis .dex-pools-table {
+        width: 100%;
+        border-collapse: collapse;
+        font: 500 12px/1.4 var(--mono);
+      }
+      body.app-basis .dex-pools-table th,
+      body.app-basis .dex-pools-table td {
+        padding: 9px 10px;
+        border-bottom: 1px solid #162e24;
+        text-align: left;
+      }
+      body.app-basis .dex-pools-table th {
+        color: #7f9e91;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      body.app-basis .dex-pools-table .num { text-align: right; }
+    </style>
   </head>
-  <body class="page-markets">
+  <body class="page-markets app-standalone app-product app-basis">
     <div class="site">
       <header class="wrap"></header>
       <div id="mintStrip" class="solc-strip"></div>
       <main class="page">
-        <div class="wrap inner">
-          <div class="page-head">
-            <div>
-              <h1>Markets</h1>
-              <p class="lead">Buy and sell with native <a href="/bridge">$PQSOL</a>. Open a market to see its price, market cap, progress toward graduation and latest trades.</p>
+        <!-- Hyperliquid / DexScreener dark terminal live ticker ribbon (zero marketing hero) -->
+        <section class="dex-ribbon" aria-label="BasisDEX live market ribbon">
+          <div class="wrap dex-ribbon-inner">
+            <div class="dex-ribbon-left">
+              <div class="dex-title-group">
+                <img src="/assets/ecosystem/verge.svg?v=20261226k" width="30" height="30" alt="" />
+                <div>
+                  <h1>BasisDEX Markets</h1>
+                  <span>NATIVE PQSOL AMM · 0% WRAPPED SOL</span>
+                </div>
+              </div>
+              <div class="dex-kpis" aria-label="Market metrics">
+                <div class="dex-kpi"><span>Markets</span><b id="mktCount">—</b></div>
+                <div class="dex-kpi"><span>Total Volume</span><b id="mktVolume">—</b></div>
+                <div class="dex-kpi is-mint"><span>Fees Burned</span><b id="mktBurned">—</b></div>
+                <div class="dex-kpi"><span>Swap Fee</span><b id="mktFee">—</b><span id="mktBurnShare" hidden>80% burned</span></div>
+              </div>
             </div>
-            <div class="head-actions">
-              <a class="button button-primary" href="/launchpad">Launch a token</a>
+            <div class="dex-ribbon-actions">
+              <a class="dex-ghost" href="/network#fees">Burn sink ↗</a>
+              <a class="dex-ghost" href="/docs/basisdex/overview">Docs</a>
+              <a class="dex-cta" href="/launchpad">+ Launch token</a>
             </div>
           </div>
+        </section>
 
-          <section class="metrics-strip facts-wall" aria-label="Market metrics">
-            <div class="metric fact">
-              <p class="n" id="mktCount">—</p>
-              <p class="fact-label">Markets</p>
-              <p class="fact-sub">Native bonding curves &amp; AMM</p>
+        <!-- Real-time Callouts Ticker (/api/pump/callouts + /ws/pump) -->
+        <div class="callouts-bar" aria-label="Live trading callouts">
+          <div class="wrap callouts-inner">
+            <span class="callouts-live"><span class="callouts-dot is-off" id="calloutsDot"></span><span id="calloutsStatus">Connecting</span></span>
+            <div class="callouts-scroll" id="calloutsTicker">
+              <div class="callouts-track" id="calloutsTrack">
+                <span class="callout-chip">Waiting for live trades…</span>
+              </div>
             </div>
-            <div class="metric fact">
-              <p class="n" id="mktVolume">—</p>
-              <p class="fact-label">Total volume</p>
-              <p class="fact-sub">All-time native $PQSOL volume</p>
+          </div>
+        </div>
+
+        <div class="wrap inner app-body">
+          <!-- King of the Hill Spotlight Banner -->
+          <section class="koth-banner" id="kothBanner" hidden aria-label="King of the Hill">
+            <div class="koth-left">
+              <div class="koth-crown" id="kothArt">♛</div>
+              <div class="koth-info">
+                <div class="koth-eyebrow">♛ King of the Hill</div>
+                <div class="koth-title" id="kothName">—</div>
+                <div class="koth-meta" id="kothMeta">—</div>
+              </div>
             </div>
-            <div class="metric fact">
-              <p class="n" id="mktBurned">—</p>
-              <p class="fact-label">Fees burned</p>
-              <p class="fact-sub"><a href="/network#fees">Inspect the burn sink</a></p>
+            <div class="koth-progress-box">
+              <div class="progress-meta"><span id="kothProgLeft">0 PQSOL</span><span id="kothProgRight">250k KOTH · 500k AMM</span></div>
+              <div class="koth-bar"><span id="kothBarFill" style="width:0%"></span><i class="koth-bar-mark" title="250k PQSOL KOTH threshold"></i></div>
+              <div class="progress-meta"><span id="kothPctLabel">0% to graduation</span><span id="kothTradesLabel">0 trades</span></div>
             </div>
-            <div class="metric fact">
-              <p class="n" id="mktFee">—</p>
-              <p class="fact-label">Trade fee</p>
-              <p class="fact-sub" id="mktBurnShare">80% of fees burned</p>
-            </div>
+            <a class="dex-cta" id="kothTradeLink" href="/markets">Trade now →</a>
           </section>
 
-          <div class="markets-toolbar">
+          <div class="markets-toolbar basis-toolbar">
             <div class="segmented" role="group" aria-label="Filter markets">
               <button type="button" data-filter="all" aria-pressed="true">All</button>
-              <button type="button" data-filter="curve" aria-pressed="false">Bonding Curve</button>
-              <button type="button" data-filter="graduated" aria-pressed="false">Graduated AMM</button>
+              <button type="button" data-filter="trending" aria-pressed="false">Trending</button>
+              <button type="button" data-filter="koth" aria-pressed="false">KOTH</button>
+              <button type="button" data-filter="graduating" aria-pressed="false">Graduating</button>
+              <button type="button" data-filter="graduated" aria-pressed="false">Graduated</button>
+              <button type="button" data-filter="new" aria-pressed="false">New</button>
             </div>
             <div class="row">
-              <input id="marketSearch" type="search" placeholder="Search name, symbol or mint" aria-label="Search markets" autocomplete="off" />
+              <input id="marketSearch" type="search" placeholder="Filter by token name, ticker or mint…" aria-label="Search markets" autocomplete="off" />
               <select id="marketSort" aria-label="Sort markets">
                 <option value="volume">Sort: Volume</option>
                 <option value="mcap">Sort: Market Cap</option>
@@ -82,10 +360,45 @@
           <div id="marketsGrid" class="markets-grid">
             <div class="loading">Loading markets…</div>
           </div>
+
+          <section class="dex-section" aria-label="PumpSwap AMM pools and multi-hop quote">
+            <div class="dex-section-head">
+              <div>
+                <h2>PumpSwap AMM Pools &amp; Multi-Hop Router</h2>
+                <span class="tiny muted">Native Token A → PQSOL → Token B routing across bonding curves &amp; PumpSwap pools (Tag 12)</span>
+              </div>
+              <button type="button" class="button btn-sm" id="refreshPoolsBtn">Refresh pools</button>
+            </div>
+            <div class="dex-pools-grid">
+              <div id="ammPoolsWrap" style="overflow-x:auto">
+                <div class="loading">Loading AMM pools…</div>
+              </div>
+              <div class="mh-box">
+                <h3>Multi-Hop Quote (Token A → PQSOL → Token B)</h3>
+                <form id="multiHopForm" novalidate>
+                  <div class="mh-row">
+                    <label class="mh-field">Token A
+                      <select id="mhMintA"><option value="">Select token…</option></select>
+                    </label>
+                    <button type="button" class="button btn-sm" id="mhFlipBtn" title="Swap direction" style="margin-bottom:1px">⇄</button>
+                    <label class="mh-field">Token B
+                      <select id="mhMintB"><option value="">Select token…</option></select>
+                    </label>
+                  </div>
+                  <label class="mh-field" style="margin-top:10px">Amount In (Token A, 6 decimals)
+                    <input id="mhAmount" inputmode="decimal" autocomplete="off" placeholder="1000" value="1000" />
+                  </label>
+                  <button type="submit" class="button button-primary btn-sm" id="mhSubmit" style="width:100%;margin-top:10px">Get Multi-Hop Quote</button>
+                  <p class="error-text" id="mhError" role="alert" hidden style="margin-top:8px"></p>
+                  <div class="mh-quote-out" id="mhResult" hidden></div>
+                </form>
+              </div>
+            </div>
+          </section>
+
           <section class="explain-card">
-            <h2>What changes at graduation?</h2>
-            <p class="body">Each token starts with a fixed supply of 1 billion on a constant-product bonding curve. At 500,000 $PQSOL in real reserves, the same market becomes a locked AMM pool. You keep your tokens and trade on the same page. The creator can’t withdraw the liquidity.</p>
-            <p class="body">The 1% swap fee routes 80% to the unwithdrawable <a href="/network#fees">BurnSink PDA</a> and 20% to <a href="/network#programs">Protocol Treasury</a>.</p>
+            <h2>How graduation works</h2>
+            <p class="body">Every token opens on a 1B fixed-supply bonding curve. At 500,000 PQSOL in real reserves, the same pool graduates automatically into permanently locked AMM liquidity. No migration step, and creators cannot withdraw liquidity. The 1% trade fee splits 80% to <a href="/network#fees">BurnSink</a> and 20% to <a href="/network#programs">Protocol Treasury</a>.</p>
           </section>
         </div>
       </main>

@@ -3,112 +3,363 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Wallet · PQSOL</title>
+    <title>Lattice Wallet · PQSOL</title>
     <meta name="description" content="Self-custody PQSOL wallet: encrypted browser keypair, Wallet Standard Phantom/Solflare support, native $PQSOL balance, SPL tokens, and sends." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="PQSOL" />
-    <meta property="og:title" content="Wallet · PQSOL" />
+    <meta property="og:title" content="Lattice Wallet · PQSOL" />
     <meta property="og:description" content="Self-custody PQSOL wallet: encrypted browser keypair, Wallet Standard Phantom/Solflare support, native $PQSOL balance, SPL tokens, and sends." />
     <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
-    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css?v=20261226c" />
-    <script defer src="/shared.js?v=20261226c"></script>
+    <link rel="icon" href="/assets/ecosystem/signet.svg?v=20261226k" type="image/svg+xml" />
+    <link rel="preload" href="/assets/fonts/heros-regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" />
+    <link rel="stylesheet" href="/fonts.css?v=20261226l" />
+    <link rel="stylesheet" href="/style.css?v=20261226o" />
+    <link rel="stylesheet" href="/apps-redesign.css?v=20261226t" />
+    <script defer src="/shared.js?v=20261226l"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226c"></script>
-    <script defer src="/pq-lab.js?v=20261226c"></script>
-    <script defer src="/wallet.js?v=20261226c"></script>
+    <script defer src="/wallet-core.js?v=20261226l"></script>
+    <script defer src="/pq-lab.js?v=20261226l"></script>
+    <script defer src="/wallet.js?v=20261226w"></script>
+    <style>
+      /* Ensure active wallet columns show under .phantom-wrap (matches .cw.is-active rule) */
+      body.app-lattice .phantom-wrap.is-active #selfSection.cw-columns {
+        display: grid;
+      }
+
+      /* Scoped Phantom-style cards for Unified Portfolio, Pre-Sign Simulator, and window.pqsol SDK */
+      body.app-lattice .pw-card {
+        background: #ffffff;
+        border: 1px solid #e6e4f2;
+        border-radius: 24px;
+        box-shadow: 0 12px 32px -22px rgba(28, 24, 41, 0.14);
+        padding: clamp(20px, 2.4vw, 28px);
+        min-width: 0;
+      }
+      body.app-lattice .pw-card-span {
+        grid-column: 1 / -1;
+      }
+      body.app-lattice .pw-section-gap {
+        margin-top: 28px;
+      }
+      body.app-lattice .pw-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 16px;
+      }
+      body.app-lattice .pw-head h2 {
+        margin: 0;
+        font: 700 20px/1.2 var(--font);
+        letter-spacing: -0.02em;
+        color: #1c1829;
+      }
+      body.app-lattice .pw-head p {
+        margin: 5px 0 0;
+        font: 500 13px/1.5 var(--font);
+        color: #6b6582;
+        max-width: 64ch;
+      }
+      body.app-lattice .pw-kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+      }
+      body.app-lattice .pw-kpi {
+        background: #f8f7fc;
+        border: 1px solid #e6e4f2;
+        border-radius: 16px;
+        padding: 14px 16px;
+        min-width: 0;
+      }
+      body.app-lattice .pw-kpi span {
+        display: block;
+        font: 600 11px/1.2 var(--mono);
+        text-transform: uppercase;
+        color: #6b6582;
+      }
+      body.app-lattice .pw-kpi b {
+        display: block;
+        margin-top: 7px;
+        font: 700 18px/1.2 var(--font);
+        color: #1c1829;
+        overflow-wrap: anywhere;
+      }
+      body.app-lattice .pw-kpi small {
+        display: block;
+        margin-top: 5px;
+        font: 500 12px/1.3 var(--font);
+        color: #6b6582;
+      }
+      body.app-lattice .pw-kpi a {
+        color: #5b3fd9;
+        text-decoration: none;
+        font-weight: 600;
+      }
+      body.app-lattice .pw-kpi a:hover {
+        text-decoration: underline;
+      }
+      body.app-lattice .pw-token-strip {
+        margin-top: 14px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      body.app-lattice .pw-token-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 12px;
+        border-radius: 999px;
+        background: #f8f7fc;
+        border: 1px solid #e2e0ee;
+        font: 600 12.5px/1.2 var(--mono);
+        color: #1c1829;
+      }
+      body.app-lattice .pw-token-chip.is-stpq {
+        background: #ecfeff;
+        border-color: #67e8f9;
+        color: #0e7490;
+      }
+      body.app-lattice .pw-meta-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-top: 14px;
+        padding-top: 12px;
+        border-top: 1px solid #eceaf5;
+        font: 500 12.5px/1.4 var(--font);
+        color: #6b6582;
+      }
+      body.app-lattice .pw-sim-metrics {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+        margin: 14px 0;
+      }
+      body.app-lattice .pw-sim-warnings {
+        margin: 12px 0;
+        padding: 12px 14px;
+        border-radius: 14px;
+        background: #fffbeb;
+        border: 1px solid #fde68a;
+        color: #92400e;
+        font: 500 13px/1.45 var(--font);
+      }
+      body.app-lattice .pw-sim-warnings.is-clean {
+        background: #ecfdf5;
+        border-color: #a7f3d0;
+        color: #065f46;
+      }
+      body.app-lattice .pw-sim-warnings ul {
+        margin: 6px 0 0;
+        padding-left: 18px;
+      }
+      body.app-lattice .pw-delta-pos {
+        color: #047857;
+        font-weight: 700;
+      }
+      body.app-lattice .pw-delta-neg {
+        color: #b91c1c;
+        font-weight: 700;
+      }
+      body.app-lattice .pw-prog-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      body.app-lattice .pw-prog-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: #f8f7fc;
+        border: 1px solid #e6e4f2;
+        font-size: 13px;
+      }
+      body.app-lattice .pw-code-box {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 12px 14px;
+        border-radius: 14px;
+        background: #100e1a;
+        color: #ede9fe;
+        font: 500 12.5px/1.5 var(--mono);
+        overflow-x: auto;
+      }
+      body.app-lattice .pw-code-box code {
+        white-space: pre;
+        color: inherit;
+        background: transparent;
+        padding: 0;
+      }
+      body.app-lattice .pw-code-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        margin-bottom: 16px;
+      }
+      body.app-lattice .pw-logs {
+        margin-top: 12px;
+        background: #f8f7fc;
+        border: 1px solid #e6e4f2;
+        border-radius: 14px;
+        padding: 10px 14px;
+      }
+      body.app-lattice .pw-logs summary {
+        cursor: pointer;
+        font: 600 13px/1.2 var(--font);
+        color: #1c1829;
+      }
+      body.app-lattice .pw-logs pre {
+        margin: 10px 0 0;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: #100e1a;
+        color: #e2e8f0;
+        font: 500 11.5px/1.5 var(--mono);
+        overflow-x: auto;
+        max-height: 220px;
+      }
+      body.app-lattice .pw-hd-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      @media (max-width: 820px) {
+        body.app-lattice .pw-kpi-grid,
+        body.app-lattice .pw-sim-metrics {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        body.app-lattice .pw-hd-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+      @media (max-width: 520px) {
+        body.app-lattice .pw-kpi-grid,
+        body.app-lattice .pw-sim-metrics {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
   </head>
-  <body class="page-wallet">
+  <body class="page-wallet app-standalone app-product app-lattice">
     <div class="site">
       <header class="wrap"></header>
       <div id="mintStrip" class="solc-strip"></div>
       <main class="page">
-        <div class="wrap cw">
+        <!-- phantom.com — Airy centered companion layout, generous whitespace, rounded obsidian vault preview -->
+        <div class="phantom-wrap">
           <div id="walletAlert" class="alert" role="status" hidden></div>
 
           <!-- Logged-out / start state -->
-          <section id="selfEmpty" class="cw-start">
-            <div class="cw-start-copy">
-              <h1>Wallet</h1>
-              <p>Manage native $PQSOL and SPL tokens, <a href="/bridge">bridge from Mainnet</a> or <a href="/markets">trade on PQSOL</a>. Create a wallet here or sign with Wallet Standard. Phantom and Solflare also work on the Mainnet side of the bridge.</p>
-              <div class="cw-start-actions">
-                <button class="button button-primary cw-fill" id="showCreateBtn" type="button">Create new wallet</button>
-                <button class="button cw-fill" id="showImportBtn" type="button">Import secret key</button>
-              </div>
+          <section id="selfEmpty" class="phantom-hero">
+            <p class="phantom-kicker">Post-quantum self-custody on PQSOL</p>
+            <h1 class="phantom-display">
+              Your <span class="phantom-inline-mark" aria-hidden="true"><img src="/assets/ecosystem/signet.svg?v=20261226k" alt="" /></span> quantum<br />vault companion
+            </h1>
+            <p class="phantom-sub">Manage native PQSOL and SPL tokens, bridge from Solana Mainnet, or trade on BasisDEX — encrypted right in your browser with FIPS-204 ML-DSA-44.</p>
 
-              <div class="cw-start-standard">
-                <p class="label">Wallet Standard</p>
-                <div id="walletListStart" class="wallet-list" data-wallet-list></div>
-                <p class="hint" id="walletListNoteStart" data-wallet-note></p>
-              </div>
-
-              <p class="cw-fine">Your browser encrypts your ML-DSA-44 seed or Ed25519 key with PBKDF2 (600,000 iterations) and AES-256-GCM. No server holds your key. <a href="/docs#wallet">Keep a backup</a> before clearing browser data.</p>
-
-              <div id="createPanel" class="panel mt" hidden>
-                <h3>Create wallet</h3>
-                <p class="hint">Your passphrase unlocks signing. It is never stored. You will back up the seed or secret key immediately after creation.</p>
-                <form id="createForm" class="stack">
-                  <div class="field">
-                    <span style="display:block;margin-bottom:6px">Signature scheme</span>
-                    <div class="scheme-toggle" role="group" aria-label="Wallet signature scheme">
-                      <button type="button" class="scheme-btn is-selected" id="createSchemePq" data-scheme="ml-dsa-44" aria-pressed="true">Post-Quantum · ML-DSA-44<small>SIMD-0759 · Agave 5 Transaction V2 · default</small></button>
-                      <button type="button" class="scheme-btn" id="createSchemeEd" data-scheme="ed25519" aria-pressed="false">Standard · Ed25519<small>Classic Solana compatibility</small></button>
-                    </div>
-                    <p class="scheme-note" id="createSchemeNote">ML-DSA-44 post-quantum signatures (FIPS-204, 2,420 B). Default.</p>
-                  </div>
-                  <div class="field-row">
-                    <label class="field">Passphrase<input id="createPass" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters" /></label>
-                    <label class="field">Confirm passphrase<input id="createPass2" type="password" autocomplete="new-password" minlength="8" required /></label>
-                  </div>
-                  <p class="error-text" id="createError" role="alert" hidden></p>
-                  <div class="actions tight">
-                    <button class="button button-primary" type="submit" id="createSubmit">Create encrypted wallet</button>
-                    <button class="button btn-ghost" type="button" id="cancelCreate">Cancel</button>
-                  </div>
-                </form>
-              </div>
-
-              <div id="importPanel" class="panel mt" hidden>
-                <h3>Import seed or secret key</h3>
-                <p class="hint">Paste an ML-DSA-44 seed as <span class="mono">ml-dsa-44:&lt;64-char hex&gt;</span> or JSON, a base58 secret key, a 64-byte JSON keypair array, a 32-byte seed, or an encrypted PQSOL backup JSON.</p>
-                <form id="importForm" class="stack">
-                  <label class="field">Wallet scheme
-                    <select id="importScheme">
-                      <option value="auto" selected>Auto-detect (ML-DSA-44 or Ed25519)</option>
-                      <option value="ml-dsa-44">Post-Quantum · ML-DSA-44</option>
-                      <option value="ed25519">Standard · Ed25519</option>
-                    </select>
-                  </label>
-                  <label class="field">Seed or secret key<textarea id="importSecret" rows="3" autocomplete="off" spellcheck="false" required placeholder="ml-dsa-44:<hex> or [1,2,3,...]"></textarea></label>
-                  <label class="field">Set passphrase<input id="importPass" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters" /></label>
-                  <p class="error-text" id="importError" role="alert" hidden></p>
-                  <div class="actions tight">
-                    <button class="button button-primary" type="submit" id="importSubmit">Encrypt &amp; import</button>
-                    <button class="button btn-ghost" type="button" id="cancelImport">Cancel</button>
-                  </div>
-                </form>
-              </div>
+            <div class="phantom-cta-row">
+              <button class="button button-primary phantom-pill-primary" id="showCreateBtn" type="button">Create new wallet</button>
+              <button class="button phantom-pill-secondary" id="showImportBtn" type="button">Import secret key</button>
             </div>
 
-            <aside class="cw-start-art" aria-hidden="true">
-              <div class="cw-print">
-                <div class="cw-print-brand">
-                  <img src="/assets/edge-mark.svg" alt="" />
-                  <span>PQSOL</span>
-                  <small>Native $PQSOL · Self-custody</small>
+            <!-- Expandable create / import sheets cleanly centered when opened -->
+            <div id="createPanel" class="phantom-sheet" hidden>
+              <h3>Create encrypted wallet</h3>
+              <p class="hint">Your passphrase unlocks signing and is never stored. You will back up the seed immediately after creation.</p>
+              <form id="createForm" class="stack">
+                <div class="field">
+                  <span style="display:block;margin-bottom:6px">Signature scheme</span>
+                  <div class="scheme-toggle" role="group" aria-label="Wallet signature scheme">
+                    <button type="button" class="scheme-btn is-selected" id="createSchemePq" data-scheme="ml-dsa-44" aria-pressed="true">Post-Quantum · ML-DSA-44<small>SIMD-0759 · Agave 5 Transaction V2 · default</small></button>
+                    <button type="button" class="scheme-btn" id="createSchemeEd" data-scheme="ed25519" aria-pressed="false">Standard · Ed25519<small>Classic Solana compatibility</small></button>
+                  </div>
+                  <p class="scheme-note" id="createSchemeNote">ML-DSA-44 post-quantum signatures (FIPS-204, 2,420 B). Default.</p>
                 </div>
-                <dl class="cw-print-specs">
-                  <div><dt>Scheme</dt><dd>ML-DSA-44</dd></div>
-                  <div><dt>Encryption</dt><dd>AES-256-GCM</dd></div>
-                  <div><dt>Custody</dt><dd>Browser-only</dd></div>
-                </dl>
+                <div class="field-row">
+                  <label class="field">Passphrase<input id="createPass" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters" /></label>
+                  <label class="field">Confirm passphrase<input id="createPass2" type="password" autocomplete="new-password" minlength="8" required /></label>
+                </div>
+                <p class="error-text" id="createError" role="alert" hidden></p>
+                <div class="actions tight">
+                  <button class="button button-primary" type="submit" id="createSubmit">Create encrypted wallet</button>
+                  <button class="button btn-ghost" type="button" id="cancelCreate">Cancel</button>
+                </div>
+              </form>
+            </div>
+
+            <div id="importPanel" class="phantom-sheet" hidden>
+              <h3>Import seed or secret key</h3>
+              <p class="hint">Paste an ML-DSA-44 seed as <span class="mono">ml-dsa-44:&lt;64-char hex&gt;</span> or JSON, a base58 secret key, a 64-byte JSON keypair array, a 32-byte seed, or an encrypted PQSOL backup JSON.</p>
+              <form id="importForm" class="stack">
+                <label class="field">Wallet scheme
+                  <select id="importScheme">
+                    <option value="auto" selected>Auto-detect (ML-DSA-44 or Ed25519)</option>
+                    <option value="ml-dsa-44">Post-Quantum · ML-DSA-44</option>
+                    <option value="ed25519">Standard · Ed25519</option>
+                  </select>
+                </label>
+                <label class="field">Seed or secret key<textarea id="importSecret" rows="3" autocomplete="off" spellcheck="false" required placeholder="ml-dsa-44:<hex> or [1,2,3,...]"></textarea></label>
+                <label class="field">Set passphrase<input id="importPass" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters" /></label>
+                <p class="error-text" id="importError" role="alert" hidden></p>
+                <div class="actions tight">
+                  <button class="button button-primary" type="submit" id="importSubmit">Encrypt &amp; import</button>
+                  <button class="button btn-ghost" type="button" id="cancelImport">Cancel</button>
+                </div>
+              </form>
+            </div>
+
+            <!-- Phantom-style tactile floating device / vault showcase card -->
+            <div class="phantom-showcase">
+              <div class="phantom-vault-card">
+                <div class="phantom-vault-top">
+                  <div class="phantom-vault-id">
+                    <img src="/assets/ecosystem/signet.svg?v=20261226k" width="36" height="36" alt="" />
+                    <div>
+                      <strong>Lattice Wallet</strong>
+                      <span>FIPS-204 ML-DSA-44 · Browser Vault</span>
+                    </div>
+                  </div>
+                  <span class="phantom-vault-tag">Zero-server custody</span>
+                </div>
+                <div class="phantom-vault-specs">
+                  <div><span>Signature</span><b>ML-DSA-44 (2,420 B)</b></div>
+                  <div><span>Encryption</span><b>AES-256-GCM</b></div>
+                  <div><span>Key derivation</span><b>PBKDF2 · 600k</b></div>
+                  <div><span>Staking</span><b><a href="/stake">StakePQ 70% ↗</a></b></div>
+                </div>
               </div>
-            </aside>
+
+              <div class="phantom-ws-card">
+                <div class="phantom-ws-head">
+                  <strong>Browser Extensions (Wallet Standard)</strong>
+                  <a href="/docs/lattice-wallet/overview">Security &amp; backup docs ↗</a>
+                </div>
+                <div id="walletListStart" class="wallet-list" data-wallet-list></div>
+                <p class="hint" id="walletListNoteStart" data-wallet-note></p>
+                <p class="phantom-fine">Your browser encrypts your ML-DSA-44 seed or Ed25519 key locally with PBKDF2 (600,000 iterations) and AES-256-GCM. No server ever sees your key. <a href="/docs/lattice-wallet/overview">Keep a backup</a> before clearing browser data.</p>
+              </div>
+            </div>
           </section>
 
           <!-- Active wallet state -->
@@ -117,14 +368,59 @@
                   <div>
                     <h1>Wallet</h1>
                   </div>
-                  <span id="selfBadge" class="badge badge-neutral">Not created</span>
+                  <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+                    <span id="pfHandleBadge" class="badge badge-soft-mint" hidden></span>
+                    <span id="selfBadge" class="badge badge-neutral">Not created</span>
+                  </div>
                 </div>
+
+            <!-- Unified PQ Portfolio Card (active wallet view) -->
+            <section class="pw-card pw-card-span" id="portfolioSection" aria-labelledby="portfolioTitle">
+              <div class="pw-head">
+                <div>
+                  <h2 id="portfolioTitle">Unified PQ Portfolio</h2>
+                  <p>Live cross-protocol snapshot aggregated via <span class="mono">GET /api/wallet/portfolio/:address</span> — native $PQSOL, SPL/Token-2022 balances (including <span class="mono">stPQSOL</span>), Latch streams, PQ Squads multisigs, and <span class="mono">.pq</span> identity.</p>
+                </div>
+                <div class="row" style="gap:8px;align-items:center">
+                  <span class="hint" id="pfFetchedAt" style="margin:0"></span>
+                  <button type="button" class="button btn-sm" id="refreshPortfolioBtn">Refresh portfolio</button>
+                </div>
+              </div>
+              <div class="pw-kpi-grid">
+                <div class="pw-kpi">
+                  <span>Native $PQSOL</span>
+                  <b id="pfNativeBalance">—</b>
+                  <small id="pfNativeSub">Available balance</small>
+                </div>
+                <div class="pw-kpi">
+                  <span>SPL &amp; Token-2022</span>
+                  <b id="pfTokenCount">—</b>
+                  <small><a href="/stake">Mint stPQSOL on StakePQ ↗</a></small>
+                </div>
+                <div class="pw-kpi">
+                  <span>Latch Streams</span>
+                  <b id="pfStreamsCount">—</b>
+                  <small id="pfStreamsValue"><a href="/streams">Open Latch Streams ↗</a></small>
+                </div>
+                <div class="pw-kpi">
+                  <span>PQ Squads Multisigs</span>
+                  <b id="pfSquadsCount">—</b>
+                  <small><a href="/squads">Manage PQ Squads ↗</a></small>
+                </div>
+              </div>
+              <div id="pfTokenList" class="pw-token-strip"></div>
+              <div class="pw-meta-row">
+                <span>Accrued creator fees: <b id="pfCreatorFees">—</b></span>
+                <span>.pq Handle: <b id="pfHandleText">None</b> · <a href="/names">Manage .pq names ↗</a></span>
+              </div>
+            </section>
+
             <section class="cw-stake" id="stakeSection" aria-labelledby="stakeTitle">
               <div class="card-head">
                 <div>
-                  <h2 id="stakeTitle">Stake $PQSOL · Non-Inflationary Yield</h2>
-                  <p class="hint">0% inflation. Protocol Treasury sweeps (20% of Flint, Verge &amp; .pq Names fees) and Mainnet creator fees flow into the automated per-epoch 70% / 27% / 3% ML-DSA-44 distribution loop — while 80% of all L1 app fees are burned permanently on-chain.</p>
-                  <p class="hint" style="margin-top:4px">Epochs are ~27 minutes (8,192 × 200ms slots). Signet browser wallets sign V2 ML-DSA-44 transactions while Wallet Standard extensions sign legacy Ed25519.</p>
+                  <h2 id="stakeTitle">StakePQ · Non-Inflationary Yield</h2>
+                  <p class="hint">0% inflation. Protocol Treasury sweeps (20% of LocusPad, BasisDEX &amp; PQNS fees) and Mainnet creator fees flow into the automated per-epoch 70% / 27% / 3% ML-DSA-44 distribution loop — while 80% of all L1 app fees are burned permanently on-chain. <a href="/stake">Open StakePQ for stPQSOL liquid staking ↗</a></p>
+                  <p class="hint" style="margin-top:4px">Epochs are ~27 minutes (8,192 × 200ms slots). Lattice Wallet browser keys sign V2 ML-DSA-44 transactions while Wallet Standard extensions sign legacy Ed25519.</p>
                 </div>
                 <span class="badge badge-pq">ML-DSA-44</span>
               </div>
@@ -287,7 +583,8 @@
                   <div id="sendResult" class="result-box" hidden></div>
                   <div class="actions tight">
                     <button class="button button-primary" type="submit" id="sendSubmit">Send $PQSOL</button>
-                    <span class="hint" style="margin:0">Signed by your active wallet and submitted to the PQSOL RPC. There is no faucet. Bridge $PQSOL from Solana Mainnet to get more.</span>
+                    <button class="button" type="button" id="sendPreviewBtn">Preview tx</button>
+                    <span class="hint" style="margin:0">Signed by your active wallet and submitted to the PQSOL RPC. Preview runs pre-sign simulation before signing.</span>
                   </div>
                 </form>
               </section>
@@ -301,6 +598,84 @@
               </section>
             </div>
           </div>
+
+          <!-- Pre-Sign Transaction Simulator -->
+          <section class="pw-card pw-section-gap" id="simSection" aria-labelledby="simTitle">
+            <div class="pw-head">
+              <div>
+                <h2 id="simTitle">Pre-Sign Transaction Simulator</h2>
+                <p>Inspect balance diffs, programs touched, compute units, Agave 5 Transaction V2 wire bytes, and security warnings before signing via <span class="mono">POST /api/wallet/simulate-preview</span>.</p>
+              </div>
+              <span class="badge badge-pq">Phantom Parity</span>
+            </div>
+            <form id="simForm" class="stack" novalidate>
+              <label class="field">Transaction wire bytes (base64 · V2 <span class="mono">0x82…</span> or legacy/V0)
+                <textarea id="simWireInput" rows="3" spellcheck="false" autocomplete="off" placeholder="Paste base64 transaction bytes, or click “Preview tx” in Send native $PQSOL above…"></textarea>
+              </label>
+              <label class="field">Fee payer override (optional · defaults to active wallet or tx signer)
+                <input id="simFeePayer" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address (optional)" />
+              </label>
+              <p class="error-text" id="simError" role="alert" hidden></p>
+              <div class="actions tight">
+                <button class="button button-primary" type="submit" id="simRunBtn">Simulate Transaction</button>
+                <button class="button btn-ghost" type="button" id="simClearBtn">Clear</button>
+              </div>
+            </form>
+            <div id="simOutput" hidden>
+              <div class="pw-sim-metrics" id="simMetrics"></div>
+              <div id="simWarnings" class="pw-sim-warnings is-clean"></div>
+              <div id="simBalanceChanges"></div>
+              <div id="simPrograms"></div>
+              <details id="simLogsWrap" class="pw-logs" hidden>
+                <summary id="simLogsSummary">Simulation logs</summary>
+                <pre id="simLogsPre"></pre>
+              </details>
+            </div>
+          </section>
+
+          <!-- window.pqsol dApp Provider SDK Developer Card -->
+          <section class="pw-card pw-section-gap" id="sdkSection" aria-labelledby="sdkTitle">
+            <div class="pw-head">
+              <div>
+                <h2 id="sdkTitle"><span class="mono">window.pqsol</span> dApp Provider SDK</h2>
+                <p>Drop-in browser provider for post-quantum dApps — connect, sign V2 ML-DSA-44 transactions, and run pre-sign simulations with zero dependencies.</p>
+              </div>
+              <a class="button btn-sm" href="/docs/lattice-wallet/overview">Wallet &amp; SDK docs ↗</a>
+            </div>
+            <div class="pw-code-stack">
+              <div class="pw-code-box">
+                <code id="sdkScriptCode">&lt;script src="https://pqsol.xyz/api/wallet/provider-sdk.js"&gt;&lt;/script&gt;</code>
+                <button type="button" class="button btn-sm" id="copySdkSnippet">Copy</button>
+              </div>
+              <div class="pw-code-box">
+                <code id="sdkUsageCode">const { publicKey } = await window.pqsol.connect();
+const preview = await window.pqsol.simulatePreview({ wireBase64 });</code>
+                <button type="button" class="button btn-sm" id="copySdkUsage">Copy</button>
+              </div>
+            </div>
+            <div class="pw-hd-grid">
+              <div class="pw-kpi">
+                <span>Standard</span>
+                <b id="hdStandard" style="font-size:14.5px">Loading…</b>
+                <small id="hdDomain">Domain separator: —</small>
+              </div>
+              <div class="pw-kpi">
+                <span>ML-DSA-44 Derivation Path</span>
+                <b id="hdPathTemplate" class="mono" style="font-size:14.5px">—</b>
+                <small id="hdMigrationPath">Ed25519 companion: —</small>
+              </div>
+              <div class="pw-kpi">
+                <span>Key &amp; Signature Sizes</span>
+                <b id="hdKeySizes" class="mono" style="font-size:13.5px">—</b>
+                <small>FIPS-204 ML-DSA-44 (SIMD-0759)</small>
+              </div>
+              <div class="pw-kpi">
+                <span>Live Endpoints</span>
+                <b class="mono" style="font-size:12.5px">/api/wallet/hd-spec</b>
+                <small><a href="/api/wallet/provider-sdk.js" target="_blank" rel="noopener">Inspect provider-sdk.js ↗</a></small>
+              </div>
+            </div>
+          </section>
 
           <section class="pq-lab-section" id="pq-lab" aria-label="Post-Quantum Signature Inspector">
             <div id="pqLab" data-pq-lab></div>

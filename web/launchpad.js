@@ -16,6 +16,10 @@
     metadataCache: null,
     busy: false,
     balanceLamports: null,
+    creatorFeeBps: 0,
+    block0Preset: 'off',
+    profile: null,
+    profileBusy: false,
   };
 
   function showError(id, message) {
@@ -225,9 +229,122 @@
     }
   });
 
+  async function loadWireSpec() {
+    try {
+      const spec = await apiGet('/api/pump/spec');
+      const wire = spec?.pqsol?.wireComparison;
+      const pq = wire?.pqsol;
+      if (pq && Number.isFinite(Number(pq.totalWireBytes))) {
+        const bytes = Number(pq.totalWireBytes).toLocaleString('en-US');
+        const signers = Number(pq.signers || 1);
+        const limit = Number(wire.limitBytes || 4928).toLocaleString('en-US');
+        $('pqWireBadge').textContent = `~${bytes} B · ${signers}-signer ML-DSA-44`;
+        $('pqWireBadge').title = `PQSOL V2 wire size: ${bytes} B / ${limit} B limit (${pq.headroomBytes} B headroom). Saves ${Number(wire.savingsVs2SignerBytes || 0).toLocaleString('en-US')} B vs 2-signer upstream.`;
+      }
+    } catch {
+      /* keep default badge */
+    }
+  }
+
+  async function refreshProfile() {
+    const active = W.getActive();
+    const errEl = $('profileError');
+    const resEl = $('profileResult');
+    if (errEl) errEl.hidden = true;
+    if (resEl) resEl.hidden = true;
+    if (!active || !active.address) {
+      state.profile = null;
+      $('profileHandleBadge').textContent = 'Wallet';
+      $('profileStatus').textContent = 'Connect a wallet to check accrued creator fees and claimable cashback.';
+      $('profileKpis').hidden = true;
+      $('claimCashbackBtn').disabled = true;
+      return;
+    }
+    try {
+      const data = await apiGet(`/api/pump/profile/${encodeURIComponent(active.address)}`);
+      state.profile = data;
+      const handle = data?.handle ? `${data.handle}.pq` : Edge.fmt.shortAddr(active.address);
+      $('profileHandleBadge').textContent = handle;
+      $('profileStatus').textContent = `Vault: ${Edge.fmt.shortAddr(data?.accruedCreatorFees?.vaultPda || active.address)}`;
+      $('profileCreatorFees').textContent = `${fmt.edge(data?.accruedCreatorFees?.pqsol ?? 0, { maxFrac: 4 })} PQSOL`;
+      $('profileCashback').textContent = `${fmt.edge(data?.cashback?.pqsol ?? 0, { maxFrac: 4 })} PQSOL`;
+      $('profileCoinsCount').textContent = String(data?.coinsCreatedCount ?? 0);
+      $('profileSocialCount').textContent = `${data?.commentsCount ?? 0} / ${data?.likesReceived ?? 0}`;
+      $('profileKpis').hidden = false;
+      const cbLamports = Edge.toBigIntInteger(data?.cashback?.lamports ?? 0) ?? 0n;
+      $('claimCashbackBtn').disabled = state.profileBusy || cbLamports <= 0n;
+    } catch (err) {
+      $('profileStatus').textContent = err?.message || 'Could not load creator profile.';
+      $('profileKpis').hidden = true;
+      $('claimCashbackBtn').disabled = true;
+    }
+  }
+
+  async function claimCashback() {
+    if (state.profileBusy) return;
+    const active = W.getActive();
+    const errEl = $('profileError');
+    const resEl = $('profileResult');
+    errEl.hidden = true;
+    resEl.hidden = true;
+    if (!active || !active.address) {
+      errEl.textContent = 'Connect a wallet first.';
+      errEl.hidden = false;
+      return;
+    }
+    const btn = $('claimCashbackBtn');
+    state.profileBusy = true;
+    btn.disabled = true;
+    btn.textContent = 'Claiming…';
+    try {
+      const ix = await apiPost('/api/pump/build/claim-cashback', { mode: 1, trader: active.address });
+      const tx = await Edge.buildTxFromApiInstructions(ix, active.address);
+      const sent = await W.signAndSendEdgenet(tx, { waitFor: 'confirmed', timeoutMs: 35000 });
+      resEl.hidden = false;
+      resEl.className = 'result-box success';
+      resEl.innerHTML = `<b>Cashback claimed</b><br>${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a>`;
+      Edge.toast('Cashback claimed on PQSOL', 'success');
+      await Promise.all([refreshBalance(), refreshProfile()]);
+    } catch (err) {
+      errEl.textContent = err?.code === 'CANCELLED' ? 'Unlock cancelled.' : (err?.message || 'Cashback claim failed.');
+      errEl.hidden = false;
+    } finally {
+      state.profileBusy = false;
+      btn.textContent = 'Claim Cashback';
+      const cbLamports = Edge.toBigIntInteger(state.profile?.cashback?.lamports ?? 0) ?? 0n;
+      btn.disabled = cbLamports <= 0n;
+    }
+  }
+
+  function composeDescriptionWithExtras(rawDesc) {
+    const parts = [];
+    const base = String(rawDesc || '').trim();
+    if (base) parts.push(base);
+    const tw = ($('socialTwitter')?.value || '').trim();
+    const tg = ($('socialTelegram')?.value || '').trim();
+    const web = ($('socialWebsite')?.value || '').trim();
+    const links = [];
+    if (tw) links.push(`X: ${tw}`);
+    if (tg) links.push(`TG: ${tg}`);
+    if (web) links.push(`Web: ${web}`);
+    if (links.length) parts.push(links.join(' · '));
+    const bps = Number(state.creatorFeeBps || 0);
+    if (bps > 0) parts.push(`CreatorFee: ${bps}bps`);
+    return parts.join('\n').slice(0, 500);
+  }
+
+  function parseBlock0Preset(val) {
+    if (!val || val === 'off') return null;
+    const [bpsStr, slotStr] = String(val).split(':');
+    const extraBurnBps = Number(bpsStr);
+    const windowSlots = Number(slotStr);
+    if (!Number.isInteger(extraBurnBps) || extraBurnBps <= 0 || !Number.isInteger(windowSlots) || windowSlots <= 0) return null;
+    return { extraBurnBps, windowSlots };
+  }
+
   /* ---------- metadata cache + submit ---------- */
   function metadataKey(name, symbol, description) {
-    return JSON.stringify([name, symbol, description, state.artRevision, state.artBlob?.size || 0]);
+    return JSON.stringify([name, symbol, description, state.artRevision, state.artBlob?.size || 0, state.creatorFeeBps]);
   }
 
   $('launchForm').addEventListener('submit', async (event) => {
@@ -237,7 +354,12 @@
     $('launchResult').hidden = true;
     const name = $('tokenName').value.trim();
     const symbolRaw = $('tokenSymbol').value.trim().replace(/^\$/, '').toUpperCase();
-    const description = $('tokenDescription').value.trim();
+    const description = composeDescriptionWithExtras($('tokenDescription').value.trim());
+    const twitter = ($('socialTwitter')?.value || '').trim();
+    const telegram = ($('socialTelegram')?.value || '').trim();
+    const website = ($('socialWebsite')?.value || '').trim();
+    const creatorFeeBps = Number(state.creatorFeeBps || 0);
+    const block0Cfg = parseBlock0Preset(state.block0Preset);
     if (!name || name.length > 32 || new TextEncoder().encode(name).length > 32) return showError('launchError', 'Enter a name of 1–32 bytes.');
     if (!symbolRaw || symbolRaw.length > 10 || !/^[A-Za-z0-9]+$/.test(symbolRaw) || new TextEncoder().encode(symbolRaw).length > 10) return showError('launchError', 'Symbol must be 1–10 letters or numbers.');
     if (!state.artBlob || !state.artDataUri) return showError('launchError', 'Upload a square WebP image first.');
@@ -261,6 +383,10 @@
           symbol,
           description,
           imageDataUri: state.artDataUri,
+          twitter: twitter || undefined,
+          telegram: telegram || undefined,
+          website: website || undefined,
+          creatorFeeBps: creatorFeeBps || undefined,
         });
         let uri = typeof res?.uri === 'string' ? res.uri.trim() : '';
         if (!uri && res?.id) uri = `/api/metadata/${encodeURIComponent(res.id)}.json`;
@@ -295,14 +421,45 @@
         waitFor: 'confirmed',
         timeoutMs: 45000,
       });
+      const pdas = await Edge.deriveAmmPdas(state.ammProgramId, mint).catch(() => ({}));
+      const poolPda = txInfo.poolPda || pdas.poolPda || '';
       $('launchResult').hidden = false;
       $('launchResult').className = 'result-box success';
-      $('launchResult').innerHTML = `<b>Market created on PQSOL</b><br>Mint ${copyPill(mint, { mono: true })}<br>Transaction ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a><br><span class="hint">Opening token page…</span>`;
+      if (block0Cfg && poolPda) {
+        $('launchResult').innerHTML = `<b>Market created on PQSOL</b><br>Mint ${copyPill(mint, { mono: true })}<br>Transaction ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a><div class="lp-post-tax"><button type="button" class="button button-primary btn-sm" id="applyBlock0TaxBtn">Apply Block-0 Tax (${(block0Cfg.extraBurnBps / 100).toFixed(0)}% · ${block0Cfg.windowSlots} slots)</button><a class="button btn-sm" href="${coinLink(mint)}">Open token page →</a></div><span class="hint" id="block0TaxStatus" style="display:block;margin-top:6px">Submit Tag 17 right away to protect early slots.</span>`;
+        $('applyBlock0TaxBtn')?.addEventListener('click', async () => {
+          const taxBtn = $('applyBlock0TaxBtn');
+          const statusEl = $('block0TaxStatus');
+          taxBtn.disabled = true;
+          taxBtn.textContent = 'Configuring Tag 17…';
+          try {
+            const ix = await apiPost('/api/pump/build/configure-block0-tax', {
+              creator: active.address,
+              pool: poolPda,
+              extraBurnBps: block0Cfg.extraBurnBps,
+              windowSlots: block0Cfg.windowSlots,
+            });
+            const taxTx = await Edge.buildTxFromApiInstructions(ix, active.address);
+            const taxSent = await W.signAndSendEdgenet(taxTx, { waitFor: 'confirmed', timeoutMs: 35000 });
+            taxBtn.textContent = 'Block-0 Tax Active';
+            if (statusEl) statusEl.innerHTML = `Tag 17 confirmed: <a href="${txLink(taxSent.signature)}">Explorer ↗</a> — opening token page…`;
+            Edge.toast('Block-0 sniper tax configured', 'success');
+            setTimeout(() => window.location.assign(coinLink(mint)), 900);
+          } catch (err) {
+            taxBtn.disabled = false;
+            taxBtn.textContent = `Retry Block-0 Tax (${(block0Cfg.extraBurnBps / 100).toFixed(0)}% · ${block0Cfg.windowSlots} slots)`;
+            if (statusEl) statusEl.textContent = err?.message || 'Failed to configure Block-0 tax.';
+          }
+        });
+      } else {
+        $('launchResult').innerHTML = `<b>Market created on PQSOL</b><br>Mint ${copyPill(mint, { mono: true })}<br>Transaction ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a><br><span class="hint">Opening token page…</span>`;
+        setTimeout(() => {
+          window.location.assign(coinLink(mint));
+        }, 700);
+      }
       Edge.toast('Token launched — opening market', 'success');
       Edge.refreshHeaderBalance();
-      setTimeout(() => {
-        window.location.assign(coinLink(mint));
-      }, 700);
+      refreshProfile();
     } catch (err) {
       if (err?.code === 'CANCELLED') showError('launchError', 'Unlock cancelled.');
       else if (err?.code === 'REJECTED') showError('launchError', 'Request cancelled in wallet.');
@@ -328,17 +485,43 @@
     renderFees();
   });
   $('tokenDescription').addEventListener('input', () => { state.metadataCache = null; });
+  ['socialTwitter', 'socialTelegram', 'socialWebsite'].forEach((id) => {
+    $(id)?.addEventListener('input', () => { state.metadataCache = null; });
+  });
+  $('creatorFeeBps')?.addEventListener('input', (e) => {
+    const bps = Number(e.target.value || 0);
+    state.creatorFeeBps = bps;
+    state.metadataCache = null;
+    const pct = (bps / 100).toFixed(2);
+    $('creatorFeeValue').textContent = `${bps} bps (${pct}%)`;
+    $('creatorFeeBadge').textContent = `${pct}% creator fee`;
+    $('creatorFeeHint').textContent = bps > 100
+      ? `Selected ${bps} bps (${pct}%). Note: on-chain Tag 7 CREATE_MARKET_PQ caps creator fee at 100 bps (1.00%); higher values are stored in metadata only.`
+      : 'On-chain Tag 7 CREATE_MARKET_PQ caps creator fee at 100 bps (1.00%). Higher values are recorded as metadata target.';
+  });
+  document.querySelectorAll('[data-b0-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = btn.dataset.b0Preset || 'off';
+      state.block0Preset = val;
+      $('block0TaxPreset').value = val;
+      document.querySelectorAll('[data-b0-preset]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+    });
+  });
+  $('claimCashbackBtn')?.addEventListener('click', claimCashback);
+  $('refreshProfileBtn')?.addEventListener('click', refreshProfile);
   $('initialBuy').addEventListener('input', renderFees);
 
   window.addEventListener('edgewallet:change', async () => {
     await refreshBalance();
     renderWallet();
+    refreshProfile();
   });
 
   (async () => {
     try { await W.ready(); } catch {}
     renderPreview();
     renderWallet();
+    loadWireSpec();
     try {
       const [marketsRes, networkRes] = await Promise.allSettled([apiGet('/api/markets'), apiGet('/api/network')]);
       const apiConfig = marketsRes.status === 'fulfilled' ? marketsRes.value?.config || {} : {};
@@ -361,6 +544,6 @@
       renderConfig();
       showError('launchError', err?.message || 'Could not load launch config.');
     }
-    await refreshBalance();
+    await Promise.all([refreshBalance(), refreshProfile()]);
   })();
 })();

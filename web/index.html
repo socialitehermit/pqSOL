@@ -18,13 +18,13 @@
     <link rel="preload" href="/assets/fonts/heros-regular.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="/fonts.css?v=20261226g" />
-    <link rel="stylesheet" href="/style.css?v=20261226g" />
-    <script defer src="/shared.js?v=20261226g"></script>
+    <link rel="stylesheet" href="/fonts.css?v=20261226k" />
+    <link rel="stylesheet" href="/style.css?v=20261226o" />
+    <script defer src="/shared.js?v=20261226l"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226g"></script>
-    <script defer src="/pq-lab.js?v=20261226g"></script>
-    <script defer src="/home.js?v=20261226g"></script>
+    <script defer src="/wallet-core.js?v=20261226k"></script>
+    <script defer src="/pq-lab.js?v=20261226k"></script>
+    <script defer src="/home.js?v=20261226k"></script>
   </head>
   <body class="page-home">
     <div class="site">
@@ -34,7 +34,7 @@
           <div class="wrap hero-inner">
             <div class="hero-copy">
               <h1 id="hero-title">Post-quantum Solana.</h1>
-              <p class="hero-lede">A live post-quantum Agave 5 L1 at 200ms slots: native FIPS-204 ML-DSA-44 transactions (SIMD-0759), an open-source ML-DSA-44 consensus finality gate (&ge; 66.67% stake), and a 1:1 immutable 2-of-2 XMSS-SHA256 Solana Mainnet bridge.</p>
+              <p class="hero-lede">A live Agave 5 L1 testing native FIPS-204 ML-DSA-44 transactions (SIMD-0759) at 200ms slots. Bridge $PQSOL 1:1 from Solana Mainnet to launch, trade, or schedule conditional payments.</p>
               <div id="homeBlockStrip"></div>
               <div id="mintStrip" class="mint-line"></div>
             </div>
@@ -62,9 +62,9 @@
             </div>
           </div>
           <div class="fee-total">
-            <span>Total $PQSOL burned</span>
-            <strong id="statBurned">—</strong>
-            <a href="/network#fees">Check the on-chain balance</a>
+            <span>Protocol fee burn split</span>
+            <strong>80% / 20%</strong>
+            <div class="burn-sub">Live burned: <b id="statBurned">—</b> · <a href="/network#fees">Check on-chain</a></div>
           </div>
         </section>
 

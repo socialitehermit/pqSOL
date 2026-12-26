@@ -11,34 +11,142 @@
     if (el) el.textContent = value;
   }
 
-  function renderPrograms(net, status, config) {
+  const APP_ROUTE_BY_KEY = Object.freeze({
+    'edge-bridge': { href: '/bridge', label: 'TorusBridge' },
+    'edge-amm': { href: '/markets', label: 'BasisDEX / LocusPad' },
+    'edge-escrow': { href: '/schedules', label: 'Latch / Streams' },
+    'edge-names': { href: '/names', label: 'PQNS' },
+    'pq-squads': { href: '/multisig', label: 'PQ Squads' },
+    'pq-stake-pool': { href: '/stake', label: 'StakePQ' },
+    'edge-mainnet-vault': { href: '/bridge', label: 'Bridge Vault' },
+  });
+
+  function renderProgramCard({ title, subtitle, programId, runtime, elfBytes, badgeText, badgeClass, appHref, appLabel, external }) {
+    const hasId = Boolean(programId);
+    const addr = hasId ? copyPill(programId, { short: true, mono: true }) : '<span class="muted tiny">Not deployed</span>';
+    const explorerHref = isValidAddress(programId)
+      ? (external ? `https://solscan.io/account/${encodeURIComponent(programId)}` : addressLink(programId))
+      : '';
+    const explorerLabel = external ? 'Solscan ↗' : 'Explorer ↗';
+    const elfText = elfBytes ? ` · ${(Number(elfBytes) / 1024).toFixed(1)} KB` : '';
+    return `<article class="pq-prog-card${external ? ' is-mainnet' : ''}">
+      <div class="pq-prog-head">
+        <div>
+          <b>${escapeHtml(title)}</b>
+          <small>${escapeHtml(subtitle)}${escapeHtml(elfText)}</small>
+        </div>
+        <span class="pq-prog-badge ${badgeClass || ''}">${escapeHtml(badgeText || runtime || 'SBPFv3')}</span>
+      </div>
+      <div class="pq-prog-actions">
+        <div>${addr}</div>
+        <div class="pq-prog-links">
+          ${explorerHref ? `<a href="${explorerHref}"${external ? ' target="_blank" rel="noopener"' : ''}>${explorerLabel}</a>` : ''}
+          ${appHref ? `<a href="${appHref}">${escapeHtml(appLabel || 'Open')} ↗</a>` : ''}
+        </div>
+      </div>
+    </article>`;
+  }
+
+  function renderPrograms(net, status, config, bridgeProgs, matrix) {
     const host = $('netPrograms');
-    const bridgeProgram = status?.bridgeProgramId || net?.bridgeProgramId || '';
-    const ammProgram = net?.ammProgramId || config?.ammProgramId || '';
-    const escrowProgram = net?.escrowProgramId || '';
-    const namesProgram = net?.namesProgramId || '';
-    const burnSink = config?.burnSinkPda || burnSinkPda || '';
-    const treasury = config?.treasuryPda || '';
-    const rows = [
-      ['TorusBridge program (edge-bridge)', bridgeProgram],
-      ['BasisDEX / LocusPad program (edge-amm)', ammProgram],
-      ['Latch program (edge-escrow)', escrowProgram],
-      ['PQNS program (edge-names)', namesProgram],
-      ['Bridge vault PDA', status?.bridgeVaultPda || ''],
-      ['Burn sink PDA', burnSink],
-      ['Treasury PDA', treasury],
+    const byId = new Map();
+    const protocols = Array.isArray(matrix?.protocols) ? matrix.protocols : [];
+    for (const p of protocols) {
+      if (p?.id) byId.set(p.id, p);
+    }
+
+    const pickMeta = (matrixId, fallbackId, fallbackRuntime) => {
+      const m = byId.get(matrixId) || {};
+      const pid = m.programId || fallbackId || '';
+      return {
+        programId: pid,
+        runtime: m.runtime || fallbackRuntime || 'SBPFv3',
+        elfBytes: m.elfBytes ?? null,
+        deployed: Boolean(pid),
+      };
+    };
+
+    const bridgeMeta = pickMeta('edge-bridge', bridgeProgs?.bridgeProgramId || status?.bridgeProgramId || net?.bridgeProgramId, 'SBPFv3');
+    const ammMeta = pickMeta('pq-pumpswap', bridgeProgs?.ammProgramId || net?.ammProgramId || config?.ammProgramId, 'SBPFv3');
+    const escrowMeta = pickMeta('edge-escrow', bridgeProgs?.escrowProgramId || net?.escrowProgramId, 'SBPFv3');
+    const namesMeta = pickMeta('edge-names', bridgeProgs?.namesProgramId || net?.namesProgramId, 'SBPFv3');
+    const squadsMeta = pickMeta('pq-squads', bridgeProgs?.squadsProgramId || net?.squadsProgramId, 'SBPFv3');
+    const stakePoolMeta = pickMeta('pq-stake-pool', bridgeProgs?.stakePoolProgramId || net?.stakePoolProgramId, 'SBPFv3');
+    const vaultMeta = pickMeta(
+      'edge-mainnet-vault',
+      bridgeProgs?.mainnetPqVaultProgramId || bridgeProgs?.mainnet?.pqVaultProgramId,
+      'SBPFv0 · XMSS',
+    );
+
+    const slot0Programs = [
+      { key: 'edge-bridge', title: 'edge-bridge', subtitle: `TorusBridge · ${bridgeMeta.runtime}`, meta: bridgeMeta },
+      { key: 'edge-amm', title: 'edge-amm', subtitle: `BasisDEX / LocusPad · ${ammMeta.runtime}`, meta: ammMeta },
+      { key: 'edge-escrow', title: 'edge-escrow', subtitle: `Latch / PQ Streamflow · ${escrowMeta.runtime}`, meta: escrowMeta },
+      { key: 'edge-names', title: 'edge-names', subtitle: `PQNS (.pq Names) · ${namesMeta.runtime}`, meta: namesMeta },
+      { key: 'pq-squads', title: 'pq-squads', subtitle: `PQ Squads v4 Multisig · ${squadsMeta.runtime}`, meta: squadsMeta },
+      { key: 'pq-stake-pool', title: 'pq-stake-pool', subtitle: `StakePQ Pool · ${stakePoolMeta.runtime}`, meta: stakePoolMeta },
     ];
-    host.innerHTML = rows
-      .filter(([, v]) => v)
+
+    const liveCount = slot0Programs.filter((p) => p.meta.deployed).length;
+    setText('netProgramCount', `${liveCount}/6 SBPFv3${vaultMeta.deployed ? ' + XMSS Vault' : ''}`);
+
+    const slot0Html = slot0Programs
+      .map(({ key, title, subtitle, meta }) => {
+        const app = APP_ROUTE_BY_KEY[key];
+        return renderProgramCard({
+          title,
+          subtitle,
+          programId: meta.programId,
+          runtime: meta.runtime,
+          elfBytes: meta.elfBytes,
+          badgeText: meta.deployed ? 'Slot-0 · SBPFv3' : 'Pending',
+          badgeClass: meta.deployed ? '' : 'is-pending',
+          appHref: app?.href,
+          appLabel: app?.label,
+          external: false,
+        });
+      })
+      .join('');
+
+    const vaultApp = APP_ROUTE_BY_KEY['edge-mainnet-vault'];
+    const vaultScheme = bridgeProgs?.mainnetSigningScheme || 'xmss-sha256-h10';
+    const vaultHtml = renderProgramCard({
+      title: 'Mainnet XMSS Vault (edge-mainnet-vault)',
+      subtitle: `Solana mainnet-beta · ${vaultMeta.runtime} · ${vaultScheme.toUpperCase()}`,
+      programId: vaultMeta.programId,
+      runtime: vaultMeta.runtime,
+      elfBytes: vaultMeta.elfBytes,
+      badgeText: vaultMeta.deployed ? 'Mainnet · XMSS' : 'Pending',
+      badgeClass: vaultMeta.deployed ? 'is-mainnet' : 'is-pending',
+      appHref: vaultApp?.href,
+      appLabel: vaultApp?.label,
+      external: true,
+    });
+
+    const pdaRows = [
+      ['Bridge vault PDA', status?.bridgeVaultPda || bridgeProgs?.bridgeVaultPda || ''],
+      ['Burn sink PDA', config?.burnSinkPda || bridgeProgs?.edgenet?.burnSinkPda || burnSinkPda || ''],
+      ['Treasury PDA', config?.treasuryPda || bridgeProgs?.edgenet?.treasuryPda || ''],
+      ['Names config PDA', bridgeProgs?.namesConfigPda || bridgeProgs?.edgenet?.namesConfigPda || ''],
+    ].filter(([, v]) => v);
+
+    const pdaHtml = pdaRows
       .map(([label, id]) => {
         const addr = typeof id === 'string' && id.includes('copy-pill') ? id : copyPill(id, { short: true, mono: true });
         const link = isValidAddress(id) ? `<a class="tiny" href="${addressLink(id)}">Explorer ↗</a>` : '';
         return `<div class="program-row"><b>${escapeHtml(label)}</b><div class="row">${addr}${link}</div></div>`;
       })
-      .join('') || '<div class="empty">Program IDs unavailable.</div>';
+      .join('');
+
+    host.innerHTML = `
+      <div class="pq-prog-group-label">Slot-0 SBPFv3 Programs (6)</div>
+      <div class="pq-prog-grid">${slot0Html}</div>
+      <div class="pq-prog-group-label">Standalone Solana Mainnet Vault</div>
+      <div class="pq-prog-grid">${vaultHtml}</div>
+      ${pdaHtml ? `<div class="pq-prog-group-label">Core Protocol PDAs</div>${pdaHtml}` : ''}`;
   }
 
-  function renderNetwork(net, status, config) {
+  function renderNetwork(net, status, config, bridgeProgs, matrix) {
     const ok = net && net.status !== 'error';
     const statusEl = $('networkStatus');
     statusEl.textContent = ok ? 'Connected' : 'Unavailable';
@@ -71,14 +179,30 @@
 
     const pqf = net.pqConsensusFinality;
     if (pqf && typeof pqf === 'object') {
-      setText('netPqSlot', pqf.slot !== undefined ? fmt.slot(pqf.slot) : '—');
-      const qPct = Number.isFinite(Number(pqf.quorumBps)) ? `${(Number(pqf.quorumBps) / 100).toFixed(1)}%` : '—';
-      setText('netPqQuorum', `${qPct} (${pqf.signerCount ?? 0} signer${pqf.signerCount === 1 ? '' : 's'})`);
+      const thresholdPct = Number.isFinite(Number(pqf.thresholdBps)) ? Number(pqf.thresholdBps) / 100 : 66.67;
+      const activePct = Number.isFinite(Number(pqf.quorumBps))
+        ? Number(pqf.quorumBps) / 100
+        : (Number(pqf.totalStake) > 0 ? (Number(pqf.signedStake ?? 0) / Number(pqf.totalStake)) * 100 : 0);
+      const signerCount = Number(pqf.signerCount ?? (Array.isArray(pqf.signers) ? pqf.signers.length : 0));
+      setText('netPqSlot', pqf.slot !== undefined ? `#${fmt.slot(pqf.slot)}` : '—');
+      setText('netPqQuorum', `${activePct.toFixed(2)}%`);
       setText('netPqVotes', `${fmt.num(pqf.verifiedVotesTotal ?? 0)} / ${fmt.num(pqf.rejectedVotesTotal ?? 0)}`);
       const firstSigner = Array.isArray(pqf.signers) && pqf.signers[0] ? pqf.signers[0].mlDsaAddress : null;
       const signerEl = $('netPqSigner');
       if (signerEl) signerEl.innerHTML = isValidAddress(firstSigner) ? copyPill(firstSigner, { short: true, mono: true }) : '<span class="muted">—</span>';
-      setText('netPqFinalityBadge', pqf.enforced ? 'ML-DSA-44 ENFORCED' : 'ML-DSA-44');
+      setText('netPqFinalityBadge', pqf.enforced ? `ENFORCED · ≥${thresholdPct.toFixed(2)}%` : `ML-DSA-44 · ≥${thresholdPct.toFixed(2)}%`);
+      const fill = $('netPqQuorumBar');
+      if (fill) fill.style.width = `${Math.max(0, Math.min(100, activePct)).toFixed(2)}%`;
+      setText('netPqThresholdText', `Threshold: ${thresholdPct.toFixed(2)}% · Active: ${activePct.toFixed(2)}%`);
+      setText('netPqProtocol', pqf.protocol || 'pqsol-simd-0772-v1');
+      setText(
+        'netPqStakeRatio',
+        pqf.signedStake != null && pqf.totalStake != null
+          ? `${fmt.num(pqf.signedStake)} / ${fmt.num(pqf.totalStake)}`
+          : '—',
+      );
+      setText('netPqSigners', `${fmt.num(signerCount)} validator${signerCount === 1 ? '' : 's'}`);
+      setText('netPqUpdated', pqf.updatedAtUnix ? fmt.timeAgo(pqf.updatedAtUnix) : '—');
     }
 
     $('netGenesis').innerHTML = net.genesisHash ? copyPill(net.genesisHash, { mono: true }) : '<span class="muted">—</span>';
@@ -112,7 +236,7 @@
     const sink = config?.burnSinkPda || burnSinkPda;
     if (sink) burnSinkPda = sink;
     $('netBurnSink').innerHTML = isValidAddress(sink) ? `${copyPill(sink, { short: true, mono: true })} <a class="tiny" href="${addressLink(sink)}">Explorer ↗</a>` : '<span class="muted">—</span>';
-    renderPrograms(net, status, config);
+    renderPrograms(net, status, config, bridgeProgs, matrix);
   }
 
   async function refreshBurnSink() {
@@ -386,12 +510,20 @@
 
   async function refresh() {
     try {
-      const [netRes, statusRes, marketsRes] = await Promise.allSettled([apiGet('/api/network'), apiGet('/api/bridge/status'), apiGet('/api/markets')]);
+      const [netRes, statusRes, marketsRes, bridgeProgsRes, matrixRes] = await Promise.allSettled([
+        apiGet('/api/network'),
+        apiGet('/api/bridge/status'),
+        apiGet('/api/markets'),
+        apiGet('/bridge-programs.json'),
+        apiGet('/api/pq/protocol-matrix'),
+      ]);
       const net = netRes.status === 'fulfilled' ? netRes.value : null;
       const status = statusRes.status === 'fulfilled' ? statusRes.value : null;
       const config = marketsRes.status === 'fulfilled' ? marketsRes.value?.config || {} : null;
+      const bridgeProgs = bridgeProgsRes.status === 'fulfilled' ? bridgeProgsRes.value : null;
+      const matrix = matrixRes.status === 'fulfilled' ? matrixRes.value : null;
       if (config?.burnSinkPda) burnSinkPda = config.burnSinkPda;
-      renderNetwork(net, status, config);
+      renderNetwork(net, status, config, bridgeProgs, matrix);
       refreshBurnSink();
       refreshPqTelemetry(false);
       refreshStaking();

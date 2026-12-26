@@ -5,13 +5,328 @@
   const $ = (id) => document.getElementById(id);
   const content = $('explorerContent');
   let refreshTimer = null;
+  let statsRefreshTimer = null;
   let currentToken = 0;
   let activeBlockStrip = null;
+  let firehoseWs = null;
+  let firehoseReconnectTimer = null;
+  let firehoseAttempts = 0;
+  let homeHashScrolled = false;
+
+  const SHRED_PAYLOAD_BYTES = 1228;
+  const V2_MAX_WIRE_BYTES = 4928;
+  const SPL_TOKEN_PROGRAM_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+  const SPL_TOKEN_2022_PROGRAM_ID = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+
+  const PROTOCOL_APP_LINKS = Object.freeze({
+    'edge-bridge': { href: '/bridge', label: 'TorusBridge' },
+    'edge-mainnet-vault': { href: '/bridge', label: 'XMSS Vault' },
+    'pq-pump': { href: '/launchpad', label: 'LocusPad' },
+    'pq-pumpswap': { href: '/markets', label: 'BasisDEX' },
+    'pq-squads': { href: '/multisig', label: 'PQ Squads' },
+    'pq-streamflow': { href: '/schedules', label: 'Streams' },
+    'edge-escrow': { href: '/schedules', label: 'Latch' },
+    'edge-names': { href: '/names', label: 'PQNS' },
+    'pq-stake-pool': { href: '/stake', label: 'StakePQ' },
+  });
+
+  function destroyFirehose() {
+    if (firehoseReconnectTimer) {
+      clearTimeout(firehoseReconnectTimer);
+      firehoseReconnectTimer = null;
+    }
+    if (firehoseWs) {
+      const ws = firehoseWs;
+      firehoseWs = null;
+      try {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+      } catch {}
+    }
+  }
 
   function destroyBlockStrip() {
     if (activeBlockStrip) {
       try { activeBlockStrip.destroy(); } catch {}
       activeBlockStrip = null;
+    }
+  }
+
+  function maybeScrollHomeHash() {
+    if (homeHashScrolled) return;
+    const h = location.hash;
+    if (h !== '#pq-stats' && h !== '#pq-matrix') return;
+    const target = document.getElementById(h.slice(1));
+    if (target) {
+      homeHashScrolled = true;
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+
+  function bottleneckClass(bottleneck) {
+    if (bottleneck === 'shred-bandwidth') return 'is-bw';
+    if (bottleneck === 'compute-units') return 'is-cu';
+    return 'is-ok';
+  }
+
+  function bottleneckLabel(bottleneck) {
+    if (bottleneck === 'shred-bandwidth') return 'Shred BW';
+    if (bottleneck === 'compute-units') return 'Compute';
+    return 'Balanced';
+  }
+
+  function mountFirehoseBanner(token) {
+    destroyFirehose();
+    const host = $('explorerFirehose');
+    if (!host) return;
+    host.innerHTML = `
+      <section class="pqscan-firehose" aria-label="Live PQScan WebSocket firehose">
+        <div class="pqscan-fh-left">
+          <span class="pqscan-fh-dot is-warn" id="fhDot"></span>
+          <div>
+            <div class="pqscan-fh-title" id="fhStatus">Connecting firehose…</div>
+            <div class="pqscan-fh-sub">wss · /ws/explorer · finalized slot metrics</div>
+          </div>
+        </div>
+        <div class="pqscan-fh-metrics">
+          <div class="pqscan-fh-stat"><span>Finalized slot</span><a id="fhSlot" href="/explorer">—</a></div>
+          <div class="pqscan-fh-stat"><span>Txs</span><b id="fhTxCount">—</b></div>
+          <div class="pqscan-fh-stat"><span>V2 ML-DSA-44</span><b id="fhV2Pct">—</b></div>
+          <div class="pqscan-fh-stat"><span>Turbine shreds</span><b id="fhShreds">—</b></div>
+          <div class="pqscan-fh-stat"><span>Blowup</span><b id="fhBlowup">—</b></div>
+          <span class="pqscan-fh-pill" id="fhBottleneck">Waiting</span>
+        </div>
+      </section>`;
+
+    const setStatus = (cls, text) => {
+      const dot = $('fhDot');
+      const label = $('fhStatus');
+      if (dot) dot.className = `pqscan-fh-dot ${cls}`;
+      if (label) label.textContent = text;
+    };
+
+    const connect = () => {
+      if (token !== currentToken) return;
+      if (typeof WebSocket !== 'function') {
+        setStatus('is-warn', 'WebSocket unavailable');
+        return;
+      }
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${proto}//${location.host}/ws/explorer`;
+      let ws;
+      try {
+        ws = new WebSocket(url);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
+      firehoseWs = ws;
+
+      ws.onopen = () => {
+        if (token !== currentToken || firehoseWs !== ws) return;
+        firehoseAttempts = 0;
+        setStatus('is-live', 'Live firehose');
+      };
+
+      ws.onmessage = (event) => {
+        if (token !== currentToken || firehoseWs !== ws) return;
+        let msg = null;
+        try { msg = JSON.parse(event.data); } catch { return; }
+        if (!msg || msg.type !== 'block-metrics') return;
+
+        const slotEl = $('fhSlot');
+        if (slotEl && msg.slot != null) {
+          slotEl.textContent = `#${fmt.slot(msg.slot)}`;
+          slotEl.href = blockLink(msg.slot);
+        }
+        const m = msg.metrics;
+        const txEl = $('fhTxCount');
+        const v2El = $('fhV2Pct');
+        const shredEl = $('fhShreds');
+        const blowupEl = $('fhBlowup');
+        const pillEl = $('fhBottleneck');
+        if (!m) {
+          if (txEl) txEl.textContent = '0';
+          if (v2El) v2El.textContent = '—';
+          if (shredEl) shredEl.textContent = '0';
+          if (blowupEl) blowupEl.textContent = '1.00×';
+          if (pillEl) {
+            pillEl.className = 'pqscan-fh-pill is-ok';
+            pillEl.textContent = 'Empty slot';
+          }
+          return;
+        }
+        const txCount = Number(m.txCount ?? 0);
+        const mlDsaTxCount = Number(m.mlDsaTxCount ?? 0);
+        const v2Pct = txCount > 0 ? `${Math.round((mlDsaTxCount / txCount) * 100)}%` : '0%';
+        const shreds = Number(m.totalDataShreds ?? 0);
+        const blowup = Number(m.blockBlowupRatio ?? 1);
+        if (txEl) txEl.textContent = fmt.num(txCount);
+        if (v2El) v2El.textContent = v2Pct;
+        if (shredEl) shredEl.textContent = `${fmt.num(shreds)} (${fmt.num(SHRED_PAYLOAD_BYTES)} B)`;
+        if (blowupEl) blowupEl.textContent = `${blowup.toFixed(2)}×`;
+        if (pillEl) {
+          pillEl.className = `pqscan-fh-pill ${bottleneckClass(m.bottleneck)}`;
+          pillEl.textContent = bottleneckLabel(m.bottleneck);
+        }
+      };
+
+      ws.onerror = () => {
+        if (token !== currentToken || firehoseWs !== ws) return;
+        setStatus('is-warn', 'Reconnecting firehose…');
+      };
+
+      ws.onclose = () => {
+        if (token !== currentToken || firehoseWs !== ws) return;
+        firehoseWs = null;
+        setStatus('is-warn', 'Reconnecting firehose…');
+        scheduleReconnect();
+      };
+    };
+
+    const scheduleReconnect = () => {
+      if (token !== currentToken || firehoseReconnectTimer) return;
+      firehoseAttempts += 1;
+      const delay = Math.min(10000, Math.round(1500 * Math.pow(1.6, firehoseAttempts - 1)));
+      firehoseReconnectTimer = setTimeout(() => {
+        firehoseReconnectTimer = null;
+        connect();
+      }, delay);
+    };
+
+    connect();
+  }
+
+  async function loadProgramStats(token) {
+    const host = $('pq-stats');
+    if (!host) return;
+    try {
+      const data = await apiGet('/api/pq/program-stats');
+      if (token !== currentToken) return;
+      const programs = Array.isArray(data?.programs) ? data.programs : [];
+      const totalTxs = Number(data?.totalTxs ?? 0);
+      const totalV2 = Number(data?.totalVerifiedV2Txs ?? 0);
+      const adoptPct = Number(data?.v2AdoptionPct ?? 0);
+      const avgWire = Number(data?.avgV2WireBytes ?? 0);
+      host.innerHTML = `
+        <section class="pqscan-section" aria-labelledby="pqStatsTitle">
+          <div class="pqscan-section-head">
+            <div>
+              <h2 id="pqStatsTitle">Program PQ Adoption Stats</h2>
+              <p>Verified ML-DSA-44 Transaction V2 adoption and average wire size across indexed PQSOL programs.</p>
+            </div>
+            <div class="pqscan-matrix-meta">
+              <span>tx_archive: ${fmt.num(data?.archiveCounts?.txArchive ?? 0)}</span>
+              <span>pq_tx_archive: ${fmt.num(data?.archiveCounts?.pqTxArchive ?? 0)}</span>
+            </div>
+          </div>
+          <div class="pqscan-kpi-grid">
+            <div class="pqscan-kpi">
+              <span>Verified V2 Txs</span>
+              <b>${fmt.num(totalV2)}</b>
+              <small>ML-DSA-44 · FIPS-204</small>
+            </div>
+            <div class="pqscan-kpi">
+              <span>Overall V2 Adoption</span>
+              <b>${adoptPct.toFixed(1)}%</b>
+              <small>Of ${fmt.num(totalTxs)} indexed txs</small>
+            </div>
+            <div class="pqscan-kpi">
+              <span>Avg V2 Wire Bytes</span>
+              <b>${avgWire > 0 ? `${fmt.num(Math.round(avgWire))} B` : '—'}</b>
+              <small>Cap: ${fmt.num(V2_MAX_WIRE_BYTES)} B (4 shreds)</small>
+            </div>
+            <div class="pqscan-kpi">
+              <span>Active Programs</span>
+              <b>${fmt.num(programs.length)}</b>
+              <small>With indexed activity</small>
+            </div>
+          </div>
+          ${
+            programs.length
+              ? `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th>Program</th><th class="num">Total Txs</th><th class="num">V2 Txs</th><th class="num">V2 Adoption</th><th class="num">Avg V2 Wire</th></tr></thead><tbody>${programs
+                  .map((p) => {
+                    const pct = Math.max(0, Math.min(100, Number(p.v2AdoptionPct ?? 0)));
+                    const title = p.label || p.program || 'Unknown';
+                    const idLink = isValidAddress(p.programId)
+                      ? ` <a class="mono tiny muted" href="${addressLink(p.programId)}">${escapeHtml(fmt.shortAddr(p.programId, 5, 5))}</a>`
+                      : '';
+                    return `<tr>
+                      <td><strong>${escapeHtml(title)}</strong><div class="tiny muted mono">${escapeHtml(p.program || '')}${idLink}</div></td>
+                      <td class="num mono">${fmt.num(p.totalTxs ?? 0)}</td>
+                      <td class="num mono">${fmt.num(p.v2Txs ?? 0)}</td>
+                      <td class="num mono"><span class="pqscan-bar-track is-pq"><i style="width:${pct.toFixed(1)}%"></i></span>${pct.toFixed(1)}%</td>
+                      <td class="num mono">${Number(p.avgV2WireBytes ?? 0) > 0 ? `${fmt.num(Math.round(p.avgV2WireBytes))} B` : '—'}</td>
+                    </tr>`;
+                  })
+                  .join('')}</tbody></table></div>`
+              : `<div class="empty">${data?.hasDb === false ? 'Program stats database unavailable.' : 'No indexed program transactions yet.'}</div>`
+          }
+        </section>`;
+      maybeScrollHomeHash();
+    } catch {
+      if (token !== currentToken) return;
+      host.innerHTML = `<section class="pqscan-section"><div class="pqscan-section-head"><div><h2>Program PQ Adoption Stats</h2><p>Unable to load <code>/api/pq/program-stats</code>.</p></div></div></section>`;
+    }
+  }
+
+  async function loadProtocolMatrix(token) {
+    const host = $('pq-matrix');
+    if (!host) return;
+    try {
+      const data = await apiGet('/api/pq/protocol-matrix');
+      if (token !== currentToken) return;
+      const protocols = Array.isArray(data?.protocols) ? data.protocols : [];
+      const capBytes = Number(data?.v2MaxWireBytes ?? V2_MAX_WIRE_BYTES);
+      const shredBytes = Number(data?.shredPayloadBytes ?? SHRED_PAYLOAD_BYTES);
+      host.innerHTML = `
+        <section class="pqscan-section" aria-labelledby="pqMatrixTitle">
+          <div class="pqscan-section-head">
+            <div>
+              <h2 id="pqMatrixTitle">PQ Protocol Replacement Matrix</h2>
+              <p>All ${fmt.num(data?.protocolCount ?? protocols.length)} core Solana protocols that break under ML-DSA-44 wire limits vs PQSOL’s live SBPFv3 / XMSS replacements.</p>
+            </div>
+            <div class="pqscan-matrix-meta">
+              <span>V2 Cap: ${fmt.num(capBytes)} B</span>
+              <span>Shred: ${fmt.num(shredBytes)} B</span>
+              <span>ML-DSA-44 sig: ${fmt.num(data?.mlDsa44TypedSigBytes ?? 0)} B</span>
+            </div>
+          </div>
+          ${
+            protocols.length
+              ? `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th>PQSOL Replacement</th><th>Breaks Upstream</th><th>Runtime / Program</th><th class="num">PQ Wire</th><th>Upstream Wire</th><th>App</th></tr></thead><tbody>${protocols
+                  .map((p) => {
+                    const app = PROTOCOL_APP_LINKS[p.id];
+                    const wireText = p.pqWireBytes != null
+                      ? `${fmt.num(p.pqWireBytes)} B<br><span class="${p.fitsV2Cap ? 'pqscan-fit-ok' : 'pqscan-fit-warn'}">${p.fitsV2Cap ? `Fits ${fmt.num(capBytes)} B` : `Over ${fmt.num(capBytes)} B`}</span>`
+                      : '<span class="muted">External / L1</span>';
+                    const elfText = p.elfBytes ? ` · ${(Number(p.elfBytes) / 1024).toFixed(1)} KB` : '';
+                    const progHtml = isValidAddress(p.programId)
+                      ? `<a class="mono tiny" href="${addressLink(p.programId)}">${escapeHtml(fmt.shortAddr(p.programId, 6, 6))}</a>`
+                      : '<span class="muted tiny">Pending</span>';
+                    const statusBadge = p.deployed
+                      ? '<span class="badge badge-soft-mint">Live</span>'
+                      : '<span class="badge badge-neutral">Pending</span>';
+                    return `<tr>
+                      <td><strong>${escapeHtml(p.name || p.id)}</strong>${p.notes ? `<span class="pqscan-note">${escapeHtml(p.notes)}</span>` : ''}</td>
+                      <td class="tiny">${escapeHtml(p.upstream || '—')}</td>
+                      <td><div>${statusBadge} <span class="mono tiny">${escapeHtml(p.runtime || '—')}${escapeHtml(elfText)}</span></div><div style="margin-top:4px">${progHtml}</div></td>
+                      <td class="num mono tiny">${wireText}</td>
+                      <td class="tiny muted mono">${escapeHtml(p.upstreamWireBytes || '—')}</td>
+                      <td>${app ? `<a class="pqscan-app-link" href="${app.href}">${escapeHtml(app.label)} ↗</a>` : '—'}</td>
+                    </tr>`;
+                  })
+                  .join('')}</tbody></table></div>`
+              : '<div class="empty">Protocol matrix unavailable.</div>'
+          }
+        </section>`;
+      maybeScrollHomeHash();
+    } catch {
+      if (token !== currentToken) return;
+      host.innerHTML = `<section class="pqscan-section"><div class="pqscan-section-head"><div><h2>PQ Protocol Replacement Matrix</h2><p>Unable to load <code>/api/pq/protocol-matrix</code>.</p></div></div></section>`;
     }
   }
 
@@ -74,7 +389,27 @@
   async function renderHome() {
     clearTimer();
     destroyBlockStrip();
+    destroyFirehose();
+    homeHashScrolled = false;
     const token = ++currentToken;
+    const ensureHomeShell = () => {
+      if ($('explorerFirehose') && $('explorerBlockStrip') && $('explorerHomePanels') && $('pq-stats') && $('pq-matrix')) return false;
+      destroyBlockStrip();
+      content.innerHTML = `
+        <div id="explorerFirehose"></div>
+        <div id="explorerBlockStrip"></div>
+        <div id="explorerHomePanels"></div>
+        <div id="pq-stats"><section class="pqscan-section"><div class="loading">Loading program PQ adoption stats…</div></section></div>
+        <div id="pq-matrix"><section class="pqscan-section"><div class="loading">Loading PQ protocol replacement matrix…</div></section></div>`;
+      const stripHost = $('explorerBlockStrip');
+      if (stripHost && typeof Edge.mountBlockStrip === 'function') {
+        activeBlockStrip = Edge.mountBlockStrip(stripHost, { title: 'Live Agave 5 block stream', keep: 12 });
+      }
+      mountFirehoseBanner(token);
+      loadProgramStats(token);
+      loadProtocolMatrix(token);
+      return true;
+    };
     const load = async (initial = false) => {
       try {
         const data = await apiGet('/api/explorer/recent');
@@ -82,14 +417,7 @@
         const blocks = normalizeList(data?.recentBlocks, ['slot']);
         const showHeight = blocks.some((block) => block.blockHeight != null);
         const txs = normalizeList(data?.recentTransactions, ['signature']);
-        if (initial || !$('explorerBlockStrip') || !$('explorerHomePanels')) {
-          destroyBlockStrip();
-          content.innerHTML = `<div id="explorerBlockStrip"></div><div id="explorerHomePanels"></div>`;
-          const stripHost = $('explorerBlockStrip');
-          if (stripHost && typeof Edge.mountBlockStrip === 'function') {
-            activeBlockStrip = Edge.mountBlockStrip(stripHost, { title: 'Live Agave 5 block stream', keep: 12 });
-          }
-        }
+        ensureHomeShell();
         const panels = $('explorerHomePanels');
         if (!panels) return;
         panels.innerHTML = `
@@ -163,7 +491,10 @@
       }
     };
     await load(true);
-    if (token === currentToken) refreshTimer = setInterval(() => { if (!document.hidden) load(false); }, 5000);
+    if (token === currentToken) {
+      refreshTimer = setInterval(() => { if (!document.hidden) load(false); }, 5000);
+      statsRefreshTimer = setInterval(() => { if (!document.hidden) loadProgramStats(token); }, 15000);
+    }
   }
 
   function base64ToBytes(b64) {
@@ -364,9 +695,88 @@
     }
   }
 
+  function renderTxPqMetricsHtml(m) {
+    if (!m || typeof m !== 'object') return '';
+    const wire = Number(m.wireBytes ?? 0);
+    const headroom = V2_MAX_WIRE_BYTES - wire;
+    const usedPct = Math.max(0, Math.min(100, (wire / V2_MAX_WIRE_BYTES) * 100));
+    const baseBytes = Number(m.classicalEquivalentBytes ?? 0);
+    const overhead = Number(m.pqOverheadBytes ?? 0);
+    const ratio = Number(m.overheadRatio ?? 1);
+    const shreds = Number(m.shredsUsed ?? Math.ceil(wire / SHRED_PAYLOAD_BYTES));
+    const decoded = Array.isArray(m.decodedInstructions) ? m.decodedInstructions : [];
+    const handles = m.handles && typeof m.handles === 'object' ? Object.entries(m.handles).filter(([, h]) => Boolean(h)) : [];
+    const fitBadge = m.fitsV2Cap
+      ? '<span class="badge badge-soft-mint">Fits 4,928 B V2 cap</span>'
+      : m.fits8KiB
+        ? '<span class="badge badge-warn">Exceeds 4,928 B (fits 8 KiB)</span>'
+        : '<span class="badge badge-danger">Exceeds 8 KiB</span>';
+
+    const ixBadges = decoded.length
+      ? `<div class="pqscan-ix-badges">${decoded
+          .map((ix) => {
+            const prog = ix.label || ix.program || 'Unknown';
+            const op = ix.instruction || 'Unknown';
+            const meta = [ix.dataBytes != null ? `${fmt.num(ix.dataBytes)} B data` : '', ix.accountCount != null ? `${ix.accountCount} accts` : ''].filter(Boolean).join(' · ');
+            const memo = ix.memo ? ` · "${escapeHtml(String(ix.memo).slice(0, 48))}"` : '';
+            return `<span class="pqscan-ix-badge"><strong>${escapeHtml(prog)}</strong><span>${escapeHtml(op)}</span>${meta ? `<small>${escapeHtml(meta)}${memo}</small>` : ''}</span>`;
+          })
+          .join('')}</div>`
+      : '<div class="tiny muted" style="margin-top:6px">No decoded protocol instructions.</div>';
+
+    const handleChips = handles.length
+      ? `<div style="margin-top:14px"><p class="label">.pq handles for involved accounts</p><div class="pqscan-handle-list">${handles
+          .map(([addr, fqdn]) => `<a class="pqscan-handle-chip" href="${addressLink(addr)}">${escapeHtml(fqdn)} <span>${escapeHtml(fmt.shortAddr(addr, 4, 4))}</span></a>`)
+          .join('')}</div></div>`
+      : '';
+
+    return `
+      <section class="pqscan-section" aria-label="PQ wire metrics and decoded protocol instructions">
+        <div class="pqscan-section-head">
+          <div>
+            <h2>PQ Wire Metrics &amp; Protocol Decode</h2>
+            <p>${m.exactWire ? 'Exact raw wire buffer measurement' : 'Computed wire size from RPC message &amp; typed signature headers'} vs 4,928 B (4 × 1,232 B) V2 limit.</p>
+          </div>
+          <div class="row">${fitBadge}<span class="badge badge-pq">${m.mlDsaSigners ?? 0} ML-DSA-44 · ${m.ed25519Signers ?? 0} Ed25519</span></div>
+        </div>
+        <div class="pqscan-kpi-grid">
+          <div class="pqscan-kpi">
+            <span>Wire Size</span>
+            <b>${fmt.num(wire)} B</b>
+            <small>Msg ${fmt.num(m.messageBytes ?? 0)} B · Sigs ${fmt.num(m.signatureBytes ?? 0)} B</small>
+          </div>
+          <div class="pqscan-kpi">
+            <span>Headroom vs 4,928 B</span>
+            <b style="color:${headroom >= 0 ? '#047857' : '#b45309'}">${headroom >= 0 ? `${fmt.num(headroom)} B` : `-${fmt.num(Math.abs(headroom))} B`}</b>
+            <small>${usedPct.toFixed(1)}% of single-signer V2 cap</small>
+          </div>
+          <div class="pqscan-kpi">
+            <span>PQ Blowup</span>
+            <b>${ratio.toFixed(2)}×</b>
+            <small>vs ${fmt.num(baseBytes)} B Ed25519 (+${fmt.num(overhead)} B)</small>
+          </div>
+          <div class="pqscan-kpi">
+            <span>Turbine Shreds</span>
+            <b>${fmt.num(shreds)}</b>
+            <small>@ ${fmt.num(SHRED_PAYLOAD_BYTES)} B payload/shred</small>
+          </div>
+        </div>
+        <div class="pqscan-blowup-bar" role="img" aria-label="Wire size vs 4,928 B cap">
+          <div class="pqscan-blowup-seg is-pq" style="width:${Math.max(wire > 0 ? 4 : 0, usedPct).toFixed(1)}%">${fmt.num(wire)} B</div>
+          ${headroom > 0 ? `<div class="pqscan-blowup-seg is-free" style="width:${Math.max(0, 100 - usedPct).toFixed(1)}%">${fmt.num(headroom)} B free</div>` : ''}
+        </div>
+        <div style="margin-top:12px">
+          <p class="label">Decoded protocol instructions</p>
+          ${ixBadges}
+        </div>
+        ${handleChips}
+      </section>`;
+  }
+
   async function renderTx(sig) {
     clearTimer();
     destroyBlockStrip();
+    destroyFirehose();
     const token = ++currentToken;
     if (!isValidSignature(sig)) {
       content.innerHTML = errorPane('Invalid transaction signature. <a href="/explorer">Back to explorer</a>');
@@ -374,7 +784,10 @@
     }
     content.innerHTML = loadingPane('Loading transaction…');
     try {
-      const data = await apiGet(`/api/explorer/tx/${encodeURIComponent(sig)}`);
+      const [data, txMetrics] = await Promise.all([
+        apiGet(`/api/explorer/tx/${encodeURIComponent(sig)}`),
+        apiGet(`/api/pq/tx-metrics/${encodeURIComponent(sig)}`).catch(() => null),
+      ]);
       if (token !== currentToken) return;
       document.title = `Tx ${fmt.shortSig(sig)} · Explorer · PQSOL`;
       const st = statusBits(data);
@@ -487,6 +900,7 @@
             </dl>
           </section>
         </div>
+        ${renderTxPqMetricsHtml(txMetrics)}
         ${isPq ? '<section class="sol-sheet" id="txPqVerifier"><div class="loading" style="padding:20px">Fetching raw Transaction V2 wire bytes from RPC and verifying ML-DSA-44 locally…</div></section>' : ''}
         <section class="sol-sheet" aria-label="Transaction details tabs">
           <div class="sol-tabs-bar">
@@ -536,7 +950,7 @@
     ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL: 'Associated Token',
     ComputeBudget111111111111111111111111111111: 'Compute Budget',
     MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr: 'Memo Program',
-    '6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS': 'edge-escrow (Cadence)',
+    '6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS': 'edge-escrow (Latch)',
     Vote111111111111111111111111111111111111111: 'Vote Program',
   });
 
@@ -549,9 +963,75 @@
     return `<button type="button" class="sol-copy-icon" data-copy="${escapeHtml(value)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg></button>`;
   }
 
+  function renderBlockBlowupHtml(bm) {
+    if (!bm || typeof bm !== 'object') return '';
+    const totalWire = Number(bm.totalWireBytes ?? 0);
+    const totalBase = Number(bm.totalClassicalBytes ?? 0);
+    const pqOverhead = Math.max(0, totalWire - totalBase);
+    const basePct = totalWire > 0 ? (totalBase / totalWire) * 100 : 100;
+    const pqPct = totalWire > 0 ? (pqOverhead / totalWire) * 100 : 0;
+    const ratio = Number(bm.blockBlowupRatio ?? 1);
+    const shreds = Number(bm.totalDataShreds ?? 0);
+    const mbps = Number(bm.estimatedIngressMbps ?? 0);
+    const mlSigners = Number(bm.totalMlDsaSigners ?? 0);
+    const edSigners = Number(bm.totalEd25519Signers ?? 0);
+    const mlTxs = Number(bm.mlDsaTxCount ?? 0);
+    const edTxs = Number(bm.ed25519TxCount ?? 0);
+    const cuPct = Number(bm.cuUtilizationPct ?? 0);
+    return `
+      <section class="pqscan-section" id="blkPqBlowup" aria-label="Whole-block PQ blowup metrics">
+        <div class="pqscan-section-head">
+          <div>
+            <h2>Whole-Block PQ Blowup</h2>
+            <p>Measured aggregate wire overhead of ML-DSA-44 signatures vs classical Ed25519 baseline across block #${fmt.slot(bm.slot)}.</p>
+          </div>
+          <div class="row">
+            <span class="pqscan-fh-pill ${bottleneckClass(bm.bottleneck)}">${escapeHtml(bottleneckLabel(bm.bottleneck))}</span>
+            <span class="badge badge-pq">CU ${cuPct.toFixed(2)}%</span>
+          </div>
+        </div>
+        <div class="pqscan-kpi-grid">
+          <div class="pqscan-kpi">
+            <span>Block Wire vs Ed25519</span>
+            <b>${fmt.num(totalWire)} B</b>
+            <small>Classical baseline: ${fmt.num(totalBase)} B</small>
+          </div>
+          <div class="pqscan-kpi">
+            <span>Blowup Ratio</span>
+            <b>${ratio.toFixed(2)}×</b>
+            <small>+${fmt.num(pqOverhead)} B PQ overhead</small>
+          </div>
+          <div class="pqscan-kpi">
+            <span>Turbine Shreds</span>
+            <b>${fmt.num(shreds)}</b>
+            <small>@ ${fmt.num(SHRED_PAYLOAD_BYTES)} B · ~${mbps.toFixed(2)} Mbps</small>
+          </div>
+          <div class="pqscan-kpi">
+            <span>ML-DSA-44 vs Ed25519</span>
+            <b>${fmt.num(mlSigners)} / ${fmt.num(edSigners)}</b>
+            <small>Signers · ${fmt.num(mlTxs)} V2 / ${fmt.num(edTxs)} legacy txs</small>
+          </div>
+        </div>
+        ${
+          totalWire > 0
+            ? `<div class="pqscan-blowup-bar" role="img" aria-label="Classical baseline vs ML-DSA-44 signature overhead">
+                <div class="pqscan-blowup-seg is-base" style="width:${Math.max(4, basePct).toFixed(1)}%">Ed25519 ${basePct.toFixed(0)}%</div>
+                ${pqPct > 0 ? `<div class="pqscan-blowup-seg is-pq" style="width:${Math.max(4, pqPct).toFixed(1)}%">ML-DSA-44 +${pqPct.toFixed(0)}%</div>` : ''}
+              </div>
+              <div class="pqscan-blowup-legend">
+                <span>Classical baseline: ${fmt.num(totalBase)} B</span>
+                <span>PQ signature overhead: +${fmt.num(pqOverhead)} B</span>
+                <span>Total block wire: ${fmt.num(totalWire)} B (${fmt.num(shreds)} data shreds)</span>
+              </div>`
+            : '<div class="tiny muted">Empty slot — 0 bytes / 0 shreds.</div>'
+        }
+      </section>`;
+  }
+
   async function renderBlock(slotStr) {
     clearTimer();
     destroyBlockStrip();
+    destroyFirehose();
     const token = ++currentToken;
     if (!/^\d{1,12}$/.test(String(slotStr || ''))) {
       content.innerHTML = errorPane('Invalid slot number. <a href="/explorer">Back to explorer</a>');
@@ -560,7 +1040,10 @@
     const slotNum = Number(slotStr);
     content.innerHTML = loadingPane(`Loading block #${fmt.slot(slotNum)}…`);
     try {
-      const data = await apiGet(`/api/explorer/block/${encodeURIComponent(slotStr)}`);
+      const [data, blockMetrics] = await Promise.all([
+        apiGet(`/api/explorer/block/${encodeURIComponent(slotStr)}`),
+        apiGet(`/api/pq/block-metrics/${encodeURIComponent(slotStr)}`).catch(() => null),
+      ]);
       if (token !== currentToken) return;
       document.title = `Block ${fmt.slot(data.slot)} · PQSOL Explorer`;
       const txs = Array.isArray(data.transactions) ? data.transactions : [];
@@ -724,6 +1207,8 @@
           </section>
         </div>
 
+        ${renderBlockBlowupHtml(blockMetrics)}
+
         <section class="sol-sheet" aria-label="Block activity">
           <div class="sol-tabs-bar">
             <div class="sol-tabs" role="tablist" aria-label="Block activity tabs" id="blkTabs">
@@ -844,9 +1329,55 @@
     }
   }
 
+  async function loadTokenHolders(mint, token) {
+    const host = $('addrTokenHolders');
+    if (!host) return;
+    try {
+      const data = await apiGet(`/api/pq/token-holders/${encodeURIComponent(mint)}`);
+      if (token !== currentToken) return;
+      const holders = Array.isArray(data?.holders) ? data.holders : [];
+      if (!holders.length) return;
+      const supplyText = data?.supply?.uiAmountString || fmt.num(data?.supply?.uiAmount ?? 0);
+      host.innerHTML = `
+        <section class="pqscan-section" aria-label="Top token holders">
+          <div class="pqscan-section-head">
+            <div>
+              <h2>Top Token Holders</h2>
+              <p>Largest SPL token accounts for this mint with reverse-resolved <code>.pq</code> identities.</p>
+            </div>
+            <div class="pqscan-matrix-meta">
+              <span>Supply: ${escapeHtml(String(supplyText))}</span>
+              <span>Holders shown: ${fmt.num(data?.holderCount ?? holders.length)}</span>
+            </div>
+          </div>
+          <div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th class="num">#</th><th>Owner</th><th>.pq Handle</th><th class="num">Balance</th><th class="num">% of Supply</th></tr></thead><tbody>${holders
+            .map((h) => {
+              const displayOwner = h.owner || h.address;
+              const isFallbackAcct = !h.owner;
+              const pct = Math.max(0, Math.min(100, Number(h.pctOfSupply ?? 0)));
+              const balText = h.uiAmountString || fmt.num(h.uiAmount ?? 0);
+              const handleHtml = h.handle
+                ? `<a class="badge badge-pq name-pill" href="/names?q=${encodeURIComponent(h.handle)}">${escapeHtml(h.handle)}</a>`
+                : '<span class="muted">—</span>';
+              return `<tr>
+                <td class="num mono muted">${fmt.num(h.rank ?? 0)}</td>
+                <td><a class="mono tiny" href="${addressLink(displayOwner)}">${escapeHtml(fmt.shortAddr(displayOwner, 6, 6))}</a>${isFallbackAcct ? ' <span class="muted tiny">(token acct)</span>' : ''}</td>
+                <td>${handleHtml}</td>
+                <td class="num mono">${escapeHtml(String(balText))}</td>
+                <td class="num mono"><span class="pqscan-bar-track is-mint"><i style="width:${pct.toFixed(1)}%"></i></span>${pct.toFixed(2)}%</td>
+              </tr>`;
+            })
+            .join('')}</tbody></table></div>
+        </section>`;
+    } catch {
+      // Not an SPL mint (e.g. a token account) — keep hidden cleanly.
+    }
+  }
+
   async function renderAddress(addr) {
     clearTimer();
     destroyBlockStrip();
+    destroyFirehose();
     const token = ++currentToken;
     if (!isValidAddress(addr)) {
       content.innerHTML = errorPane('Invalid address. <a href="/explorer">Back to explorer</a>');
@@ -923,6 +1454,8 @@
           </section>
         </div>
 
+        <div id="addrTokenHolders"></div>
+
         <section class="sol-sheet" aria-label="Account activity">
           <div class="sol-tabs-bar">
             <div class="sol-tabs" role="tablist" id="addrTabs">
@@ -979,6 +1512,9 @@
         renderAddrTab(btn.dataset.addrTab);
       });
       renderAddrTab('txs');
+      if (data.owner === SPL_TOKEN_PROGRAM_ID || data.owner === SPL_TOKEN_2022_PROGRAM_ID || data.isMint === true) {
+        loadTokenHolders(addr, token);
+      }
     } catch (err) {
       if (token !== currentToken) return;
       content.innerHTML = errorPane(`${escapeHtml(err?.status === 404 ? 'Address not found.' : err?.message || 'Could not load address.')} <a href="/explorer">Back to explorer</a>`);
@@ -988,7 +1524,14 @@
   function clearTimer() {
     clearInterval(refreshTimer);
     refreshTimer = null;
+    clearInterval(statsRefreshTimer);
+    statsRefreshTimer = null;
   }
+  window.addEventListener('beforeunload', () => {
+    clearTimer();
+    destroyFirehose();
+    destroyBlockStrip();
+  });
   async function renderRoute() {
     destroyBlockStrip();
     const route = parseRoute();

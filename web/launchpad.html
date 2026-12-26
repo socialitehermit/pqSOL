@@ -3,36 +3,166 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Launchpad · PQSOL</title>
+    <title>LocusPad · Launchpad · PQSOL</title>
     <meta name="description" content="Launch a native bonding-curve token paired with $PQSOL on PQSOL. Fixed 1B supply, graduated AMM, 80% of fees burned forever." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="PQSOL" />
-    <meta property="og:title" content="Launchpad · PQSOL" />
+    <meta property="og:title" content="LocusPad · Launchpad · PQSOL" />
     <meta property="og:description" content="Launch a native bonding-curve token paired with $PQSOL on PQSOL. Fixed 1B supply, graduated AMM, 80% of fees burned forever." />
     <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
-    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css?v=20261226c" />
-    <script defer src="/shared.js?v=20261226c"></script>
+    <link rel="icon" href="/assets/ecosystem/flint.svg?v=20261226k" type="image/svg+xml" />
+    <link rel="preload" href="/assets/fonts/heros-regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" />
+    <link rel="stylesheet" href="/fonts.css?v=20261226l" />
+    <link rel="stylesheet" href="/style.css?v=20261226o" />
+    <link rel="stylesheet" href="/apps-redesign.css?v=20261226t" />
+    <script defer src="/shared.js?v=20261226w"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226c"></script>
-    <script defer src="/launchpad.js?v=20261226c"></script>
+    <script defer src="/wallet-core.js?v=20261226w"></script>
+    <script defer src="/launchpad.js?v=20261226w"></script>
+    <style>
+      body.app-locus .pq-wire-pill {
+        border-color: rgba(78, 242, 184, 0.32) !important;
+        background: rgba(78, 242, 184, 0.08) !important;
+        color: #4ef2b8 !important;
+        font-family: var(--mono);
+      }
+      body.app-locus .lp-section {
+        margin-top: 16px;
+        padding: 14px;
+        border: 1px solid var(--edge);
+        background: var(--panel-2);
+      }
+      body.app-locus .lp-section-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+      body.app-locus .lp-section-head h3 {
+        margin: 0;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+      body.app-locus .lp-social-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+      }
+      @media (max-width: 720px) {
+        body.app-locus .lp-social-grid { grid-template-columns: 1fr; }
+      }
+      body.app-locus .lp-slider-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      body.app-locus .lp-slider-row input[type="range"] {
+        flex: 1;
+        accent-color: var(--accent);
+        cursor: pointer;
+      }
+      body.app-locus .lp-slider-val {
+        min-width: 96px;
+        text-align: right;
+        font-family: var(--mono);
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+      body.app-locus .lp-preset-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      body.app-locus .lp-preset-btn {
+        padding: 6px 11px;
+        border: 1px solid var(--edge);
+        background: var(--panel);
+        color: var(--muted);
+        font: 600 12px/1 var(--mono);
+        cursor: pointer;
+        transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+      }
+      body.app-locus .lp-preset-btn[aria-pressed="true"] {
+        border-color: var(--accent);
+        background: rgba(255, 77, 46, 0.14);
+        color: var(--ink);
+      }
+      body.app-locus .lp-profile-kpis {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        margin: 12px 0;
+      }
+      body.app-locus .lp-profile-kpi {
+        padding: 10px;
+        border: 1px solid var(--edge);
+        background: var(--panel-2);
+      }
+      body.app-locus .lp-profile-kpi span {
+        display: block;
+        font-size: 11px;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      body.app-locus .lp-profile-kpi b {
+        display: block;
+        margin-top: 4px;
+        font: 600 13.5px/1.2 var(--mono);
+        color: var(--ink);
+      }
+      body.app-locus .lp-profile-kpi.is-mint b {
+        color: #4ef2b8;
+      }
+      body.app-locus .lp-post-tax {
+        margin-top: 10px;
+        padding-top: 10px;
+        border-top: 1px solid var(--edge);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+    </style>
   </head>
-  <body class="page-launchpad">
+  <body class="page-launchpad app-standalone app-product app-locus">
     <div class="site">
       <header class="wrap"></header>
       <div id="mintStrip" class="solc-strip"></div>
       <main class="page">
-        <div class="wrap inner">
-          <div class="page-head">
-            <div>
-              <h1>Launch a token</h1>
+        <!-- Pump.fun-inspired dark creator studio top bar (straight into launch form) -->
+        <section class="pump-topbar" aria-label="LocusPad launch studio">
+          <div class="wrap pump-topbar-inner">
+            <div class="pump-title-row">
+              <img src="/assets/ecosystem/flint.svg?v=20261226k" width="42" height="42" alt="" />
+              <div>
+                <h1>Create a new coin</h1>
+                <p>Fixed 1B supply, mint revoked at slot 0, instant BasisDEX bonding curve.</p>
+              </div>
+            </div>
+            <div class="pump-pills">
+              <span class="pq-wire-pill" id="pqWireBadge" title="PQSOL Transaction V2 ML-DSA-44 wire size">~4,348 B · 1-signer ML-DSA-44</span>
+              <span><b>1,000 PQSOL</b> fee (80% burn)</span>
+              <span><b>500k PQSOL</b> auto AMM lock</span>
+              <a href="/docs/locuspad/overview">Docs ↗</a>
             </div>
           </div>
+        </section>
+
+        <div class="wrap inner app-body">
 
           <div class="split-layout">
             <form id="launchForm" class="panel-card" novalidate>
@@ -44,6 +174,42 @@
                 <label class="field">Symbol<input id="tokenSymbol" maxlength="10" required placeholder="LCAT" autocomplete="off" style="text-transform:uppercase" /></label>
               </div>
               <label class="field" style="margin-top:14px">Description<textarea id="tokenDescription" maxlength="500" rows="3" placeholder="What is this token about?"></textarea></label>
+
+              <div class="lp-section">
+                <div class="lp-section-head">
+                  <h3>Social links (optional)</h3>
+                  <span class="tiny muted">Included in token metadata</span>
+                </div>
+                <div class="lp-social-grid">
+                  <label class="field">Twitter / X<input id="socialTwitter" maxlength="80" placeholder="@handle or URL" autocomplete="off" /></label>
+                  <label class="field">Telegram<input id="socialTelegram" maxlength="80" placeholder="t.me/group" autocomplete="off" /></label>
+                  <label class="field">Website<input id="socialWebsite" maxlength="100" placeholder="https://…" autocomplete="off" /></label>
+                </div>
+              </div>
+
+              <div class="lp-section">
+                <div class="lp-section-head">
+                  <h3>Creator fee &amp; anti-sniper protection (optional)</h3>
+                  <span class="badge badge-neutral" id="creatorFeeBadge">0% creator fee</span>
+                </div>
+                <label class="field">Creator fee share (0–500 bps)
+                  <div class="lp-slider-row">
+                    <input id="creatorFeeBps" type="range" min="0" max="500" step="10" value="0" />
+                    <span class="lp-slider-val" id="creatorFeeValue">0 bps (0.00%)</span>
+                  </div>
+                </label>
+                <p class="hint" id="creatorFeeHint" style="margin:6px 0 12px">On-chain Tag 7 <span class="mono">CREATE_MARKET_PQ</span> caps creator fee at 100 bps (1.00%). Higher values are recorded as metadata target.</p>
+                <div>
+                  <span class="tiny" style="font-weight:600;display:block">Block-0 Sniper Tax preset (Tag 17 · post-launch)</span>
+                  <input type="hidden" id="block0TaxPreset" value="off" />
+                  <div class="lp-preset-row" role="group" aria-label="Block-0 Sniper Tax preset">
+                    <button type="button" class="lp-preset-btn" data-b0-preset="off" aria-pressed="true">Off</button>
+                    <button type="button" class="lp-preset-btn" data-b0-preset="1000:5" aria-pressed="false">10% · 5 slots</button>
+                    <button type="button" class="lp-preset-btn" data-b0-preset="2500:5" aria-pressed="false">25% · 5 slots</button>
+                  </div>
+                  <p class="hint" style="margin:6px 0 0">When enabled, a 1-click <span class="mono">configure-block0-tax</span> action appears immediately after launch to burn extra sniper fees during early slots.</p>
+                </div>
+              </div>
 
               <fieldset style="border:0;padding:0;margin:16px 0 0;min-width:0">
                 <legend style="font-size:12.5px;font-weight:500;padding:0">Artwork (square WebP, ≤ 75 KiB)</legend>
@@ -113,7 +279,32 @@
                   <h3 id="posterName">Your token</h3>
                   <span id="posterSymbol">$SYMBOL</span>
                 </div>
-                <p class="hint">This is how your token appears on its market page.</p>
+                <div class="poster-specs" aria-label="Launch invariants">
+                  <span>1B fixed</span>
+                  <span>Mint revoked</span>
+                  <span>500k lock</span>
+                </div>
+                <p class="hint">This is how your token appears on its BasisDEX market page.</p>
+              </section>
+
+              <section class="panel-card" id="creatorProfileCard">
+                <div class="between">
+                  <h2>Creator Fees &amp; Cashback</h2>
+                  <span class="badge badge-neutral" id="profileHandleBadge">Wallet</span>
+                </div>
+                <p class="hint" id="profileStatus" style="margin:8px 0 0">Connect a wallet to check accrued creator fees and claimable cashback.</p>
+                <div class="lp-profile-kpis" id="profileKpis" hidden>
+                  <div class="lp-profile-kpi"><span>Creator Fees</span><b id="profileCreatorFees">0 PQSOL</b></div>
+                  <div class="lp-profile-kpi is-mint"><span>Cashback</span><b id="profileCashback">0 PQSOL</b></div>
+                  <div class="lp-profile-kpi"><span>Coins Created</span><b id="profileCoinsCount">0</b></div>
+                  <div class="lp-profile-kpi"><span>Comments / Likes</span><b id="profileSocialCount">0 / 0</b></div>
+                </div>
+                <div class="actions" style="margin-top:10px;display:flex;gap:8px">
+                  <button type="button" class="button button-primary btn-sm full" id="claimCashbackBtn" disabled>Claim Cashback</button>
+                  <button type="button" class="button btn-sm" id="refreshProfileBtn">↻</button>
+                </div>
+                <p class="error-text" id="profileError" role="alert" hidden></p>
+                <div id="profileResult" class="result-box" style="margin-top:10px" hidden></div>
               </section>
 
               <section class="panel-card">

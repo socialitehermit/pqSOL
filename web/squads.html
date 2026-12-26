@@ -1,0 +1,1400 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>PQ Squads v4 · Post-Quantum Multisig &amp; Treasury</title>
+    <meta name="description" content="Post-quantum M-of-N treasury multisig on PQSOL L1. Native SBPFv3 pq-squads program with 1-signer ML-DSA-44 voting, tx buffers, batches, and spending limits." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="PQSOL" />
+    <meta property="og:title" content="PQ Squads v4 · Post-Quantum Multisig &amp; Treasury" />
+    <meta property="og:description" content="Post-quantum M-of-N treasury multisig on PQSOL L1. Native SBPFv3 pq-squads program with 1-signer ML-DSA-44 voting, tx buffers, batches, and spending limits." />
+    <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
+    <link rel="icon" href="/assets/ecosystem/cadence.svg?v=20261226k" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" />
+    <link rel="preload" href="/assets/fonts/heros-regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/fonts.css?v=20261226l" />
+    <link rel="stylesheet" href="/style.css?v=20261226o" />
+    <link rel="stylesheet" href="/apps-redesign.css?v=20261226t" />
+    <style>
+      body.app-product.app-squads {
+        --sq-bg: #090d16;
+        --sq-surface: #111827;
+        --sq-surface-2: #161f33;
+        --sq-surface-3: #0d1322;
+        --sq-border: #1e293b;
+        --sq-border-hi: #334155;
+        --sq-ink: #f1f5f9;
+        --sq-muted: #94a3b8;
+        --sq-subtle: #64748b;
+        --sq-indigo: #6366f1;
+        --sq-indigo-hi: #818cf8;
+        --sq-cyan: #22d3ee;
+        --sq-emerald: #10b981;
+        --sq-amber: #f59e0b;
+        --sq-rose: #f43f5e;
+        --font: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+        --display: 'Space Grotesk', 'Plus Jakarta Sans', sans-serif;
+        --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+        --ink: var(--sq-ink);
+        --muted: var(--sq-muted);
+        --edge: var(--sq-border);
+        --edge-soft: var(--sq-surface-2);
+        --panel: var(--sq-surface);
+        --white: var(--sq-surface);
+        --paper: var(--sq-bg);
+        --accent: var(--sq-indigo);
+        background: var(--sq-bg);
+        color: var(--sq-ink);
+        font-family: var(--font);
+        letter-spacing: 0;
+      }
+
+      body.app-squads main.page * {
+        letter-spacing: 0;
+        box-sizing: border-box;
+      }
+
+      body.app-product.app-squads .page {
+        background:
+          radial-gradient(960px 420px at 14% -80px, rgba(99, 102, 241, 0.16), transparent 68%),
+          radial-gradient(760px 360px at 88% -40px, rgba(34, 211, 238, 0.10), transparent 64%),
+          var(--sq-bg);
+        min-height: calc(100vh - 68px);
+      }
+
+      body.app-squads .site-footer {
+        background: #060910;
+        border-top: 1px solid var(--sq-border);
+        color: var(--sq-muted);
+      }
+
+      body.app-squads .site-footer a {
+        color: #cbd5e1;
+      }
+
+      .sq-wrap {
+        max-width: 1220px;
+        margin: 0 auto;
+        padding: clamp(28px, 4vw, 44px) var(--gutter, 20px) 84px;
+      }
+
+      /* Header */
+      .sq-hero {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-end;
+        gap: 24px;
+        flex-wrap: wrap;
+        margin-bottom: 22px;
+      }
+
+      .sq-brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 5px 12px 5px 6px;
+        border-radius: 999px;
+        background: rgba(99, 102, 241, 0.12);
+        border: 1px solid rgba(99, 102, 241, 0.34);
+        color: #c7d2fe;
+        font-size: 12px;
+        font-weight: 600;
+        margin-bottom: 14px;
+      }
+
+      .sq-brand img {
+        width: 22px;
+        height: 22px;
+        border-radius: 6px;
+      }
+
+      .sq-hero h1 {
+        margin: 0;
+        font-family: var(--display);
+        font-size: clamp(28px, 3.8vw, 42px);
+        line-height: 1.08;
+        font-weight: 700;
+        color: #f8fafc;
+        letter-spacing: -0.02em;
+      }
+
+      .sq-hero p {
+        margin: 10px 0 0;
+        max-width: 680px;
+        font-size: 14.5px;
+        line-height: 1.6;
+        color: var(--sq-muted);
+      }
+
+      .sq-hero-actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      /* Wire-Size Proof Strip */
+      .sq-proof-strip {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+        margin-bottom: 24px;
+      }
+
+      .sq-proof-card {
+        background: linear-gradient(180deg, rgba(22, 31, 51, 0.9), rgba(17, 24, 39, 0.92));
+        border: 1px solid var(--sq-border);
+        border-radius: 14px;
+        padding: 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+
+      .sq-proof-card.is-accent {
+        border-color: rgba(99, 102, 241, 0.42);
+        background: linear-gradient(180deg, rgba(99, 102, 241, 0.14), rgba(17, 24, 39, 0.95));
+      }
+
+      .sq-proof-card .k {
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--sq-subtle);
+      }
+
+      .sq-proof-card .v {
+        font-family: var(--mono);
+        font-size: 15.5px;
+        font-weight: 700;
+        color: #f8fafc;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        word-break: break-all;
+      }
+
+      .sq-proof-card .v.cyan { color: var(--sq-cyan); }
+      .sq-proof-card .v.indigo { color: var(--sq-indigo-hi); }
+
+      .sq-proof-card .s {
+        font-size: 12px;
+        color: var(--sq-muted);
+        line-height: 1.4;
+      }
+
+      /* Main Layout */
+      .sq-layout {
+        display: grid;
+        grid-template-columns: 330px minmax(0, 1fr);
+        gap: 20px;
+        align-items: start;
+      }
+
+      .sq-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      /* Cards */
+      .sq-card {
+        background: var(--sq-surface);
+        border: 1px solid var(--sq-border);
+        border-radius: 16px;
+        padding: 18px 20px;
+        box-shadow: 0 12px 32px rgba(2, 6, 23, 0.32);
+      }
+
+      .sq-card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 14px;
+        flex-wrap: wrap;
+      }
+
+      .sq-card-head h2,
+      .sq-card-head h3 {
+        margin: 0;
+        font-family: var(--display);
+        font-size: 16px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+
+      .sq-card-sub {
+        margin: 3px 0 0;
+        font-size: 12.5px;
+        color: var(--sq-muted);
+      }
+
+      /* Badges & Pills */
+      .sq-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 600;
+        font-family: var(--mono);
+        background: rgba(99, 102, 241, 0.14);
+        border: 1px solid rgba(99, 102, 241, 0.32);
+        color: #c7d2fe;
+        white-space: nowrap;
+      }
+
+      .sq-pill.cyan {
+        background: rgba(34, 211, 238, 0.12);
+        border-color: rgba(34, 211, 238, 0.32);
+        color: #a5f3fc;
+      }
+
+      .sq-pill.green {
+        background: rgba(16, 185, 129, 0.14);
+        border-color: rgba(16, 185, 129, 0.35);
+        color: #6ee7b7;
+      }
+
+      .sq-pill.amber {
+        background: rgba(245, 158, 11, 0.14);
+        border-color: rgba(245, 158, 11, 0.35);
+        color: #fcd34d;
+      }
+
+      .sq-pill.rose {
+        background: rgba(244, 63, 94, 0.14);
+        border-color: rgba(244, 63, 94, 0.35);
+        color: #fda4af;
+      }
+
+      .sq-pill.slate {
+        background: rgba(148, 163, 184, 0.12);
+        border-color: rgba(148, 163, 184, 0.28);
+        color: #cbd5e1;
+      }
+
+      .sq-perm-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 7px;
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 600;
+        font-family: var(--mono);
+        margin-right: 4px;
+        background: #1e293b;
+        color: #cbd5e1;
+        border: 1px solid #334155;
+      }
+
+      .sq-perm-badge.init { border-color: rgba(34, 211, 238, 0.4); color: #67e8f9; background: rgba(34, 211, 238, 0.08); }
+      .sq-perm-badge.vote { border-color: rgba(99, 102, 241, 0.45); color: #a5b4fc; background: rgba(99, 102, 241, 0.1); }
+      .sq-perm-badge.exec { border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7; background: rgba(16, 185, 129, 0.08); }
+
+      /* Buttons */
+      .sq-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        padding: 9px 14px;
+        border-radius: 10px;
+        border: 1px solid var(--sq-border-hi);
+        background: var(--sq-surface-2);
+        color: #f1f5f9;
+        font-family: var(--font);
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        text-decoration: none;
+        transition: border-color 0.15s, background 0.15s, transform 0.1s;
+        white-space: nowrap;
+      }
+
+      .sq-btn:hover:not(:disabled) {
+        border-color: var(--sq-indigo-hi);
+        background: #1d2842;
+      }
+
+      .sq-btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      .sq-btn.primary {
+        background: linear-gradient(135deg, #6366f1, #4f46e5);
+        border-color: #6366f1;
+        color: #ffffff;
+        box-shadow: 0 6px 18px rgba(99, 102, 241, 0.28);
+      }
+
+      .sq-btn.primary:hover:not(:disabled) {
+        background: linear-gradient(135deg, #818cf8, #6366f1);
+        border-color: #818cf8;
+      }
+
+      .sq-btn.cyan {
+        background: rgba(34, 211, 238, 0.14);
+        border-color: rgba(34, 211, 238, 0.42);
+        color: #a5f3fc;
+      }
+
+      .sq-btn.cyan:hover:not(:disabled) {
+        background: rgba(34, 211, 238, 0.22);
+      }
+
+      .sq-btn.success {
+        background: rgba(16, 185, 129, 0.16);
+        border-color: rgba(16, 185, 129, 0.45);
+        color: #6ee7b7;
+      }
+
+      .sq-btn.success:hover:not(:disabled) {
+        background: rgba(16, 185, 129, 0.26);
+      }
+
+      .sq-btn.danger {
+        background: rgba(244, 63, 94, 0.12);
+        border-color: rgba(244, 63, 94, 0.36);
+        color: #fda4af;
+      }
+
+      .sq-btn.danger:hover:not(:disabled) {
+        background: rgba(244, 63, 94, 0.22);
+      }
+
+      .sq-btn.ghost {
+        background: transparent;
+        border-color: var(--sq-border);
+        color: #cbd5e1;
+      }
+
+      .sq-btn.sm {
+        padding: 6px 11px;
+        font-size: 12px;
+        border-radius: 8px;
+      }
+
+      /* Form Inputs */
+      .sq-field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .sq-field label,
+      .sq-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--sq-muted);
+      }
+
+      .sq-input,
+      .sq-select,
+      .sq-textarea {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--sq-border-hi);
+        background: var(--sq-surface-3);
+        color: #f8fafc;
+        font-family: var(--font);
+        font-size: 13.5px;
+        outline: none;
+        transition: border-color 0.15s, box-shadow 0.15s;
+      }
+
+      .sq-input.mono,
+      .sq-textarea.mono {
+        font-family: var(--mono);
+        font-size: 12.5px;
+      }
+
+      .sq-input:focus,
+      .sq-select:focus,
+      .sq-textarea:focus {
+        border-color: var(--sq-indigo-hi);
+        box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.18);
+      }
+
+      .sq-textarea {
+        resize: vertical;
+        min-height: 92px;
+        line-height: 1.5;
+      }
+
+      .sq-row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+
+      .sq-row-3 {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+      }
+
+      .sq-inline-form {
+        display: flex;
+        gap: 8px;
+      }
+
+      .sq-inline-form .sq-input {
+        flex: 1;
+        min-width: 0;
+      }
+
+      /* Sidebar Multisig List */
+      .sq-ms-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-height: 360px;
+        overflow-y: auto;
+      }
+
+      .sq-ms-item {
+        width: 100%;
+        text-align: left;
+        padding: 11px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--sq-border);
+        background: var(--sq-surface-3);
+        color: #f1f5f9;
+        cursor: pointer;
+        transition: border-color 0.15s, background 0.15s;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+
+      .sq-ms-item:hover {
+        border-color: var(--sq-border-hi);
+        background: var(--sq-surface-2);
+      }
+
+      .sq-ms-item.is-active {
+        border-color: var(--sq-indigo);
+        background: rgba(99, 102, 241, 0.12);
+      }
+
+      .sq-ms-item-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .sq-ms-addr {
+        font-family: var(--mono);
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #f8fafc;
+      }
+
+      .sq-ms-meta {
+        font-size: 11.5px;
+        color: var(--sq-muted);
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+
+      /* Pending Inbox */
+      .sq-inbox-item {
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(245, 158, 11, 0.28);
+        background: rgba(245, 158, 11, 0.06);
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+
+      .sq-inbox-item + .sq-inbox-item {
+        margin-top: 8px;
+      }
+
+      .sq-inbox-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        font-size: 12px;
+      }
+
+      /* Member Builder Rows */
+      .sq-member-row {
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--sq-border);
+        background: var(--sq-surface-3);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .sq-member-row-top {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+
+      .sq-perm-checks {
+        display: flex;
+        gap: 14px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+
+      .sq-check {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: #cbd5e1;
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .sq-check input {
+        accent-color: var(--sq-indigo);
+        width: 14px;
+        height: 14px;
+      }
+
+      /* Workspace Header & Tabs */
+      .sq-ws-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 16px;
+        flex-wrap: wrap;
+        padding-bottom: 16px;
+        border-bottom: 1px solid var(--sq-border);
+        margin-bottom: 16px;
+      }
+
+      .sq-ws-title {
+        font-family: var(--display);
+        font-size: 20px;
+        font-weight: 700;
+        color: #f8fafc;
+        margin: 0;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .sq-tabs {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-bottom: 18px;
+        background: var(--sq-surface-3);
+        padding: 5px;
+        border-radius: 12px;
+        border: 1px solid var(--sq-border);
+      }
+
+      .sq-tab {
+        padding: 8px 14px;
+        border-radius: 8px;
+        border: 0;
+        background: transparent;
+        color: var(--sq-muted);
+        font-family: var(--font);
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: color 0.15s, background 0.15s;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .sq-tab:hover {
+        color: #e2e8f0;
+      }
+
+      .sq-tab[aria-selected="true"] {
+        background: var(--sq-indigo);
+        color: #ffffff;
+        box-shadow: 0 4px 12px rgba(99, 102, 241, 0.28);
+      }
+
+      .sq-tab-count {
+        font-family: var(--mono);
+        font-size: 11px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.14);
+      }
+
+      /* KPI & Fact Rows */
+      .sq-kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+
+      .sq-kpi {
+        background: var(--sq-surface-3);
+        border: 1px solid var(--sq-border);
+        border-radius: 12px;
+        padding: 14px;
+      }
+
+      .sq-kpi .k {
+        font-size: 11.5px;
+        color: var(--sq-subtle);
+        font-weight: 600;
+        display: block;
+        margin-bottom: 5px;
+      }
+
+      .sq-kpi .v {
+        font-family: var(--mono);
+        font-size: 18px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+
+      .sq-vault-box {
+        background: linear-gradient(135deg, rgba(99, 102, 241, 0.1), rgba(34, 211, 238, 0.06));
+        border: 1px solid rgba(99, 102, 241, 0.34);
+        border-radius: 14px;
+        padding: 16px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 14px;
+        flex-wrap: wrap;
+        margin-bottom: 18px;
+      }
+
+      .sq-addr-mono {
+        font-family: var(--mono);
+        font-size: 12.5px;
+        color: #e2e8f0;
+        word-break: break-all;
+      }
+
+      /* Tables */
+      .sq-table-wrap {
+        overflow-x: auto;
+        border: 1px solid var(--sq-border);
+        border-radius: 12px;
+        background: var(--sq-surface-3);
+      }
+
+      .sq-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+
+      .sq-table th {
+        text-align: left;
+        padding: 10px 14px;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--sq-subtle);
+        border-bottom: 1px solid var(--sq-border);
+        background: rgba(17, 24, 39, 0.8);
+      }
+
+      .sq-table td {
+        padding: 11px 14px;
+        border-bottom: 1px solid rgba(30, 41, 59, 0.65);
+        color: #e2e8f0;
+        vertical-align: middle;
+      }
+
+      .sq-table tr:last-child td {
+        border-bottom: 0;
+      }
+
+      /* Proposal / Batch / Limit Cards */
+      .sq-item-card {
+        background: var(--sq-surface-3);
+        border: 1px solid var(--sq-border);
+        border-radius: 14px;
+        padding: 15px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .sq-item-card + .sq-item-card {
+        margin-top: 12px;
+      }
+
+      .sq-item-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+
+      .sq-item-title {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        flex-wrap: wrap;
+        font-family: var(--display);
+        font-size: 15px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+
+      .sq-vote-bar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .sq-progress {
+        flex: 1;
+        min-width: 120px;
+        height: 7px;
+        border-radius: 999px;
+        background: #1e293b;
+        overflow: hidden;
+      }
+
+      .sq-progress > i {
+        display: block;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #6366f1, #22d3ee);
+      }
+
+      .sq-item-detail {
+        font-size: 12.5px;
+        color: var(--sq-muted);
+        background: rgba(17, 24, 39, 0.72);
+        border: 1px solid rgba(30, 41, 59, 0.9);
+        border-radius: 10px;
+        padding: 10px 12px;
+        font-family: var(--mono);
+        line-height: 1.5;
+        word-break: break-word;
+      }
+
+      .sq-item-actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+
+      /* Alerts & Status */
+      .sq-alert {
+        border-radius: 12px;
+        padding: 11px 14px;
+        font-size: 13px;
+        line-height: 1.5;
+        margin-top: 12px;
+      }
+
+      .sq-alert.error {
+        background: rgba(244, 63, 94, 0.12);
+        border: 1px solid rgba(244, 63, 94, 0.36);
+        color: #fecdd3;
+      }
+
+      .sq-alert.ok {
+        background: rgba(16, 185, 129, 0.12);
+        border: 1px solid rgba(16, 185, 129, 0.36);
+        color: #a7f3d0;
+      }
+
+      .sq-alert.info {
+        background: rgba(34, 211, 238, 0.08);
+        border: 1px solid rgba(34, 211, 238, 0.28);
+        color: #cffafe;
+      }
+
+      .sq-alert a {
+        color: #ffffff;
+        text-decoration: underline;
+      }
+
+      .sq-empty {
+        text-align: center;
+        padding: 28px 18px;
+        color: var(--sq-muted);
+        font-size: 13.5px;
+        border: 1px dashed var(--sq-border-hi);
+        border-radius: 12px;
+        background: rgba(13, 19, 34, 0.55);
+      }
+
+      .sq-divider {
+        height: 1px;
+        background: var(--sq-border);
+        margin: 18px 0;
+      }
+
+      .sq-subpanel {
+        background: var(--sq-surface-3);
+        border: 1px solid var(--sq-border);
+        border-radius: 14px;
+        padding: 16px;
+        margin-bottom: 16px;
+      }
+
+      .sq-subpanel h3 {
+        margin: 0 0 6px;
+        font-family: var(--display);
+        font-size: 15px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+
+      .sq-subpanel p.note {
+        margin: 0 0 14px;
+        font-size: 12.5px;
+        color: var(--sq-muted);
+        line-height: 1.5;
+      }
+
+      .sq-copy-btn {
+        background: #1e293b;
+        border: 1px solid #334155;
+        color: #cbd5e1;
+        border-radius: 7px;
+        padding: 3px 8px;
+        font-size: 11px;
+        font-family: var(--mono);
+        cursor: pointer;
+      }
+
+      .sq-copy-btn:hover {
+        border-color: var(--sq-cyan);
+        color: #a5f3fc;
+      }
+
+      /* Create Multisig Drawer / Toggle Card */
+      .sq-leg-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: center;
+      }
+
+      .sq-buffer-log {
+        margin-top: 10px;
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: #a5f3fc;
+        background: #060a14;
+        border: 1px solid var(--sq-border);
+        border-radius: 10px;
+        padding: 10px 12px;
+        white-space: pre-wrap;
+        line-height: 1.5;
+      }
+
+      /* Collapsible details */
+      details.sq-details > summary {
+        list-style: none;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      details.sq-details > summary::-webkit-details-marker { display: none; }
+
+      @media (max-width: 1040px) {
+        .sq-proof-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .sq-layout { grid-template-columns: 1fr; }
+        .sq-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      }
+
+      @media (max-width: 600px) {
+        .sq-proof-strip,
+        .sq-row,
+        .sq-row-3,
+        .sq-kpi-grid,
+        .sq-leg-row { grid-template-columns: 1fr; }
+        .sq-inline-form { flex-direction: column; }
+      }
+    </style>
+    <script defer src="/shared.js?v=20261226w"></script>
+    <script defer src="/pq-bundle.js"></script>
+    <script defer src="/wallet-core.js?v=20261226w"></script>
+    <script defer src="/squads.js?v=20261226w"></script>
+  </head>
+  <body class="page-squads app-standalone app-product app-squads">
+    <div class="site">
+      <header class="wrap"></header>
+      <div id="mintStrip" class="solc-strip"></div>
+      <main class="page">
+        <div class="sq-wrap">
+          <!-- Institutional Header -->
+          <section class="sq-hero" aria-label="PQ Squads v4 overview">
+            <div>
+              <div class="sq-brand">
+                <img src="/assets/ecosystem/cadence.svg?v=20261226k" width="22" height="22" alt="" />
+                <span>PQ Squads v4 · SBPFv3 Native Treasury Multisig</span>
+              </div>
+              <h1>Post-quantum M-of-N treasury control.</h1>
+              <p>Create off-curve ML-DSA-44 smart vaults, vote on vault transfers, stage chunked transaction buffers, execute ordered batches, and delegate scoped spending limits — every step fits in a single-signer V2 transaction.</p>
+            </div>
+            <div class="sq-hero-actions">
+              <button type="button" class="sq-btn primary" id="openCreateBtn">+ New Multisig</button>
+              <a class="sq-btn ghost" href="/ecosystem">Ecosystem</a>
+              <a class="sq-btn ghost" href="https://docs.pqsol.xyz/docs/pqnode/overview">Docs ↗</a>
+            </div>
+          </section>
+
+          <!-- Wire-Size Proof Strip -->
+          <section class="sq-proof-strip" aria-label="Wire-size benchmark proof">
+            <div class="sq-proof-card is-accent">
+              <span class="k">Program ID (pq-squads)</span>
+              <span class="v indigo" id="specProgramId">Loading…</span>
+              <span class="s" id="specRuntime">Agave 5 SBPFv3 (e_flags=3)</span>
+            </div>
+            <div class="sq-proof-card">
+              <span class="k">PQ Squads 1-Signer Tx</span>
+              <span class="v cyan" id="specPqWire">~3,987 B</span>
+              <span class="s" id="specPqCap">ML-DSA-44 V2 · ≤ 4,928 B limit</span>
+            </div>
+            <div class="sq-proof-card">
+              <span class="k">Frozen Classical Squads v4</span>
+              <span class="v" id="specLegacyWire">12.1–15.8 KB</span>
+              <span class="s">2+ signers · rejects off-curve PQ keys</span>
+            </div>
+            <div class="sq-proof-card">
+              <span class="k">On-Chain Surface</span>
+              <span class="v" id="specInstructionCount">21 instructions</span>
+              <span class="s" id="specBufferCap">Tx buffers up to 4,096 B · 8 features</span>
+            </div>
+          </section>
+
+          <!-- Status Banner -->
+          <div id="globalNotice" class="sq-alert info" hidden></div>
+
+          <div class="sq-layout">
+            <!-- Left Sidebar: Inbox, Multisigs, Lookup -->
+            <aside class="sq-stack" aria-label="Multisig directory and inbox">
+              <section class="sq-card">
+                <div class="sq-card-head" style="margin-bottom:10px">
+                  <div>
+                    <h2>Inspect Any Multisig</h2>
+                    <p class="sq-card-sub">Paste any <code>pq-squads</code> Multisig PDA</p>
+                  </div>
+                </div>
+                <form id="lookupForm" class="sq-inline-form" novalidate>
+                  <input id="lookupAddress" class="sq-input mono" placeholder="Multisig PDA address…" autocomplete="off" spellcheck="false" />
+                  <button type="submit" class="sq-btn">Load</button>
+                </form>
+                <div id="lookupError" class="sq-alert error" hidden></div>
+              </section>
+
+              <section class="sq-card">
+                <div class="sq-card-head">
+                  <div>
+                    <h2>My Multisigs</h2>
+                    <p class="sq-card-sub" id="walletStatusText">Connect wallet to load memberships</p>
+                  </div>
+                  <button type="button" class="sq-btn sm ghost" id="refreshMemberBtn">↻</button>
+                </div>
+                <div id="myMultisigsList" class="sq-ms-list">
+                  <div class="sq-empty">Connect or create a wallet in <a href="/wallet" style="color:#a5b4fc">Lattice Wallet</a> to see your multisigs.</div>
+                </div>
+              </section>
+
+              <section class="sq-card">
+                <div class="sq-card-head">
+                  <div>
+                    <h2>Pending Votes Inbox</h2>
+                    <p class="sq-card-sub">Active proposals awaiting your signature</p>
+                  </div>
+                  <span class="sq-pill amber" id="pendingInboxCount">0</span>
+                </div>
+                <div id="pendingInboxList">
+                  <div class="sq-empty">No pending votes for the active wallet.</div>
+                </div>
+              </section>
+            </aside>
+
+            <!-- Right Main Area: Create Panel + Selected Workspace -->
+            <div class="sq-stack">
+              <!-- Create New Multisig Panel -->
+              <section class="sq-card" id="createMultisigCard" hidden>
+                <div class="sq-card-head">
+                  <div>
+                    <h2>Create New PQ Multisig</h2>
+                    <p class="sq-card-sub">1-signer ML-DSA-44 <code>create</code> instruction derived from <code>(creator, salt)</code></p>
+                  </div>
+                  <button type="button" class="sq-btn sm ghost" id="closeCreateBtn">Close</button>
+                </div>
+
+                <form id="createForm" class="sq-stack" novalidate>
+                  <div class="sq-row-3">
+                    <div class="sq-field">
+                      <label for="createThreshold">Threshold (M)</label>
+                      <input id="createThreshold" class="sq-input mono" type="number" min="1" max="16" value="2" required />
+                    </div>
+                    <div class="sq-field">
+                      <label for="createTimeLock">Time Lock (seconds)</label>
+                      <input id="createTimeLock" class="sq-input mono" type="number" min="0" max="7776000" value="0" />
+                    </div>
+                    <div class="sq-field">
+                      <label for="createSalt">Salt (u64)</label>
+                      <input id="createSalt" class="sq-input mono" type="number" min="0" step="1" />
+                    </div>
+                  </div>
+
+                  <div class="sq-field">
+                    <label for="createRentCollector">Rent Collector (optional)</label>
+                    <input id="createRentCollector" class="sq-input mono" placeholder="Leave blank for none (system default)" autocomplete="off" spellcheck="false" />
+                  </div>
+
+                  <div>
+                    <div class="sq-card-head" style="margin-bottom:8px">
+                      <span class="sq-label">Members &amp; Permissions (up to 16)</span>
+                      <button type="button" class="sq-btn sm cyan" id="addMemberRowBtn">+ Add Member</button>
+                    </div>
+                    <div id="createMembersList" class="sq-stack" style="gap:8px"></div>
+                  </div>
+
+                  <div id="createError" class="sq-alert error" hidden></div>
+                  <div id="createResult" class="sq-alert ok" hidden></div>
+
+                  <div class="sq-item-actions">
+                    <button type="submit" class="sq-btn primary" id="createSubmitBtn">Create Multisig</button>
+                    <span class="sq-card-sub" id="createHint">Automatically adds your active wallet and switches to the new Multisig PDA.</span>
+                  </div>
+                </form>
+              </section>
+
+              <!-- Empty Workspace Placeholder -->
+              <section class="sq-card" id="workspaceEmpty">
+                <div class="sq-empty" style="padding:48px 24px">
+                  <h2 style="margin:0 0 8px;font-family:var(--display);color:#f8fafc;font-size:20px">Select or create a multisig</h2>
+                  <p style="margin:0 auto 18px;max-width:460px;line-height:1.6">Pick a multisig from your wallet memberships, paste any on-chain <code>pq-squads</code> Multisig PDA on the left, or deploy a new M-of-N treasury vault in one signature.</p>
+                  <button type="button" class="sq-btn primary" id="emptyCreateBtn">+ Create New Multisig</button>
+                </div>
+              </section>
+
+              <!-- Active Multisig Workspace -->
+              <section class="sq-card" id="workspaceCard" hidden>
+                <div class="sq-ws-head">
+                  <div>
+                    <h2 class="sq-ws-title">
+                      <span>Multisig</span>
+                      <span class="sq-addr-mono" id="wsAddress">—</span>
+                      <button type="button" class="sq-copy-btn" id="copyMsBtn">Copy</button>
+                      <span class="sq-pill" id="wsThresholdBadge">—</span>
+                    </h2>
+                    <p class="sq-card-sub" id="wsSubMeta">Program —</p>
+                  </div>
+                  <div class="sq-item-actions">
+                    <button type="button" class="sq-btn sm ghost" id="refreshWsBtn">Refresh</button>
+                    <a class="sq-btn sm ghost" id="wsExplorerLink" href="/explorer" target="_blank" rel="noopener">Explorer ↗</a>
+                  </div>
+                </div>
+
+                <!-- Tabs -->
+                <div class="sq-tabs" role="tablist" aria-label="Multisig workspace tabs">
+                  <button type="button" class="sq-tab" role="tab" data-tab="overview" aria-selected="true">Overview &amp; Vault</button>
+                  <button type="button" class="sq-tab" role="tab" data-tab="proposals" aria-selected="false">Proposals &amp; Voting <span class="sq-tab-count" id="tabProposalsCount">0</span></button>
+                  <button type="button" class="sq-tab" role="tab" data-tab="transfer" aria-selected="false">New Transfer / Buffer</button>
+                  <button type="button" class="sq-tab" role="tab" data-tab="batches" aria-selected="false">Batches <span class="sq-tab-count" id="tabBatchesCount">0</span></button>
+                  <button type="button" class="sq-tab" role="tab" data-tab="limits" aria-selected="false">Spending Limits <span class="sq-tab-count" id="tabLimitsCount">0</span></button>
+                </div>
+
+                <div id="wsNotice" class="sq-alert info" hidden></div>
+                <div id="wsError" class="sq-alert error" hidden></div>
+
+                <!-- Tab 1: Overview & Vault -->
+                <div data-tab-panel="overview">
+                  <div class="sq-vault-box">
+                    <div>
+                      <div class="sq-label" style="margin-bottom:4px;color:#a5b4fc">Vault 0 PDA (Native $PQSOL Treasury)</div>
+                      <div class="sq-addr-mono" id="wsVaultAddress">—</div>
+                    </div>
+                    <div style="text-align:right">
+                      <div class="sq-label" style="margin-bottom:2px">Live Balance</div>
+                      <div style="font-family:var(--mono);font-size:22px;font-weight:700;color:#22d3ee" id="wsVaultBalance">—</div>
+                      <div style="margin-top:6px;display:flex;gap:6px;justify-content:flex-end">
+                        <button type="button" class="sq-copy-btn" id="copyVaultBtn">Copy Vault PDA</button>
+                        <a class="sq-copy-btn" id="vaultExplorerLink" href="/explorer" target="_blank" rel="noopener" style="text-decoration:none">View ↗</a>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="sq-kpi-grid">
+                    <div class="sq-kpi">
+                      <span class="k">Threshold</span>
+                      <span class="v" id="wsKpiThreshold">—</span>
+                    </div>
+                    <div class="sq-kpi">
+                      <span class="k">Time Lock</span>
+                      <span class="v" id="wsKpiTimeLock">—</span>
+                    </div>
+                    <div class="sq-kpi">
+                      <span class="k">Total Tx Index</span>
+                      <span class="v" id="wsKpiTxIndex">—</span>
+                    </div>
+                    <div class="sq-kpi">
+                      <span class="k">Stale Tx Index</span>
+                      <span class="v" id="wsKpiStaleIndex">—</span>
+                    </div>
+                  </div>
+
+                  <div class="sq-card-head" style="margin-bottom:10px">
+                    <h3>Members &amp; Permissions</h3>
+                    <span class="sq-pill slate" id="wsMembersCount">0 members</span>
+                  </div>
+                  <div class="sq-table-wrap">
+                    <table class="sq-table">
+                      <thead>
+                        <tr>
+                          <th>Member Address</th>
+                          <th>Permissions</th>
+                          <th>Role</th>
+                        </tr>
+                      </thead>
+                      <tbody id="wsMembersBody">
+                        <tr><td colspan="3" style="color:var(--sq-muted)">Loading members…</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div class="sq-divider"></div>
+                  <div class="sq-row" style="font-size:12.5px">
+                    <div><span class="sq-label">Creator: </span><span class="sq-addr-mono" id="wsCreator">—</span></div>
+                    <div><span class="sq-label">Config Authority: </span><span class="sq-addr-mono" id="wsConfigAuth">—</span></div>
+                    <div><span class="sq-label">Rent Collector: </span><span class="sq-addr-mono" id="wsRentCollector">—</span></div>
+                    <div><span class="sq-label">Salt / Bump: </span><span class="sq-addr-mono" id="wsSaltBump">—</span></div>
+                  </div>
+                </div>
+
+                <!-- Tab 2: Proposals & Voting -->
+                <div data-tab-panel="proposals" hidden>
+                  <div class="sq-card-head">
+                    <div>
+                      <h3>Proposals &amp; Execution</h3>
+                      <p class="sq-card-sub">1-click Approve, Reject, Cancel, Execute Vault Tx, and Close &amp; Reclaim Rent</p>
+                    </div>
+                    <div class="sq-item-actions">
+                      <select id="proposalFilter" class="sq-select" style="width:auto;padding:7px 10px;font-size:12.5px">
+                        <option value="all">All statuses</option>
+                        <option value="1">Active</option>
+                        <option value="3">Approved</option>
+                        <option value="4">Executing</option>
+                        <option value="5">Executed</option>
+                        <option value="2">Rejected</option>
+                        <option value="6">Cancelled</option>
+                        <option value="0">Draft</option>
+                      </select>
+                      <button type="button" class="sq-btn sm ghost" id="refreshProposalsBtn">Refresh</button>
+                    </div>
+                  </div>
+                  <div id="proposalsList">
+                    <div class="sq-empty">No proposals yet. Create a transfer in the <strong>New Transfer / Buffer</strong> tab.</div>
+                  </div>
+                </div>
+
+                <!-- Tab 3: New Transfer / Tx Buffer -->
+                <div data-tab-panel="transfer" hidden>
+                  <!-- Native $PQSOL Vault Transfer Wizard -->
+                  <div class="sq-subpanel">
+                    <h3>Native $PQSOL Vault Transfer</h3>
+                    <p class="note">Builds an atomic <code>vault-tx-create</code> + <code>proposal-create</code> pair spending from Vault 0 PDA. Signed by your connected member wallet in a single ML-DSA-44 V2 transaction.</p>
+                    <form id="transferForm" class="sq-stack" novalidate>
+                      <div class="sq-row">
+                        <div class="sq-field">
+                          <label for="txRecipient">Recipient Address</label>
+                          <input id="txRecipient" class="sq-input mono" placeholder="Base58 recipient address…" autocomplete="off" spellcheck="false" required />
+                        </div>
+                        <div class="sq-field">
+                          <label for="txAmount">Amount ($PQSOL)</label>
+                          <input id="txAmount" class="sq-input mono" inputmode="decimal" placeholder="1.00" autocomplete="off" required />
+                        </div>
+                      </div>
+                      <div class="sq-row">
+                        <div class="sq-field">
+                          <label for="txVaultIndex">Vault Index</label>
+                          <input id="txVaultIndex" class="sq-input mono" type="number" min="0" max="255" value="0" />
+                        </div>
+                        <div class="sq-field" style="justify-content:flex-end">
+                          <label class="sq-check" style="padding:10px 0">
+                            <input type="checkbox" id="txDraft" />
+                            Create as Draft (activate later)
+                          </label>
+                        </div>
+                      </div>
+                      <div id="transferError" class="sq-alert error" hidden></div>
+                      <div id="transferResult" class="sq-alert ok" hidden></div>
+                      <div class="sq-item-actions">
+                        <button type="submit" class="sq-btn primary" id="transferSubmitBtn">Create Transfer Proposal</button>
+                      </div>
+                    </form>
+                  </div>
+
+                  <!-- Large Transaction Buffer (> 12 KB multi-tx chunk uploader) -->
+                  <div class="sq-subpanel">
+                    <div class="sq-card-head" style="margin-bottom:6px">
+                      <h3>Large Transaction Buffer Uploader</h3>
+                      <span class="sq-pill cyan">buffer-create → extend → vault-tx-from-buffer</span>
+                    </div>
+                    <p class="note">Upstream Squads v4 fails above 12 KB with multi-signer PQ keys. Stage multi-instruction payloads (up to <strong id="bufferMaxBytesLabel">4,096 B</strong> on-chain per buffer) across sequential 1-signer ML-DSA-44 transactions, then finalize atomically into a VaultTransaction + Proposal.</p>
+
+                    <form id="bufferForm" class="sq-stack" novalidate>
+                      <div class="sq-row">
+                        <div class="sq-field">
+                          <label for="bufIndex">Buffer Index (0–255)</label>
+                          <input id="bufIndex" class="sq-input mono" type="number" min="0" max="255" value="0" />
+                        </div>
+                        <div class="sq-field">
+                          <label for="bufVaultIndex">Vault Index</label>
+                          <input id="bufVaultIndex" class="sq-input mono" type="number" min="0" max="255" value="0" />
+                        </div>
+                      </div>
+
+                      <div>
+                        <div class="sq-card-head" style="margin-bottom:8px">
+                          <span class="sq-label">Multi-Leg Vault Transfer Builder (max 8 instructions)</span>
+                          <button type="button" class="sq-btn sm cyan" id="addBufferLegBtn">+ Add Transfer Leg</button>
+                        </div>
+                        <div id="bufferLegsList" class="sq-stack" style="gap:8px"></div>
+                      </div>
+
+                      <details class="sq-details">
+                        <summary class="sq-label" style="padding:8px 10px;border:1px solid var(--sq-border);border-radius:8px;background:var(--sq-surface)">
+                          <span>Advanced: Override with Custom Stored Instructions JSON</span>
+                          <span class="sq-pill slate">optional</span>
+                        </summary>
+                        <div class="sq-field" style="margin-top:8px">
+                          <textarea id="bufCustomJson" class="sq-textarea mono" placeholder='[{"programId":"11111111111111111111111111111111","accounts":[{"pubkey":"...","isSigner":true,"isWritable":true}],"data":"...base64..."}]'></textarea>
+                        </div>
+                      </details>
+
+                      <div class="sq-item-actions" style="justify-content:space-between">
+                        <span class="sq-card-sub" id="bufSizePreview">Encoded payload: —</span>
+                        <button type="submit" class="sq-btn cyan" id="bufSubmitBtn">Stage Buffer &amp; Create Proposal</button>
+                      </div>
+
+                      <div id="bufError" class="sq-alert error" hidden></div>
+                      <div id="bufLog" class="sq-buffer-log" hidden></div>
+                    </form>
+                  </div>
+                </div>
+
+                <!-- Tab 4: Batches -->
+                <div data-tab-panel="batches" hidden>
+                  <div class="sq-subpanel">
+                    <h3>Create New Batch</h3>
+                    <p class="note">Group multiple ordered vault transactions under one M-of-N approval. Execute sequentially with 1-signer ML-DSA-44 transactions.</p>
+                    <form id="batchCreateForm" class="sq-inline-form" novalidate style="align-items:flex-end;flex-wrap:wrap">
+                      <div class="sq-field" style="width:160px">
+                        <label for="batchVaultIndex">Vault Index</label>
+                        <input id="batchVaultIndex" class="sq-input mono" type="number" min="0" max="255" value="0" />
+                      </div>
+                      <label class="sq-check" style="padding:10px 4px">
+                        <input type="checkbox" id="batchWithProposal" checked />
+                        Also open Proposal immediately
+                      </label>
+                      <button type="submit" class="sq-btn primary" id="batchCreateBtn">Create Batch</button>
+                    </form>
+                    <div id="batchError" class="sq-alert error" hidden></div>
+                    <div id="batchResult" class="sq-alert ok" hidden></div>
+                  </div>
+
+                  <div class="sq-card-head" style="margin-bottom:10px">
+                    <h3>On-Chain Batches</h3>
+                    <button type="button" class="sq-btn sm ghost" id="refreshBatchesBtn">Refresh</button>
+                  </div>
+                  <div id="batchesList">
+                    <div class="sq-empty">No batches created for this multisig yet.</div>
+                  </div>
+                </div>
+
+                <!-- Tab 5: Spending Limits -->
+                <div data-tab-panel="limits" hidden>
+                  <div class="sq-subpanel">
+                    <h3>Add Spending Limit</h3>
+                    <p class="note">Delegate recurring native $PQSOL allowances to trusted members without requiring M-of-N votes for each spend. Self-governed multisigs (default config authority) route changes via a Config Proposal.</p>
+                    <form id="slAddForm" class="sq-stack" novalidate>
+                      <div class="sq-row-3">
+                        <div class="sq-field">
+                          <label for="slAmount">Limit Amount ($PQSOL)</label>
+                          <input id="slAmount" class="sq-input mono" inputmode="decimal" placeholder="10.00" required />
+                        </div>
+                        <div class="sq-field">
+                          <label for="slPeriod">Reset Period</label>
+                          <select id="slPeriod" class="sq-select">
+                            <option value="0">OneTime</option>
+                            <option value="1" selected>Day (24h)</option>
+                            <option value="2">Week (7d)</option>
+                            <option value="3">Month (30d)</option>
+                          </select>
+                        </div>
+                        <div class="sq-field">
+                          <label for="slVaultIndex">Vault Index</label>
+                          <input id="slVaultIndex" class="sq-input mono" type="number" min="0" max="255" value="0" />
+                        </div>
+                      </div>
+                      <div class="sq-row">
+                        <div class="sq-field">
+                          <label for="slMembers">Allowed Members (comma-separated pubkeys)</label>
+                          <input id="slMembers" class="sq-input mono" placeholder="Defaults to your connected wallet" autocomplete="off" spellcheck="false" />
+                        </div>
+                        <div class="sq-field">
+                          <label for="slDestinations">Allowed Destinations (optional, comma-separated)</label>
+                          <input id="slDestinations" class="sq-input mono" placeholder="Blank = any destination" autocomplete="off" spellcheck="false" />
+                        </div>
+                      </div>
+                      <div id="slError" class="sq-alert error" hidden></div>
+                      <div id="slResult" class="sq-alert ok" hidden></div>
+                      <div class="sq-item-actions">
+                        <button type="submit" class="sq-btn primary" id="slAddDirectBtn">Add Spending Limit</button>
+                        <button type="button" class="sq-btn cyan" id="slAddConfigProposalBtn">Propose via Config Tx</button>
+                      </div>
+                    </form>
+                  </div>
+
+                  <div class="sq-card-head" style="margin-bottom:10px">
+                    <h3>Active Spending Limits</h3>
+                    <button type="button" class="sq-btn sm ghost" id="refreshLimitsBtn">Refresh</button>
+                  </div>
+                  <div id="limitsList">
+                    <div class="sq-empty">No spending limits configured for this multisig.</div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+      </main>
+      <footer class="wrap"></footer>
+    </div>
+  </body>
+</html>

@@ -1597,6 +1597,46 @@ export function createSnsPqRouter({ rpc, programId } = {}) {
   );
 
   router.get(
+    "/api/sns/subdomains/:name",
+    wrap(async (req, res) => {
+      const programKey = getProgramKey();
+      const parent = normalizePqName(req.params.name);
+      const parentPda = deriveNameRecordPda(programKey, parent);
+      const rawAccounts = await fetchProgramAccounts(rpc, programKey, [
+        { dataSize: SUBDOMAIN_SIZE },
+        { memcmp: { offset: 0, bytes: base58Encode(SUBDOMAIN_DISCRIMINATOR) } },
+        { memcmp: { offset: 8, bytes: parentPda.toBase58() } },
+      ]);
+      const subdomains = [];
+      for (const item of rawAccounts) {
+        const account = item?.account ?? item;
+        if (!account || !ownerMatches(account, programKey)) continue;
+        try {
+          const decoded = decodeSubdomainRecord(account.data);
+          subdomains.push({
+            pda: item?.pubkey ? toPublicKey(item.pubkey, "subdomainPda").toBase58() : null,
+            parent,
+            sub: decoded.sub,
+            fqdn: `${decoded.sub}.${parent}.pq`,
+            owner: decoded.owner,
+            target: decoded.target,
+            createdAt: decoded.createdAt,
+          });
+        } catch {
+          /* skip malformed */
+        }
+      }
+      res.json({
+        parent,
+        parentFqdn: `${parent}.pq`,
+        parentPda: parentPda.toBase58(),
+        count: subdomains.length,
+        subdomains,
+      });
+    }),
+  );
+
+  router.get(
     "/api/sns/reverse-batch",
     wrap(async (req, res) => {
       const programKey = getProgramKey();

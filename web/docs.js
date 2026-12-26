@@ -1,4 +1,4 @@
-/* PQSOL Developer Docs Portal Engine: 11 top tabs (Core + RPC/SDK + 9 apps), 3-column Fumadocs layout,
+/* PQSOL Developer Docs Portal Engine: 11 top tabs (PQSOL core + 10 ecosystem apps), 3-column Fumadocs layout,
  * real /docs/:tab/:page routing, live on-chain hydration, interactive RPC playground, full-text search, and Markdown export. */
 (() => {
   const { apiGet, escapeHtml, toast, copyText } = window.Edge;
@@ -36,6 +36,7 @@
     wallet: 'lattice-wallet/overview',
     bridge: 'torus-bridge/overview',
     markets: 'basisdex/overview',
+    squads: 'pq-squads/overview',
     monetary: 'pqsol/fees-and-burn',
     rpc: 'pqsol/http-rpc',
     starter: 'pqsol/pqsol-mjs',
@@ -53,14 +54,15 @@
   let liveState = {
     rpc: window.Edge.rpcUrl(),
     ws: window.Edge.rpcUrl().replace(/^http/i, 'ws'),
-    genesis: 'EekftZnZWiV9M782MKWGNGnJyzua3w2icCg3Y3iv3PjJ',
-    shred: '56003',
+    genesis: 'B9Ke5rZEThwaFjaWZZpZRwgYv3XDTo8tbaguQPeL7aC5',
+    shred: '38750',
     slot: null,
     entrypoint: 'pqsol.xyz:8201',
     knownValidator: 'CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb',
     net: null,
     manifest: null,
     staking: null,
+    protocolMatrix: null,
     starterSource: '',
   };
 
@@ -507,7 +509,7 @@ if (!action) {
       buildToc(body);
     }
 
-    // Prev / Next pagination across all 52 pages
+    // Prev / Next pagination across all docs pages
     const pager = $('docsPager');
     if (pager) {
       const idx = flatPages.indexOf(entry);
@@ -564,26 +566,39 @@ if (!action) {
       const net = liveState.net || {};
       const m = liveState.manifest || {};
       const fw = liveState.staking?.wallets || {};
+      const matrixList = Array.isArray(liveState.protocolMatrix?.protocols) ? liveState.protocolMatrix.protocols : [];
+      const matrixById = new Map(matrixList.map((p) => [p.id, p]));
       const bootstrapVote = liveState.staking?.validators?.find((v) => v.isBootstrap)?.votePubkey || 'g4Jd7B3a1gDtRuFbYytEPngwdS7Ryva9VwtUygXToRR';
+      const squadsPid = net.squadsProgramId || m.squadsProgramId || matrixById.get('pq-squads')?.programId || '7Yz2UXgftVQnokTooQPxiZdtqyVAFdB2GyBEma9Esf7m';
+      const stakePoolPid = net.stakePoolProgramId || m.stakePoolProgramId || matrixById.get('pq-stake-pool')?.programId || '7SEYZU9fwDGscDoC1EkVpQjwJpMva558nBxk9RH8ndyZ';
       const rows = [
         ['Public JSON-RPC', liveState.rpc],
         ['WebSocket PubSub', liveState.ws],
+        ['Live Pump Callouts WS', liveState.ws.replace(/\/rpc\/?$/, '/ws/pump')],
+        ['Live Explorer Metrics WS', liveState.ws.replace(/\/rpc\/?$/, '/ws/explorer')],
         ['Genesis hash', liveState.genesis],
         ['Shred version', String(liveState.shred)],
         ['Gossip entrypoint', liveState.entrypoint],
         ['Bootstrap validator identity', liveState.knownValidator],
         ['Bootstrap validator vote account', bootstrapVote],
+        ['L1 SBPFv3 Upgrade Authority (ML-DSA-44)', m.l1UpgradeAuthority || '3yA5HzfPHnVWEURMf8TrtX51u6TabwhsUdP7Lc14Wmke'],
         ['Solana Mainnet PQSOL mint', m.mainnetMint || net.mainnetMint || 'kDSSosY1N6kYikrfgfLUnE587xqgXKZtdKjeXAupump'],
-        ['TorusBridge L1 program (edge-bridge)', net.bridgeProgramId || m.bridgeProgramId || 'ASQwY8JA3ieFwCwZQ16Ux4WUpTrn9CyoZjUSTuxXbq1V'],
+        ['TorusBridge L1 program (edge-bridge · SBPFv3)', net.bridgeProgramId || m.bridgeProgramId || matrixById.get('edge-bridge')?.programId || 'ASQwY8JA3ieFwCwZQ16Ux4WUpTrn9CyoZjUSTuxXbq1V'],
         ['TorusBridge config PDA', m.bridgeConfigPda || 'Bri8puQyC3qKG7gLwocjDJXpdkDjf2dxRaZdAaPSGDHG'],
         ['TorusBridge vault PDA (1,000,000,000 PQSOL)', m.bridgeVaultPda || '5YXCMi8wod6adkCQbveQiKeXqmPubw8hghtK4VioMfbC'],
-        ['Mainnet XMSS Vault program (edge-mainnet-vault)', m.mainnetPqVaultProgramId || '56j7apaSE8wDSJBNuCSFavNEPAeYFEn6WTWXLFus8ABC'],
+        ['Mainnet XMSS Vault program (edge-mainnet-vault · SBPFv0)', m.mainnetPqVaultProgramId || matrixById.get('edge-mainnet-vault')?.programId || '56j7apaSE8wDSJBNuCSFavNEPAeYFEn6WTWXLFus8ABC'],
         ['Mainnet XMSS Vault ATA', m.mainnetBridgeVault || 'Tmzyc3vkaB2Mi8A7q5JAP7BgzVtrM2gp9CXDdqiKP98'],
-        ['LocusPad & BasisDEX program (edge-amm)', net.ammProgramId || m.ammProgramId || '6KVLS1MCAWVFaVvEKWT7YePB93QcFiP4aRnJCNMAp35K'],
-        ['Permanent BurnSink PDA (80% app fees)', m.edgenet?.burnSinkPda || '5QJEtH3ZZYzsgqruUA5QhjsmfwyGGKj2UH7jxyXVFuXd'],
-        ['Protocol Treasury PDA (20% app fees)', m.edgenet?.treasuryPda || 'F5rGNALvz9aSLXTts11Sw7sbhLMBb6sHP12Vqupjg8yh'],
-        ['Latch escrow program (edge-escrow)', net.escrowProgramId || m.escrowProgramId || '6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS'],
-        ['PQNS program (edge-names)', net.namesProgramId || m.namesProgramId || '8GnTdD3aTFvvfZZtVmSqvkq9W2CVWLvgoxkY8dki9ZSE'],
+        ['LocusPad & BasisDEX program (edge-amm · SBPFv3)', net.ammProgramId || m.ammProgramId || matrixById.get('pq-pump')?.programId || '6KVLS1MCAWVFaVvEKWT7YePB93QcFiP4aRnJCNMAp35K'],
+        ['Permanent BurnSink PDA (80% app fees)', m.edgenet?.burnSinkPda || m.burnSinkPda || '5QJEtH3ZZYzsgqruUA5QhjsmfwyGGKj2UH7jxyXVFuXd'],
+        ['Protocol Treasury PDA (20% app fees)', m.edgenet?.treasuryPda || m.treasuryPda || 'F5rGNALvz9aSLXTts11Sw7sbhLMBb6sHP12Vqupjg8yh'],
+        ['Latch, Streams & Airdrop program (edge-escrow · SBPFv3)', net.escrowProgramId || m.escrowProgramId || matrixById.get('edge-escrow')?.programId || '6e4pHYPEBzLAv9YWZkB4imSZMtm4UReVnZmfT4QAvetS'],
+        ['PQNS program (edge-names · SBPFv3)', net.namesProgramId || m.namesProgramId || matrixById.get('edge-names')?.programId || '8GnTdD3aTFvvfZZtVmSqvkq9W2CVWLvgoxkY8dki9ZSE'],
+        ['PQ Squads v4 program (pq-squads · SBPFv3)', squadsPid],
+        ['StakePQ Liquid Staking program (pq-stake-pool · SBPFv3)', stakePoolPid],
+        ['StakePQ PoolConfig PDA', m.stakePoolConfigPda || '3xS1UpX1Lvd6syhN23kr5sdmSGDNJ8ppHSy5tykcFGka'],
+        ['StakePQ stPQSOL Mint PDA', m.stPqsolMintPda || '9MnvTeRRtXsoCYaf33iXb9GAAPmMAfvW2eZreqyJR96L'],
+        ['StakePQ ReserveVault PDA', m.stakePoolReservePda || 'EbgjZZ87t69U2qRiaR8cyyPUsLzBxun6S7AizGHvT5pV'],
+        ['StakePQ ValidatorList PDA (max 32 validators)', '9r3Ms4RtpKkPKULdR7CbbWxMXxcVtkBeBXeUJY3HS6p6'],
         ['StakePQ rewards pool (70% · ML-DSA-44)', fw.stakingRewardsPool?.address || 'DHmqskJ6wuttWciVB8UyjpoHNYTHDSdHvLR4CtomEdAN'],
         ['Grants & bounties wallet (27% · ML-DSA-44)', fw.grantsBountiesWallet?.address || '9SmCyd1TBA7ysXCVi3BCdwM2CDHaUitGZjkTpvHPtrYQ'],
         ['Foundation & core ops (3% · ML-DSA-44)', fw.foundationWallet?.address || '1479c5ep2ycYTZmHRcUEosLn6Lzpg2J24HPhg2tdYcS'],
@@ -607,10 +622,11 @@ if (!action) {
 
   async function fetchLiveData() {
     try {
-      const [netRes, manRes, stakeRes] = await Promise.allSettled([
+      const [netRes, manRes, stakeRes, matrixRes] = await Promise.allSettled([
         apiGet('/api/network'),
         apiGet('/bridge-programs.json'),
         apiGet('/api/staking'),
+        apiGet('/api/pq/protocol-matrix'),
       ]);
       if (netRes.status === 'fulfilled' && netRes.value) {
         const net = netRes.value;
@@ -623,6 +639,7 @@ if (!action) {
       }
       if (manRes.status === 'fulfilled' && manRes.value) liveState.manifest = manRes.value;
       if (stakeRes.status === 'fulfilled' && stakeRes.value) liveState.staking = stakeRes.value;
+      if (matrixRes.status === 'fulfilled' && matrixRes.value) liveState.protocolMatrix = matrixRes.value;
       applyLiveHydration();
     } catch {}
   }

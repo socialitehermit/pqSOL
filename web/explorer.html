@@ -3,56 +3,398 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Explorer · PQSOL</title>
-    <meta name="description" content="Built-in PQSOL explorer for blocks, transactions, addresses, $PQSOL balances and SPL tokens." />
+    <title>PQScan · PQSOL Blockchain Explorer</title>
+    <meta name="description" content="Explore PQSOL blocks, transactions, balances, SPL tokens and program logs live." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="PQSOL" />
-    <meta property="og:title" content="Explorer · PQSOL" />
-    <meta property="og:description" content="Built-in PQSOL explorer for blocks, transactions, addresses, $PQSOL balances and SPL tokens." />
+    <meta property="og:title" content="PQScan · PQSOL Blockchain Explorer" />
+    <meta property="og:description" content="Explore PQSOL blocks, transactions, balances, SPL tokens and program logs live." />
     <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
-    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css?v=20261226c" />
-    <script defer src="/shared.js?v=20261226c"></script>
+    <link rel="icon" href="/assets/ecosystem/edgescan.svg?v=20261226k" type="image/svg+xml" />
+    <link rel="preload" href="/assets/fonts/heros-regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Roboto+Mono:wght@400;500;600&display=swap" />
+    <link rel="stylesheet" href="/fonts.css?v=20261226l" />
+    <link rel="stylesheet" href="/style.css?v=20261226o" />
+    <link rel="stylesheet" href="/apps-redesign.css?v=20261226t" />
+    <script defer src="/shared.js?v=20261226l"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226c"></script>
-    <script defer src="/explorer.js?v=20261226c"></script>
+    <script defer src="/wallet-core.js?v=20261226l"></script>
+    <script defer src="/explorer.js?v=20261226w"></script>
+    <style>
+      body.app-pqscan .pqscan-firehose {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px 18px;
+        margin-bottom: 14px;
+        padding: 12px 16px;
+        border-radius: 10px;
+        background: linear-gradient(90deg, #0e1628 0%, #16233d 100%);
+        border: 1px solid #243554;
+        color: #e2e8f0;
+        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.14);
+      }
+      body.app-pqscan .pqscan-fh-left {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+      body.app-pqscan .pqscan-fh-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 999px;
+        background: #94a3b8;
+        flex: none;
+      }
+      body.app-pqscan .pqscan-fh-dot.is-live {
+        background: #34d399;
+        box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.2);
+      }
+      body.app-pqscan .pqscan-fh-dot.is-warn {
+        background: #fbbf24;
+      }
+      body.app-pqscan .pqscan-fh-title {
+        font: 600 12px/1.2 var(--mono);
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: #f8fafc;
+      }
+      body.app-pqscan .pqscan-fh-sub {
+        font: 400 11.5px/1.2 var(--mono);
+        color: #93c5fd;
+      }
+      body.app-pqscan .pqscan-fh-metrics {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px 16px;
+      }
+      body.app-pqscan .pqscan-fh-stat {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+        font: 500 12px/1.2 var(--mono);
+      }
+      body.app-pqscan .pqscan-fh-stat span {
+        color: #94a3b8;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+      }
+      body.app-pqscan .pqscan-fh-stat b,
+      body.app-pqscan .pqscan-fh-stat a {
+        color: #ffffff;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      body.app-pqscan .pqscan-fh-stat a:hover {
+        color: #60a5fa;
+        text-decoration: underline;
+      }
+      body.app-pqscan .pqscan-fh-pill {
+        padding: 3px 8px;
+        border-radius: 999px;
+        font: 600 10.5px/1.2 var(--mono);
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        background: rgba(96, 165, 250, 0.16);
+        color: #bfdbfe;
+        border: 1px solid rgba(96, 165, 250, 0.35);
+      }
+      body.app-pqscan .pqscan-fh-pill.is-bw {
+        background: rgba(251, 191, 36, 0.16);
+        color: #fde68a;
+        border-color: rgba(251, 191, 36, 0.4);
+      }
+      body.app-pqscan .pqscan-fh-pill.is-cu {
+        background: rgba(248, 113, 113, 0.16);
+        color: #fecaca;
+        border-color: rgba(248, 113, 113, 0.4);
+      }
+      body.app-pqscan .pqscan-fh-pill.is-ok {
+        background: rgba(52, 211, 153, 0.16);
+        color: #a7f3d0;
+        border-color: rgba(52, 211, 153, 0.4);
+      }
+
+      body.app-pqscan .pqscan-section {
+        margin-top: 16px;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 18px 20px;
+        scroll-margin-top: 84px;
+      }
+      body.app-pqscan .pqscan-section-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px 16px;
+        margin-bottom: 14px;
+      }
+      body.app-pqscan .pqscan-section-head h2 {
+        margin: 0;
+        font: 700 16px/1.25 var(--font);
+        color: #0f172a;
+        letter-spacing: -0.015em;
+      }
+      body.app-pqscan .pqscan-section-head p {
+        margin: 4px 0 0;
+        font: 400 12.5px/1.4 var(--font);
+        color: #475569;
+      }
+
+      body.app-pqscan .pqscan-kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+        margin-bottom: 14px;
+      }
+      body.app-pqscan .pqscan-kpi {
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        padding: 12px 14px;
+        background: #f8fafc;
+      }
+      body.app-pqscan .pqscan-kpi span {
+        display: block;
+        font: 500 11px/1.2 var(--mono);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #64748b;
+      }
+      body.app-pqscan .pqscan-kpi b {
+        display: block;
+        margin-top: 5px;
+        font: 700 21px/1.15 var(--mono);
+        color: #0f172a;
+      }
+      body.app-pqscan .pqscan-kpi small {
+        display: block;
+        margin-top: 3px;
+        font: 400 11.5px/1.25 var(--font);
+        color: #64748b;
+      }
+
+      body.app-pqscan .pqscan-bar-track {
+        display: inline-block;
+        width: 68px;
+        height: 6px;
+        border-radius: 999px;
+        background: #e2e8f0;
+        overflow: hidden;
+        vertical-align: middle;
+        margin-right: 6px;
+      }
+      body.app-pqscan .pqscan-bar-track > i {
+        display: block;
+        height: 100%;
+        background: #2563eb;
+        border-radius: 999px;
+      }
+      body.app-pqscan .pqscan-bar-track.is-pq > i {
+        background: #7c3aed;
+      }
+      body.app-pqscan .pqscan-bar-track.is-mint > i {
+        background: #059669;
+      }
+
+      body.app-pqscan .pqscan-app-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 10px;
+        border-radius: 6px;
+        background: #0e1628;
+        color: #f8fafc;
+        font: 600 11.5px/1.2 var(--mono);
+        text-decoration: none;
+        white-space: nowrap;
+      }
+      body.app-pqscan .pqscan-app-link:hover {
+        background: #2563eb;
+        color: #ffffff;
+      }
+      body.app-pqscan .pqscan-note {
+        display: block;
+        margin-top: 3px;
+        font: 400 11.5px/1.35 var(--font);
+        color: #64748b;
+        max-width: 340px;
+      }
+      body.app-pqscan .pqscan-fit-ok {
+        color: #047857;
+        font: 600 11.5px/1.2 var(--mono);
+      }
+      body.app-pqscan .pqscan-fit-warn {
+        color: #b45309;
+        font: 600 11.5px/1.2 var(--mono);
+      }
+      body.app-pqscan .pqscan-matrix-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        font: 500 11.5px/1.2 var(--mono);
+        color: #475569;
+      }
+      body.app-pqscan .pqscan-matrix-meta span {
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: #f1f5f9;
+        border: 1px solid #e2e8f0;
+      }
+
+      body.app-pqscan .pqscan-blowup-bar {
+        display: flex;
+        height: 22px;
+        border-radius: 6px;
+        overflow: hidden;
+        background: #e2e8f0;
+        border: 1px solid #cbd5e1;
+        margin: 10px 0 8px;
+      }
+      body.app-pqscan .pqscan-blowup-seg {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font: 600 10.5px/1 var(--mono);
+        white-space: nowrap;
+        overflow: hidden;
+        padding: 0 6px;
+      }
+      body.app-pqscan .pqscan-blowup-seg.is-base {
+        background: #0e1628;
+        color: #f8fafc;
+      }
+      body.app-pqscan .pqscan-blowup-seg.is-pq {
+        background: #7c3aed;
+        color: #ffffff;
+      }
+      body.app-pqscan .pqscan-blowup-seg.is-free {
+        background: #e2e8f0;
+        color: #475569;
+      }
+      body.app-pqscan .pqscan-blowup-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px 18px;
+        font: 500 11.5px/1.3 var(--mono);
+        color: #475569;
+      }
+      body.app-pqscan .pqscan-ix-badges {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      body.app-pqscan .pqscan-ix-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 7px;
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+        font: 500 11.5px/1.25 var(--mono);
+        color: #0f172a;
+      }
+      body.app-pqscan .pqscan-ix-badge strong {
+        color: #5b21b6;
+      }
+      body.app-pqscan .pqscan-ix-badge small {
+        color: #64748b;
+        font-size: 10.5px;
+      }
+      body.app-pqscan .pqscan-handle-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      body.app-pqscan .pqscan-handle-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: #eff6ff;
+        border: 1px solid #bfdbfe;
+        color: #1e3a8a;
+        font: 600 11.5px/1.2 var(--mono);
+        text-decoration: none;
+      }
+      body.app-pqscan .pqscan-handle-chip span {
+        color: #64748b;
+        font-weight: 400;
+      }
+      body.app-pqscan .pqscan-handle-chip:hover {
+        background: #dbeafe;
+      }
+
+      @media (max-width: 900px) {
+        body.app-pqscan .pqscan-kpi-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+      @media (max-width: 560px) {
+        body.app-pqscan .pqscan-kpi-grid {
+          grid-template-columns: 1fr;
+        }
+        body.app-pqscan .pqscan-firehose {
+          padding: 12px;
+        }
+      }
+    </style>
   </head>
-  <body class="page-explorer">
+  <body class="page-explorer app-standalone app-product app-pqscan">
     <div class="site">
       <header class="wrap"></header>
       <div id="mintStrip" class="solc-strip"></div>
       <main class="page">
-        <div class="wrap inner">
-          <div class="page-head" id="explorerPageHead">
-            <div>
-              <h1>Explorer</h1>
-              <p class="lead">Follow 200ms slots, check an address for $PQSOL and SPL balances, or inspect a transaction’s instructions and logs. Transaction V2 IDs (ML-DSA-44 · SIMD-0759) are 64-character hex hashes.</p>
+        <!-- solscan.io — Compact Midnight Slate explorer search header (no giant marketing hero) -->
+        <section class="solscan-bar" aria-label="PQScan search">
+          <div class="wrap">
+            <div class="solscan-top-row" id="explorerPageHead">
+              <h1>
+                <img src="/assets/ecosystem/edgescan.svg?v=20261226k" width="26" height="26" alt="" />
+                <span>Explore the PQSOL Blockchain</span>
+              </h1>
+              <div class="solscan-chips" aria-label="Protocol quick links">
+                <a href="/explorer#pq-matrix">Protocol Matrix</a>
+                <a href="/explorer#pq-stats">Program Stats</a>
+                <a href="/network#reserves">Bridge vault</a>
+                <a href="/network#fees">Burn sink</a>
+                <a href="/network#programs">Program registry</a>
+              </div>
             </div>
-            <div class="head-actions" aria-label="Protocol quick links">
-              <a class="button btn-sm" href="/network#reserves">Bridge vault</a>
-              <a class="button btn-sm" href="/network#fees">Burn sink</a>
-              <a class="button btn-sm" href="/network#programs">Program registry</a>
-            </div>
-          </div>
 
-          <div class="explorer-detail-bar" id="explorerDetailBar" hidden>
-            <div class="explorer-detail-left">
-              <a class="explorer-crumb" href="/explorer">Explorer</a>
-              <span class="explorer-crumb-sep" aria-hidden="true">/</span>
-              <strong id="explorerDetailCrumb">Block Details</strong>
+            <div class="explorer-detail-bar pqscan-search-shell" id="explorerDetailBar">
+              <div class="explorer-detail-left">
+                <a class="explorer-crumb" href="/explorer">PQScan</a>
+                <span class="explorer-crumb-sep" aria-hidden="true">/</span>
+                <strong id="explorerDetailCrumb">Block Details</strong>
+              </div>
+              <form id="explorerSearchForm" class="search-bar pqscan-search-form" role="search">
+                <input id="explorerSearchInput" autocomplete="off" spellcheck="false" placeholder="Search transactions, ML-DSA-44 V2 txids, blocks, or accounts…" aria-label="Search transaction signature, ML-DSA-44 transaction ID, address, or slot" />
+                <button type="submit" class="pqscan-search-btn">Search</button>
+              </form>
             </div>
-            <form id="explorerSearchForm" class="search-bar" role="search">
-              <input id="explorerSearchInput" autocomplete="off" spellcheck="false" placeholder="Search signature, ML-DSA-44 tx ID, address, or slot" aria-label="Search transaction signature, ML-DSA-44 transaction ID, address, or slot" />
-              <button type="submit" class="button button-primary">Search</button>
-            </form>
+            <p class="error-text pqscan-search-err" id="explorerSearchError" role="alert" hidden></p>
           </div>
-          <p class="error-text" id="explorerSearchError" role="alert" hidden></p>
+        </section>
 
+        <div class="wrap inner app-body">
           <div id="explorerContent">
             <div class="panel-card"><div class="loading">Loading latest blocks and transactions…</div></div>
           </div>

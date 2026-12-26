@@ -107,6 +107,9 @@ const WEB_PAGES = new Map([
   ["/names.html", "names.html"],
   ["/stake", "stake.html"],
   ["/stake.html", "stake.html"],
+  ["/squads", "squads.html"],
+  ["/squads.html", "squads.html"],
+  ["/multisig", "squads.html"],
 ]);
 
 const SUBDOMAIN_ROOT_PAGE = new Map([
@@ -116,6 +119,7 @@ const SUBDOMAIN_ROOT_PAGE = new Map([
   ["basis", "markets.html"],
   ["latch", "schedules.html"],
   ["stake", "stake.html"],
+  ["squads", "squads.html"],
   ["pqns", "names.html"],
   ["pqscan", "explorer.html"],
   ["pqnode", "network.html"],

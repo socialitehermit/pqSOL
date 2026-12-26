@@ -2,7 +2,7 @@
 (() => {
   const Edge = window.Edge;
   const W = window.EdgeWallet;
-  const { apiGet, fmt, escapeHtml, copyPill, parseUnits, unitsToDecimalString, isValidAddress, addressLink, txLink, safeImageUrl } = Edge;
+  const { apiGet, apiPost, fmt, escapeHtml, copyPill, parseUnits, unitsToDecimalString, isValidAddress, addressLink, txLink, safeImageUrl } = Edge;
   const $ = (id) => document.getElementById(id);
 
   const state = {
@@ -25,6 +25,13 @@
     busy: false,
     quote: null,
     minOut: 0n,
+    candleInterval: 60,
+    candles: [],
+    holdersData: null,
+    comments: [],
+    replyParentId: 0,
+    commentBusy: false,
+    feeShares: [{ recipient: '', shareBps: 10000 }],
   };
 
   function parseMint() {
@@ -201,6 +208,8 @@
     $('swapSuffix').textContent = side === 'buy' ? 'PQSOL' : symbol;
     $('swapSubmit').textContent = `${side === 'buy' ? 'Buy' : 'Sell'} ${symbol}`;
     $('swapAmount').placeholder = side === 'buy' ? '0.0 PQSOL' : `0.0 ${symbol}`;
+    const qbr = $('quickBuyRow');
+    if (qbr) qbr.hidden = side !== 'buy';
     const active = W.getActive();
     const note = $('swapWalletNote');
     if (!active) {
@@ -209,6 +218,12 @@
       note.textContent = `Wallet ${fmt.shortAddr(active.address)} is locked — passphrase prompt opens when you trade.`;
     } else {
       note.textContent = `Trading with ${fmt.shortAddr(active.address)} (${active.type === 'self' ? 'self-custody' : active.name || 'external wallet'}). ATA creation is included automatically if needed.`;
+    }
+    const cNote = $('commentSchemeNote');
+    if (cNote) {
+      if (!active) cNote.textContent = 'Connect a Lattice Wallet to post signed comments.';
+      else if (active.type === 'self') cNote.textContent = `Signing as ${fmt.shortAddr(active.address)} (${active.scheme === 'ml-dsa-44' ? 'ML-DSA-44' : 'Ed25519'}).`;
+      else cNote.textContent = 'External wallets cannot sign raw PQSOL_COMMENT_V1 messages yet. Use Lattice Wallet.';
     }
     renderBalances();
   }
@@ -402,10 +417,402 @@
     } catch {}
   }
 
+  /* ---------- OHLCV Candlestick Chart ---------- */
+  function drawCandles() {
+    const canvas = $('candleCanvas');
+    const emptyEl = $('candleEmpty');
+    const metaEl = $('candleMeta');
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(240, Math.floor(rect.width || 640));
+    const height = Math.max(180, Math.floor(rect.height || 280));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#0b1120';
+    ctx.fillRect(0, 0, width, height);
+
+    const candles = state.candles || [];
+    if (!candles.length) {
+      if (emptyEl) emptyEl.hidden = false;
+      if (metaEl) metaEl.textContent = `Interval: ${state.candleInterval}s · 0 candles`;
+      return;
+    }
+    if (emptyEl) emptyEl.hidden = true;
+
+    const padLeft = 12;
+    const padRight = 76;
+    const padTop = 16;
+    const padBottom = 26;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+    const volH = Math.floor(plotH * 0.22);
+    const priceH = plotH - volH - 8;
+
+    let minP = Infinity;
+    let maxP = -Infinity;
+    let maxV = 0;
+    for (const c of candles) {
+      if (c.low < minP) minP = c.low;
+      if (c.high > maxP) maxP = c.high;
+      if (c.volumeEdge > maxV) maxV = c.volumeEdge;
+    }
+    if (!Number.isFinite(minP) || !Number.isFinite(maxP)) return;
+    if (maxP <= minP) {
+      const pad = maxP * 0.05 || 0.000001;
+      minP -= pad;
+      maxP += pad;
+    } else {
+      const span = maxP - minP;
+      minP -= span * 0.08;
+      maxP += span * 0.08;
+    }
+    const yForPrice = (p) => padTop + (1 - (p - minP) / (maxP - minP)) * priceH;
+
+    // Horizontal grid + price labels
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1;
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '10px "Chivo Mono", ui-monospace, monospace';
+    ctx.textAlign = 'left';
+    for (let i = 0; i <= 4; i++) {
+      const y = Math.round(padTop + (priceH * i) / 4) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(padLeft, y);
+      ctx.lineTo(width - padRight, y);
+      ctx.stroke();
+      const pv = maxP - ((maxP - minP) * i) / 4;
+      ctx.fillText(pv < 0.001 ? pv.toExponential(2) : pv.toFixed(6), width - padRight + 6, y + 3);
+    }
+
+    const visible = candles.slice(-80);
+    const step = plotW / Math.max(1, visible.length);
+    const bodyW = Math.max(2, Math.min(18, step * 0.66));
+
+    for (let i = 0; i < visible.length; i++) {
+      const c = visible[i];
+      const cx = padLeft + step * i + step / 2;
+      const up = c.close >= c.open;
+      const color = up ? '#22c55e' : '#ef4444';
+
+      // Volume bar
+      if (maxV > 0 && c.volumeEdge > 0) {
+        const vh = Math.max(2, (c.volumeEdge / maxV) * volH);
+        ctx.fillStyle = up ? 'rgba(34, 197, 94, 0.35)' : 'rgba(239, 68, 68, 0.35)';
+        ctx.fillRect(cx - bodyW / 2, padTop + plotH - vh, bodyW, vh);
+      }
+
+      // Wick
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(cx, yForPrice(c.high));
+      ctx.lineTo(cx, yForPrice(c.low));
+      ctx.stroke();
+
+      // Body
+      const yOpen = yForPrice(c.open);
+      const yClose = yForPrice(c.close);
+      const top = Math.min(yOpen, yClose);
+      const bh = Math.max(2, Math.abs(yClose - yOpen));
+      ctx.fillStyle = color;
+      ctx.fillRect(cx - bodyW / 2, top, bodyW, bh);
+    }
+
+    const last = candles[candles.length - 1];
+    if (metaEl && last) {
+      const fp = (v) => (v < 0.001 ? v.toExponential(2) : v.toFixed(6));
+      metaEl.textContent = `O ${fp(last.open)} · H ${fp(last.high)} · L ${fp(last.low)} · C ${fp(last.close)} · Vol ${fmt.edge(last.volumeEdge, { maxFrac: 2 })} PQSOL · ${candles.length} candles`;
+    }
+  }
+
+  async function fetchCandles() {
+    if (!state.mint) return;
+    try {
+      const data = await apiGet(`/api/pump/candles/${encodeURIComponent(state.mint)}?interval=${state.candleInterval}&limit=200`);
+      state.candles = Array.isArray(data?.candles) ? data.candles : [];
+    } catch {
+      state.candles = [];
+    }
+    drawCandles();
+  }
+
+  /* ---------- Top Holders & Dev Distribution ---------- */
+  function renderHolders() {
+    const d = state.holdersData;
+    const host = $('holdersWrap');
+    if (!host) return;
+    if (!d) {
+      host.innerHTML = '<div class="empty">Holders unavailable right now.</div>';
+      return;
+    }
+    $('hCurvePct').textContent = `${Number(d.bondingCurvePct ?? 0).toFixed(1)}%`;
+    $('hDevPct').textContent = `${Number(d.devHoldingPct ?? 0).toFixed(1)}%`;
+    $('hTop10Pct').textContent = `${Number(d.top10Pct ?? 0).toFixed(1)}%`;
+    const rows = Array.isArray(d.holders) ? d.holders : [];
+    if (!rows.length) {
+      host.innerHTML = '<div class="empty">No token holders indexed yet.</div>';
+      return;
+    }
+    host.innerHTML = rows.slice(0, 20).map((h, i) => {
+      const label = h.handle ? `${h.handle}.pq` : fmt.shortAddr(h.owner || h.address);
+      const targetAddr = h.owner || h.address;
+      const badge = h.isBondingCurve
+        ? '<span class="badge badge-violet">CURVE</span>'
+        : h.isDev
+          ? '<span class="badge badge-danger">DEV</span>'
+          : '';
+      return `<div class="holder-row">
+        <span class="holder-left">
+          <span class="muted">#${i + 1}</span>
+          <a href="${addressLink(targetAddr)}" class="mono tiny">${escapeHtml(label)}</a>
+          ${badge}
+        </span>
+        <b>${Number(h.pct ?? 0).toFixed(2)}%</b>
+      </div>`;
+    }).join('');
+  }
+
+  async function fetchHolders() {
+    if (!state.mint) return;
+    try {
+      state.holdersData = await apiGet(`/api/pump/holders/${encodeURIComponent(state.mint)}`);
+    } catch {
+      state.holdersData = null;
+    }
+    renderHolders();
+  }
+
+  /* ---------- ML-DSA-44 Signed Comments ---------- */
+  function setReplyTarget(parentId) {
+    state.replyParentId = parentId || 0;
+    const bar = $('commentReplyBar');
+    if (state.replyParentId > 0) {
+      bar.hidden = false;
+      $('commentReplyLabel').textContent = `Replying to comment #${state.replyParentId}`;
+      $('commentBody')?.focus();
+    } else {
+      bar.hidden = true;
+    }
+  }
+
+  function renderComments() {
+    const list = $('commentsList');
+    const countEl = $('commentsCount');
+    if (!list) return;
+    const rows = state.comments || [];
+    if (countEl) countEl.textContent = `${rows.length} comment${rows.length === 1 ? '' : 's'}`;
+    if (!rows.length) {
+      list.innerHTML = '<div class="empty">No comments yet. Be the first to post a signed thesis.</div>';
+      return;
+    }
+    // Group replies directly below parents while preserving chronological readability.
+    const byId = new Map(rows.map((c) => [c.id, c]));
+    const roots = rows.filter((c) => !c.parentId || !byId.has(c.parentId));
+    const repliesByParent = new Map();
+    for (const c of rows) {
+      if (c.parentId && byId.has(c.parentId)) {
+        if (!repliesByParent.has(c.parentId)) repliesByParent.set(c.parentId, []);
+        repliesByParent.get(c.parentId).push(c);
+      }
+    }
+    const renderOne = (c, isReply = false) => {
+      const author = c.handle ? `${c.handle}.pq` : fmt.shortAddr(c.author);
+      const schemeLabel = String(c.signingScheme || '').toLowerCase() === 'ml-dsa-44' ? 'ML-DSA-44' : 'Ed25519';
+      return `<article class="comment-item${isReply ? ' is-reply' : ''}" data-cid="${c.id}">
+        <div class="comment-head">
+          <b>${escapeHtml(author)}</b>
+          <span class="badge ${schemeLabel === 'ML-DSA-44' ? 'badge-soft-mint' : 'badge-neutral'}">${schemeLabel}</span>
+          <span>#${c.id}</span>
+          <span>${escapeHtml(fmt.timeAgo(c.createdAt || c.timestampSec))}</span>
+        </div>
+        <div class="comment-body">${escapeHtml(c.body)}</div>
+        <div class="comment-actions">
+          <button type="button" class="comment-action-btn" data-like-id="${c.id}">▲ ${Number(c.likesCount || 0)}</button>
+          ${!isReply ? `<button type="button" class="comment-action-btn" data-reply-id="${c.id}">Reply</button>` : ''}
+        </div>
+      </article>`;
+    };
+    const html = [];
+    for (const root of roots) {
+      html.push(renderOne(root, false));
+      const kids = (repliesByParent.get(root.id) || []).slice().sort((a, b) => a.id - b.id);
+      for (const kid of kids) html.push(renderOne(kid, true));
+    }
+    list.innerHTML = html.join('');
+    list.querySelectorAll('[data-reply-id]').forEach((btn) => {
+      btn.addEventListener('click', () => setReplyTarget(Number(btn.dataset.replyId)));
+    });
+    list.querySelectorAll('[data-like-id]').forEach((btn) => {
+      btn.addEventListener('click', () => toggleCommentLike(Number(btn.dataset.likeId), btn));
+    });
+  }
+
+  async function fetchComments() {
+    if (!state.mint) return;
+    try {
+      const data = await apiGet(`/api/pump/comments/${encodeURIComponent(state.mint)}?limit=100`);
+      state.comments = Array.isArray(data?.comments) ? data.comments : [];
+    } catch {
+      state.comments = [];
+    }
+    renderComments();
+  }
+
+  async function postComment(event) {
+    event.preventDefault();
+    if (state.commentBusy) return;
+    const errEl = $('commentError');
+    errEl.hidden = true;
+    const active = W.getActive();
+    if (!active || !active.address) {
+      errEl.textContent = 'Connect a Lattice Wallet first.';
+      errEl.hidden = false;
+      return;
+    }
+    const body = ($('commentBody')?.value || '').trim();
+    if (!body) {
+      errEl.textContent = 'Enter a comment before signing.';
+      errEl.hidden = false;
+      return;
+    }
+    const parentId = state.replyParentId || 0;
+    const timestampSec = Math.floor(Date.now() / 1000);
+    const msg = `PQSOL_COMMENT_V1:${state.mint}:${parentId}:${timestampSec}:${body}`;
+    const btn = $('commentSubmit');
+    state.commentBusy = true;
+    btn.disabled = true;
+    btn.textContent = 'Signing…';
+    try {
+      const sig = await W.signMessage(msg);
+      btn.textContent = 'Posting…';
+      await apiPost(`/api/pump/comments/${encodeURIComponent(state.mint)}`, {
+        parentId,
+        timestampSec,
+        body,
+        ...sig,
+      });
+      $('commentBody').value = '';
+      setReplyTarget(0);
+      Edge.toast('Signed comment posted', 'success');
+      await fetchComments();
+    } catch (err) {
+      errEl.textContent = err?.code === 'CANCELLED' ? 'Unlock cancelled.' : (err?.message || 'Failed to post comment.');
+      errEl.hidden = false;
+    } finally {
+      state.commentBusy = false;
+      btn.disabled = false;
+      btn.textContent = 'Sign & Post';
+    }
+  }
+
+  async function toggleCommentLike(commentId, btn) {
+    const errEl = $('commentError');
+    errEl.hidden = true;
+    const active = W.getActive();
+    if (!active || !active.address) {
+      errEl.textContent = 'Connect a wallet to like comments.';
+      errEl.hidden = false;
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await apiPost(`/api/pump/comments/${commentId}/like`, { liker: active.address });
+      const target = state.comments.find((c) => c.id === commentId);
+      if (target) target.likesCount = res.likesCount;
+      renderComments();
+    } catch (err) {
+      errEl.textContent = err?.message || 'Failed to toggle like.';
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  /* ---------- Creator Tools (Tags 14, 15, 17) ---------- */
+  function renderShareRows() {
+    const host = $('ctShareRows');
+    if (!host) return;
+    if (!state.feeShares.length) {
+      const active = W.getActive();
+      state.feeShares = [{ recipient: active?.address || '', shareBps: 10000 }];
+    }
+    host.innerHTML = state.feeShares.map((row, idx) => `<div class="ct-share-row">
+      <input type="text" data-share-addr="${idx}" value="${escapeHtml(row.recipient)}" placeholder="Recipient pubkey" />
+      <input type="number" data-share-bps="${idx}" min="0" max="10000" step="100" value="${Number(row.shareBps || 0)}" placeholder="bps" />
+      <button type="button" class="comment-action-btn" data-share-del="${idx}" ${state.feeShares.length <= 1 ? 'disabled' : ''}>×</button>
+    </div>`).join('');
+    updateShareSum();
+    host.querySelectorAll('[data-share-addr]').forEach((inp) => {
+      inp.addEventListener('input', (e) => {
+        state.feeShares[Number(e.target.dataset.shareAddr)].recipient = e.target.value.trim();
+      });
+    });
+    host.querySelectorAll('[data-share-bps]').forEach((inp) => {
+      inp.addEventListener('input', (e) => {
+        state.feeShares[Number(e.target.dataset.shareBps)].shareBps = Number(e.target.value || 0);
+        updateShareSum();
+      });
+    });
+    host.querySelectorAll('[data-share-del]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        const i = Number(e.target.dataset.shareDel);
+        if (state.feeShares.length > 1) {
+          state.feeShares.splice(i, 1);
+          renderShareRows();
+        }
+      });
+    });
+    const addBtn = $('ctAddShareBtn');
+    if (addBtn) addBtn.disabled = state.feeShares.length >= 5;
+  }
+
+  function updateShareSum() {
+    const sum = state.feeShares.reduce((acc, r) => acc + (Number(r.shareBps) || 0), 0);
+    const el = $('ctShareSum');
+    if (!el) return;
+    el.textContent = `Total: ${sum} / 10000 bps`;
+    el.style.color = sum === 10000 ? 'var(--online)' : 'var(--error)';
+  }
+
+  async function runCreatorBuildAction(action, body, errId, resId, btn, idleText) {
+    const errEl = $(errId);
+    const resEl = $(resId);
+    errEl.hidden = true;
+    resEl.hidden = true;
+    const active = W.getActive();
+    if (!active || !active.address) {
+      errEl.textContent = 'Connect a wallet first.';
+      errEl.hidden = false;
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'Building…';
+    try {
+      const ix = await apiPost(`/api/pump/build/${action}`, body);
+      const tx = await Edge.buildTxFromApiInstructions(ix, active.address);
+      btn.textContent = 'Signing…';
+      const sent = await W.signAndSendEdgenet(tx, { waitFor: 'confirmed', timeoutMs: 35000 });
+      resEl.hidden = false;
+      resEl.className = 'result-box success';
+      resEl.innerHTML = `<b>Confirmed</b> ${copyPill(sent.signature, { mono: true })} <a href="${txLink(sent.signature)}">Explorer ↗</a>`;
+      Edge.toast(`${action} confirmed`, 'success');
+    } catch (err) {
+      errEl.textContent = err?.code === 'CANCELLED' ? 'Unlock cancelled.' : (err?.message || `${action} failed.`);
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = idleText;
+    }
+  }
+
   async function refresh() {
     try {
       await fetchMarket();
-      await refreshBalances();
+      await Promise.all([refreshBalances(), fetchCandles(), fetchHolders(), fetchComments()]);
       computeQuote();
     } catch (err) {
       if (!state.market) {
@@ -526,10 +933,103 @@
     computeQuote();
   });
   $('refreshCoin').addEventListener('click', refresh);
+  $('refreshHolders')?.addEventListener('click', fetchHolders);
+  $('commentForm')?.addEventListener('submit', postComment);
+  $('commentReplyCancel')?.addEventListener('click', () => setReplyTarget(0));
+  document.querySelectorAll('[data-qbuy]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      if (state.side !== 'buy') return;
+      $('swapAmount').value = chip.dataset.qbuy;
+      computeQuote();
+    });
+  });
+  document.querySelectorAll('[data-interval]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.candleInterval = Number(btn.dataset.interval || 60);
+      document.querySelectorAll('[data-interval]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+      fetchCandles();
+    });
+  });
+  $('ctAddShareBtn')?.addEventListener('click', () => {
+    if (state.feeShares.length >= 5) return;
+    state.feeShares.push({ recipient: '', shareBps: 0 });
+    renderShareRows();
+  });
+  $('ctSetSharingBtn')?.addEventListener('click', async () => {
+    const active = W.getActive();
+    const pool = state.poolPda || state.market?.poolPda || '';
+    if (!pool) {
+      $('ctShareError').textContent = 'Pool PDA unavailable.';
+      $('ctShareError').hidden = false;
+      return;
+    }
+    const shares = state.feeShares.map((r) => ({ recipient: r.recipient.trim(), shareBps: Number(r.shareBps) || 0 }));
+    await runCreatorBuildAction(
+      'set-fee-sharing',
+      { creator: active?.address || '', pool, shares },
+      'ctShareError',
+      'ctShareResult',
+      $('ctSetSharingBtn'),
+      'Set Fee Sharing'
+    );
+  });
+  $('ctDistributeBtn')?.addEventListener('click', async () => {
+    const pool = state.poolPda || state.market?.poolPda || '';
+    const recipients = state.feeShares.map((r) => r.recipient.trim()).filter(Boolean);
+    if (!pool || !recipients.length) {
+      $('ctShareError').textContent = 'Enter at least one recipient pubkey and ensure pool PDA is loaded.';
+      $('ctShareError').hidden = false;
+      return;
+    }
+    await runCreatorBuildAction(
+      'distribute-fee-sharing',
+      { pool, recipients },
+      'ctShareError',
+      'ctShareResult',
+      $('ctDistributeBtn'),
+      'Distribute Fees'
+    );
+  });
+  document.querySelectorAll('[data-ct-b0]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const [b, s] = String(btn.dataset.ctB0 || '0:0').split(':');
+      $('ctBlock0Bps').value = b;
+      $('ctBlock0Slots').value = s;
+    });
+  });
+  $('ctSetBlock0Btn')?.addEventListener('click', async () => {
+    const active = W.getActive();
+    const pool = state.poolPda || state.market?.poolPda || '';
+    if (!pool) {
+      $('ctBlock0Error').textContent = 'Pool PDA unavailable.';
+      $('ctBlock0Error').hidden = false;
+      return;
+    }
+    const extraBurnBps = Number($('ctBlock0Bps').value || 0);
+    const windowSlots = Number($('ctBlock0Slots').value || 0);
+    await runCreatorBuildAction(
+      'configure-block0-tax',
+      { creator: active?.address || '', pool, extraBurnBps, windowSlots },
+      'ctBlock0Error',
+      'ctBlock0Result',
+      $('ctSetBlock0Btn'),
+      'Configure Block-0 Tax'
+    );
+  });
+  window.addEventListener('resize', () => {
+    if (state.candles.length) drawCandles();
+  });
   window.addEventListener('edgewallet:change', () => {
     renderSwapLabel();
     refreshBalances();
     computeQuote();
+    if (!state.feeShares[0]?.recipient) {
+      const active = W.getActive();
+      if (active?.address) {
+        state.feeShares[0].recipient = active.address;
+        renderShareRows();
+      }
+    }
   });
 
   (async () => {
@@ -542,6 +1042,9 @@
       return;
     }
     try { await W.ready(); } catch {}
+    const active = W.getActive();
+    if (active?.address) state.feeShares = [{ recipient: active.address, shareBps: 10000 }];
+    renderShareRows();
     await refresh();
     await refreshBalances();
     computeQuote();

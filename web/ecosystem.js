@@ -1,4 +1,4 @@
-/* Ecosystem interactive category filter + live on-chain metric pills across all 9 protocols. */
+/* Ecosystem interactive category filter + live on-chain metric pills across all 10 protocols. */
 (() => {
   'use strict';
   const Edge = window.Edge;
@@ -12,6 +12,7 @@
     const countEl = $('ecoCount');
     if (!bar || !grid) return;
     const cards = [...grid.querySelectorAll('.eco-card')];
+    if (countEl) countEl.textContent = `Showing ${cards.length} of ${cards.length} live apps`;
     bar.addEventListener('click', (event) => {
       const btn = event.target.closest('[data-eco-filter]');
       if (!btn) return;
@@ -28,13 +29,25 @@
   }
 
   async function hydrateMetrics() {
-    const [netRes, bridgeRes, mktsRes, namesRes, schedRes, stakeRes, sampleRes] = await Promise.allSettled([
+    const [
+      netRes,
+      bridgeRes,
+      mktsRes,
+      namesRes,
+      schedRes,
+      stakeRes,
+      poolRes,
+      squadsRes,
+      sampleRes,
+    ] = await Promise.allSettled([
       apiGet('/api/network', { timeout: 6000 }),
       apiGet('/api/bridge/status', { timeout: 6000 }),
       apiGet('/api/markets', { timeout: 6000 }),
       apiGet('/api/names', { timeout: 6000 }),
       apiGet('/api/schedules', { timeout: 6000 }),
       apiGet('/api/staking', { timeout: 6000 }),
+      apiGet('/api/stake-pool/spec', { timeout: 6000 }),
+      apiGet('/api/squads/spec', { timeout: 6000 }),
       rpcCall('getRecentPerformanceSamples', [2], { timeout: 6000 }),
     ]);
 
@@ -44,6 +57,8 @@
     const names = namesRes.status === 'fulfilled' ? namesRes.value : null;
     const scheds = schedRes.status === 'fulfilled' ? schedRes.value : null;
     const stake = stakeRes.status === 'fulfilled' ? stakeRes.value : null;
+    const pool = poolRes.status === 'fulfilled' ? poolRes.value : null;
+    const squads = squadsRes.status === 'fulfilled' ? squadsRes.value : null;
     const samples = sampleRes.status === 'fulfilled' && Array.isArray(sampleRes.value) ? sampleRes.value : null;
 
     if ($('ecoBridgeMetric')) {
@@ -65,9 +80,26 @@
       const active = list.filter((s) => s.status === 0).length;
       $('ecoSchedMetric').textContent = active ? `${fmt.num(active)} active escrows` : `${fmt.num(list.length)} escrows · on-chain`;
     }
-    if ($('ecoStakeMetric') && stake) {
-      const vals = Array.isArray(stake.validators) ? stake.validators.length : 1;
-      $('ecoStakeMetric').textContent = `70% loop · ${fmt.num(vals)} ${vals === 1 ? 'validator' : 'validators'}`;
+    if ($('ecoStakeMetric')) {
+      const parts = [];
+      if (pool?.tokenSymbol === 'stPQSOL') {
+        const tvl = Number(pool.tvlPqsol || 0);
+        parts.push(tvl > 0 ? `stPQSOL · ${fmt.compact(tvl)} TVL` : 'stPQSOL');
+      }
+      if (stake) {
+        const vals = Array.isArray(stake.validators) ? stake.validators.length : 0;
+        parts.push(vals ? `${fmt.num(vals)} ${vals === 1 ? 'validator' : 'validators'}` : '70% fee loop');
+      } else {
+        parts.push('70% fee loop');
+      }
+      $('ecoStakeMetric').textContent = parts.join(' · ');
+    }
+    if ($('ecoSquadsMetric') && squads) {
+      const maxWire = Number(squads.maxSingleSignerWireBytes || 0);
+      const featCount = Array.isArray(squads.features) ? squads.features.length : 0;
+      if (maxWire > 0) {
+        $('ecoSquadsMetric').textContent = `1-signer ≤ ${(maxWire / 1000).toFixed(1)} KB${featCount ? ` · ${featCount} mods` : ''}`;
+      }
     }
     if ($('ecoSlotMetric') && net?.slot != null) {
       $('ecoSlotMetric').textContent = `Slot #${fmt.slot(net.slot)}`;

@@ -3,218 +3,638 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>.pq Names · Post-Quantum Name Service · PQSOL</title>
-    <meta name="description" content="Register and resolve human-readable .pq names for PQSOL addresses on edge-names. 80% of every registration fee is permanently burned and 20% goes to Treasury." />
+    <title>PQNS · Post-Quantum Name Service (.pq) &amp; Marketplace · PQSOL</title>
+    <meta name="description" content="Register, trade, and manage .pq domains, subdomains, and SNS-IP-1 profile records on edge-names. 80% of every registration and marketplace fee is permanently burned." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="PQSOL" />
-    <meta property="og:title" content=".pq Names · Post-Quantum Name Service · PQSOL" />
-    <meta property="og:description" content="Register and resolve human-readable .pq names for PQSOL addresses on edge-names. 80% of every registration fee is permanently burned and 20% goes to Treasury." />
+    <meta property="og:title" content="PQNS · Post-Quantum Name Service (.pq) &amp; Marketplace · PQSOL" />
+    <meta property="og:description" content="Register, trade, and manage .pq domains, subdomains, and SNS-IP-1 profile records on edge-names. 80% of every registration and marketplace fee is permanently burned." />
     <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
-    <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css?v=20261226c" />
-    <script defer src="/shared.js?v=20261226c"></script>
+    <link rel="icon" href="/assets/ecosystem/names.svg?v=20261226k" type="image/svg+xml" />
+    <link rel="preload" href="/assets/fonts/heros-regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" />
+    <link rel="stylesheet" href="/fonts.css?v=20261226l" />
+    <link rel="stylesheet" href="/style.css?v=20261226o" />
+    <link rel="stylesheet" href="/apps-redesign.css?v=20261226t" />
+    <style>
+      body.app-pqns .pqns-tabs {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 6px;
+        border-radius: 999px;
+        background: #ffffff;
+        border: 1px solid rgba(59, 56, 245, 0.14);
+        box-shadow: 0 10px 30px -18px rgba(30, 34, 90, 0.18);
+        margin-bottom: 20px;
+      }
+      body.app-pqns .pqns-tab-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 40px;
+        padding: 0 18px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: #525870;
+        font: 700 13.5px/1 var(--font);
+        cursor: pointer;
+        transition: background-color 0.14s ease, color 0.14s ease;
+      }
+      body.app-pqns .pqns-tab-btn:hover {
+        background: #f0f1fd;
+        color: #1e2150;
+      }
+      body.app-pqns .pqns-tab-btn.is-active {
+        background: #3b38f5;
+        color: #ffffff;
+        box-shadow: 0 6px 18px -8px rgba(59, 56, 245, 0.6);
+      }
+      body.app-pqns .pqns-tab-pill {
+        font: 700 11px/1 var(--mono);
+        padding: 3px 7px;
+        border-radius: 999px;
+        background: rgba(59, 56, 245, 0.1);
+        color: #3b38f5;
+      }
+      body.app-pqns .pqns-tab-btn.is-active .pqns-tab-pill {
+        background: rgba(255, 255, 255, 0.22);
+        color: #ffffff;
+      }
+      body.app-pqns .pqns-tab-panel[hidden] {
+        display: none !important;
+      }
+      body.app-pqns .pqns-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+      body.app-pqns .pqns-sort-pills {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding: 4px;
+        border-radius: 999px;
+        background: #f3f4fc;
+        border: 1px solid #e1e4f5;
+      }
+      body.app-pqns .pqns-sort-pills button {
+        height: 32px;
+        padding: 0 13px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: #525870;
+        font: 600 12.5px/1 var(--font);
+        cursor: pointer;
+      }
+      body.app-pqns .pqns-sort-pills button[aria-pressed='true'] {
+        background: #3b38f5;
+        color: #ffffff;
+      }
+      body.app-pqns .pqns-card-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+        gap: 14px;
+      }
+      body.app-pqns .pqns-listing-card {
+        background: #ffffff;
+        border: 1.5px solid #e5e8f6;
+        border-radius: 20px;
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        box-shadow: 0 8px 24px -16px rgba(30, 34, 90, 0.14);
+        transition: border-color 0.14s ease, transform 0.14s ease;
+      }
+      body.app-pqns .pqns-listing-card:hover {
+        border-color: rgba(59, 56, 245, 0.35);
+        transform: translateY(-1px);
+      }
+      body.app-pqns .pqns-price-tag {
+        font: 800 22px/1.1 var(--font);
+        color: #3b38f5;
+      }
+      body.app-pqns .pqns-price-tag small {
+        font: 600 12px/1 var(--mono);
+        color: #6b728e;
+      }
+      body.app-pqns .pqns-fee-note {
+        padding: 9px 12px;
+        border-radius: 12px;
+        background: #f6f7fe;
+        border: 1px solid #e5e8f6;
+        font-size: 12.5px;
+        color: #525870;
+      }
+      body.app-pqns .pqns-record-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+        gap: 12px;
+      }
+      body.app-pqns .pqns-record-card {
+        background: #f9faff;
+        border: 1px solid #e2e5f5;
+        border-radius: 16px;
+        padding: 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      body.app-pqns .pqns-record-card.is-set {
+        background: #ffffff;
+        border-color: rgba(59, 56, 245, 0.25);
+      }
+      body.app-pqns .pqns-inline-row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      body.app-pqns .pqns-inline-row input {
+        flex: 1 1 160px;
+        min-width: 130px;
+        height: 36px;
+        padding: 0 11px;
+      }
+      body.app-pqns .pqns-chip-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+      body.app-pqns .pqns-quick-chip {
+        padding: 5px 11px;
+        border-radius: 999px;
+        background: #f2f3fd;
+        border: 1px solid #d9ddfa;
+        color: #3b38f5;
+        font: 600 12px/1 var(--mono);
+        cursor: pointer;
+      }
+      body.app-pqns .pqns-quick-chip:hover {
+        background: #3b38f5;
+        color: #ffffff;
+      }
+      body.app-pqns .pqns-table-wrap {
+        overflow-x: auto;
+        border-radius: 16px;
+        border: 1px solid #e4e7f5;
+      }
+      body.app-pqns .pqns-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13.5px;
+      }
+      body.app-pqns .pqns-table th,
+      body.app-pqns .pqns-table td {
+        padding: 11px 14px;
+        text-align: left;
+        border-bottom: 1px solid #eceef9;
+      }
+      body.app-pqns .pqns-table th {
+        background: #f6f7fe;
+        color: #5a607a;
+        font: 700 11.5px/1.2 var(--mono);
+        text-transform: uppercase;
+      }
+      body.app-pqns .pqns-table tr:last-child td {
+        border-bottom: 0;
+      }
+      body.app-pqns .pqns-profile-hero {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        flex-wrap: wrap;
+        padding: 18px 20px;
+        border-radius: 18px;
+        background: linear-gradient(135deg, #f6f7fe 0%, #edefff 100%);
+        border: 1px solid rgba(59, 56, 245, 0.16);
+        margin-bottom: 16px;
+      }
+      body.app-pqns .pqns-avatar {
+        width: 56px;
+        height: 56px;
+        border-radius: 999px;
+        object-fit: cover;
+        background: #3b38f5;
+        color: #ffffff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font: 800 22px/1 var(--font);
+        flex-shrink: 0;
+        border: 2px solid #ffffff;
+        box-shadow: 0 6px 16px -8px rgba(59, 56, 245, 0.45);
+      }
+    </style>
+    <script defer src="/shared.js?v=20261226w"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226c"></script>
-    <script defer src="/names.js?v=20261226c"></script>
+    <script defer src="/wallet-core.js?v=20261226w"></script>
+    <script defer src="/names.js?v=20261226w"></script>
   </head>
-  <body class="page-names">
+  <body class="page-names app-standalone app-product app-pqns">
     <div class="site">
       <header class="wrap"></header>
       <div id="mintStrip" class="solc-strip"></div>
       <main class="page">
-        <div class="wrap inner">
-          <div class="page-head">
-            <div>
-              <h1>.pq Names</h1>
-              <p class="lead">Human-readable <code>alice.pq</code> names for PQSOL addresses, enforced on-chain by <code>edge-names</code>. Search availability, register a name, or point one at any PQSOL address. Every registration fee sends 80% to the unwithdrawable BurnSink and 20% to Treasury.</p>
+        <!-- app.ens.domains (Thorin) — Bright airy consumer identity stage with floating pill search -->
+        <section class="ens-stage" aria-label="PQNS domain search">
+          <div class="wrap ens-stage-inner">
+            <div class="ens-badge">
+              <img src="/assets/ecosystem/names.svg?v=20261226k" width="22" height="22" alt="" />
+              <span>PQNS · .pq Name Service &amp; Marketplace</span>
             </div>
-            <div class="head-actions">
-              <img src="/assets/ecosystem/names.svg" width="48" height="48" alt=".pq Names emblem" />
-              <a class="button btn-sm" href="/docs#programs">Program docs</a>
+            <h1>Your post-quantum identity</h1>
+            <p class="ens-lead">Claim permanent <code>.pq</code> names, trade domains in a zero-custody marketplace, create <code>sub.name.pq</code> subdomains, and attach SNS-IP-1 profile records.</p>
+
+            <form id="nameSearchForm" class="ens-search-form" novalidate>
+              <div class="ens-search-pill">
+                <input id="nameInput" autocomplete="off" spellcheck="false" placeholder="Search for a name (e.g. alice or pay.alice)" aria-describedby="nameInputHint" />
+                <span class="ens-suffix">.pq</span>
+                <button class="ens-search-btn" type="submit" id="nameSearchSubmit">Search</button>
+              </div>
+              <small id="nameInputHint" class="ens-hint">Lowercase letters, digits and single hyphens (1–32 chars). Supports off-curve ML-DSA-44 addresses.</small>
+              <p class="error-text" id="nameSearchError" role="alert" hidden></p>
+            </form>
+
+            <div class="ens-pricing-chips">
+              <span>5+ chars · <b>500 PQSOL</b></span>
+              <span>1–4 chars · <b>2,500 PQSOL</b></span>
+              <span>Marketplace fee · <b>2.5% (80% burned)</b></span>
+              <a href="/docs/pqns/overview">PQNS Docs ↗</a>
             </div>
           </div>
+        </section>
 
-          <div class="split-layout">
+        <div class="wrap inner app-body">
+          <!-- Availability result & registration flow directly beneath search -->
+          <section id="searchResultPanel" class="panel-card" hidden>
+            <div id="searchResultBody"></div>
+          </section>
+
+          <form id="registerForm" class="panel-card mt" hidden novalidate>
+            <div class="card-head">
+              <h2>Register <span id="registerNameLabel" class="mono">alice.pq</span></h2>
+              <span class="badge badge-warn" id="registerFeeBadge">—</span>
+            </div>
             <div class="stack">
-              <form id="nameSearchForm" class="panel-card" novalidate>
-                <div class="card-head">
-                  <h2>Search .pq name</h2>
-                  <span class="badge badge-soft-mint">edge-names</span>
-                </div>
-                <div class="stack">
-                  <label class="field">Name
-                    <div class="input-wrap">
-                      <input id="nameInput" autocomplete="off" spellcheck="false" placeholder="alice" aria-describedby="nameInputHint" />
-                      <span class="field-suffix">.pq</span>
-                    </div>
-                    <small id="nameInputHint">Lowercase letters, digits and single hyphens. 1–32 characters; the .pq suffix is optional.</small>
-                  </label>
-                  <p class="error-text" id="nameSearchError" role="alert" hidden></p>
-                  <div class="actions">
-                    <button class="button button-primary" type="submit" id="nameSearchSubmit">Check availability</button>
-                  </div>
-                </div>
-              </form>
-
-              <section id="searchResultPanel" class="panel-card" hidden>
-                <div id="searchResultBody"></div>
-              </section>
-
-              <form id="registerForm" class="panel-card" hidden novalidate>
-                <div class="card-head">
-                  <h2>Register <span id="registerNameLabel" class="mono">alice.pq</span></h2>
-                  <span class="badge badge-warn" id="registerFeeBadge">—</span>
-                </div>
-                <div class="stack">
-                  <label class="field">Target address
-                    <input id="registerTarget" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address" />
-                    <small>Your connected wallet address is filled in by default. You can point the name at any PQSOL address.</small>
-                  </label>
-                  <div class="panel">
-                    <div class="between">
-                      <div>
-                        <div class="label">Signing wallet</div>
-                        <div id="namesWallet" class="mono tiny">No wallet connected. Create or connect one on the Wallet page.</div>
-                      </div>
-                      <a class="button btn-sm" href="/wallet">Manage wallet</a>
-                    </div>
-                  </div>
-                  <div class="facts">
-                    <div>Registration fee <b id="regFee">—</b></div>
-                    <div>Burn / treasury split <b id="regSplit">80% burned / 20% treasury</b></div>
-                    <div>NameRecord PDA <b id="regRecordPda">—</b></div>
-                  </div>
-                  <p class="error-text" id="registerError" role="alert" hidden></p>
-                  <div class="actions">
-                    <button class="button button-primary" type="submit" id="registerSubmit">Register name</button>
-                  </div>
-                </div>
-              </form>
-              <div id="registerResult" class="result-box" hidden></div>
-
-              <section id="manageCard" class="panel-card">
-                <div class="card-head">
-                  <h2>Manage owned names</h2>
-                  <span class="badge" id="ownedCount">0</span>
-                </div>
-                <p class="hint" id="manageEmpty">Connect a wallet to see the .pq names it owns.</p>
-                <div id="manageBody" hidden>
-                  <div class="stack">
-                    <label class="field">Owned name
-                      <select id="manageName"></select>
-                    </label>
-                    <div class="facts">
-                      <div>Current target <b id="manageCurrentTarget">—</b></div>
-                      <div>Owner <b id="manageCurrentOwner">—</b></div>
-                    </div>
-                    <label class="field">New target address
-                      <input id="manageTarget" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address" />
-                    </label>
-                    <div class="between">
-                      <label class="row"><input type="checkbox" id="manageReverse" /><span>Also set reverse record when target is my wallet</span></label>
-                    </div>
-                    <p class="error-text" id="manageError" role="alert" hidden></p>
-                    <div id="manageResult" class="result-box" hidden></div>
-                    <div class="actions">
-                      <button type="button" class="button button-primary btn-sm" id="updateTargetBtn">Update target</button>
-                    </div>
-                    <div class="panel">
-                      <div class="label">Transfer ownership</div>
-                      <p class="hint">Transferring hands the name record to another address. It cannot be undone.</p>
-                      <label class="field">New owner address
-                        <input id="manageOwner" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address" />
-                      </label>
-                      <div class="actions">
-                        <button type="button" class="button btn-danger btn-sm" id="transferNameBtn">Transfer name</button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </section>
-            </div>
-
-            <aside class="side-stack">
-              <section class="panel-card">
+              <label class="field">Target address
+                <input id="registerTarget" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address" />
+                <small>Your connected wallet address is filled in by default. You can point the name at any PQSOL address.</small>
+              </label>
+              <div class="panel">
                 <div class="between">
-                  <p class="label">Live burn counter</p>
-                  <span class="badge badge-soft-mint" id="namesStatusBadge">On-chain</span>
+                  <div>
+                    <div class="label">Signing wallet</div>
+                    <div id="namesWallet" class="mono tiny">No wallet connected. Create or connect one on the Wallet page.</div>
+                  </div>
+                  <a class="button btn-sm" href="/wallet">Manage wallet</a>
                 </div>
-                <div class="balance-value" id="sideTotalBurned">—</div>
-                <p class="pane-note" id="burnSplitNote">80% permanently burned / 20% treasury</p>
-                <div class="facts">
-                  <div>Total registered <b id="sideTotalRegistered">—</b></div>
-                  <div>Burn share <b id="sideBurnShare">—</b></div>
-                  <div>Base fee (5+ chars) <b id="sideBaseFee">—</b></div>
-                  <div>Short fee (1–4 chars) <b id="sideShortFee">—</b></div>
-                  <div>Burn sink <b id="sideBurnSink">—</b></div>
-                  <div>Treasury <b id="sideTreasury">—</b></div>
-                  <div>Config PDA <b id="sideConfigPda">—</b></div>
-                  <div>Names program <b id="sideProgram">—</b></div>
-                </div>
-                <div class="actions">
-                  <button type="button" class="button btn-sm" id="refreshNames">Refresh</button>
-                  <a class="button btn-sm" href="/docs#programs">Program docs</a>
-                </div>
-              </section>
-              <section class="panel-card">
-                <div class="between"><h2>How .pq names settle</h2></div>
-                <p class="body">Each name is a 122-byte <code>NameRecord</code> PDA owned by <code>edge-names</code>. Registration pays the fee directly to the program’s burn sink and treasury, and optionally writes a 74-byte <code>ReverseRecord</code> so explorers can show <code>alice.pq</code> next to your address.</p>
-                <div class="facts">
-                  <div>NameRecord discriminator <b class="mono">PQNAME02</b></div>
-                  <div>ReverseRecord discriminator <b class="mono">PQNAME03</b></div>
-                  <div>PDA seeds <b>pq-name / pq-reverse</b></div>
-                  <div>Reverse lookup <b>Forward-verified against target</b></div>
-                  <div>Signing <b>Ed25519 or ML-DSA-44 wallets</b></div>
-                </div>
-              </section>
-            </aside>
+              </div>
+              <div class="facts">
+                <div>Registration fee <b id="regFee">—</b></div>
+                <div>Burn / treasury split <b id="regSplit">80% burned / 20% treasury</b></div>
+                <div>NameRecord PDA <b id="regRecordPda">—</b></div>
+              </div>
+              <p class="error-text" id="registerError" role="alert" hidden></p>
+              <div class="actions">
+                <button class="button button-primary" type="submit" id="registerSubmit">Register name</button>
+              </div>
+            </div>
+          </form>
+          <div id="registerResult" class="result-box mt" hidden></div>
+
+          <!-- Thorin Tab Navigation -->
+          <div style="text-align:center">
+            <nav class="pqns-tabs" id="pqnsTabs" role="tablist" aria-label="PQNS sections">
+              <button type="button" class="pqns-tab-btn is-active" role="tab" aria-selected="true" data-tab="overview">
+                <span>Overview &amp; Directory</span>
+                <span class="pqns-tab-pill" id="tabNamesCount">0</span>
+              </button>
+              <button type="button" class="pqns-tab-btn" role="tab" aria-selected="false" data-tab="marketplace">
+                <span>Marketplace</span>
+                <span class="pqns-tab-pill" id="tabListingsCount">0</span>
+              </button>
+              <button type="button" class="pqns-tab-btn" role="tab" aria-selected="false" data-tab="subdomains">
+                <span>Subdomains</span>
+              </button>
+              <button type="button" class="pqns-tab-btn" role="tab" aria-selected="false" data-tab="records">
+                <span>Profile Records</span>
+              </button>
+            </nav>
           </div>
 
-          <section class="metrics-strip facts-wall mt-lg" aria-label=".pq name metrics">
-            <div class="metric fact">
-              <p class="n" id="statTotal">—</p>
-              <p class="fact-label">Names registered</p>
-              <p class="fact-sub">All on-chain NameRecord PDAs</p>
-            </div>
-            <div class="metric fact">
-              <p class="n" id="statBurned">—</p>
-              <p class="fact-label">Permanently burned</p>
-              <p class="fact-sub">Cumulative registration fee burn</p>
-            </div>
-            <div class="metric fact">
-              <p class="n" id="statBaseFee">—</p>
-              <p class="fact-label">Base fee</p>
-              <p class="fact-sub">Names with 5+ characters</p>
-            </div>
-            <div class="metric fact">
-              <p class="n" id="statShortFee">—</p>
-              <p class="fact-label">Short fee</p>
-              <p class="fact-sub">Names with 1–4 characters</p>
+          <!-- ============ TAB 1: OVERVIEW & DIRECTORY ============ -->
+          <section class="pqns-tab-panel" id="tab-overview" data-tab-panel="overview" role="tabpanel">
+            <section class="metrics-strip facts-wall" aria-label=".pq name metrics">
+              <div class="metric fact">
+                <p class="n" id="statTotal">—</p>
+                <p class="fact-label">Names registered</p>
+                <p class="fact-sub">All on-chain NameRecord PDAs</p>
+              </div>
+              <div class="metric fact">
+                <p class="n" id="statBurned">—</p>
+                <p class="fact-label">Permanently burned</p>
+                <p class="fact-sub">Cumulative registration &amp; sale burn</p>
+              </div>
+              <div class="metric fact">
+                <p class="n" id="statBaseFee">—</p>
+                <p class="fact-label">Base fee</p>
+                <p class="fact-sub">Names with 5+ characters</p>
+              </div>
+              <div class="metric fact">
+                <p class="n" id="statShortFee">—</p>
+                <p class="fact-label">Short fee</p>
+                <p class="fact-sub">Names with 1–4 characters</p>
+              </div>
+            </section>
+
+            <div class="split-layout mt-lg">
+              <div class="stack">
+                <section id="manageCard" class="panel-card">
+                  <div class="card-head">
+                    <h2>Manage your .pq names</h2>
+                    <span class="badge" id="ownedCount">0</span>
+                  </div>
+                  <p class="hint" id="manageEmpty">Connect a wallet to update target addresses, set a primary reverse name, list for sale, or transfer ownership.</p>
+                  <div id="manageBody" hidden>
+                    <div class="stack">
+                      <label class="field">Owned name
+                        <select id="manageName"></select>
+                      </label>
+                      <div class="facts">
+                        <div>Current target <b id="manageCurrentTarget">—</b></div>
+                        <div>Owner <b id="manageCurrentOwner">—</b></div>
+                        <div>Marketplace status <b id="manageListingStatus">Not listed</b></div>
+                      </div>
+                      <label class="field">New target address
+                        <input id="manageTarget" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address" />
+                      </label>
+                      <div class="between">
+                        <label class="row"><input type="checkbox" id="manageReverse" /><span>Also set reverse record when target is my wallet</span></label>
+                      </div>
+                      <p class="error-text" id="manageError" role="alert" hidden></p>
+                      <div id="manageResult" class="result-box" hidden></div>
+                      <div class="actions tight">
+                        <button type="button" class="button button-primary btn-sm" id="updateTargetBtn">Update target</button>
+                        <button type="button" class="button btn-sm" id="clearReverseBtn">Clear reverse</button>
+                        <button type="button" class="button btn-sm" id="manageOpenRecordsBtn">Edit profile records</button>
+                        <button type="button" class="button btn-sm" id="manageOpenSubsBtn">Manage subdomains</button>
+                      </div>
+
+                      <!-- List Your Domain for Sale (Tags 11 & 12) -->
+                      <div class="panel">
+                        <div class="between" style="margin-bottom:6px">
+                          <div class="label">List your domain for sale</div>
+                          <span class="badge">2.5% fee · 80% burned</span>
+                        </div>
+                        <p class="hint">Fixed-price on-chain listing (<code>PQLST001</code>). Ownership stays in your wallet until a buyer pays.</p>
+                        <div class="field-row mt">
+                          <label class="field">Sale price ($PQSOL)
+                            <input id="listPricePqsol" inputmode="decimal" placeholder="e.g. 1000" />
+                          </label>
+                          <label class="field">Expires after (days, 0 = never)
+                            <input id="listExpiryDays" type="number" min="0" step="1" value="30" />
+                          </label>
+                        </div>
+                        <div class="actions tight mt">
+                          <button type="button" class="button button-primary btn-sm" id="listNameBtn">List for sale</button>
+                          <button type="button" class="button btn-danger btn-sm" id="cancelListingBtn" hidden>Cancel listing</button>
+                          <button type="button" class="button btn-sm" id="viewOwnedOffersBtn">View offers</button>
+                        </div>
+                      </div>
+
+                      <div class="panel">
+                        <div class="label">Transfer ownership</div>
+                        <p class="hint">Transferring hands the name record to another address. It cannot be undone.</p>
+                        <label class="field">New owner address
+                          <input id="manageOwner" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address" />
+                        </label>
+                        <div class="actions">
+                          <button type="button" class="button btn-danger btn-sm" id="transferNameBtn">Transfer name</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="panel-card pqns-dir-card">
+                  <div class="card-head" style="margin-bottom:14px">
+                    <div class="row" style="gap:10px;align-items:center">
+                      <h2 style="margin:0">Registered directory</h2>
+                      <span class="badge" id="namesCount">0</span>
+                    </div>
+                    <button type="button" class="button btn-sm" id="refreshDirectory">Refresh</button>
+                  </div>
+                  <p class="error-text" id="directoryError" role="alert" hidden></p>
+                  <div id="namesGrid" class="wall" aria-live="polite">
+                    <div class="loading">Loading registered .pq names…</div>
+                  </div>
+                </section>
+              </div>
+
+              <aside class="side-stack">
+                <section class="panel-card">
+                  <div class="between">
+                    <p class="label">Live burn counter</p>
+                    <span class="badge badge-soft-mint" id="namesStatusBadge">On-chain</span>
+                  </div>
+                  <div class="balance-value" id="sideTotalBurned">—</div>
+                  <p class="pane-note" id="burnSplitNote">80% permanently burned / 20% treasury</p>
+                  <div class="facts">
+                    <div>Total registered <b id="sideTotalRegistered">—</b></div>
+                    <div>Burn share <b id="sideBurnShare">—</b></div>
+                    <div>Base fee (5+ chars) <b id="sideBaseFee">—</b></div>
+                    <div>Short fee (1–4 chars) <b id="sideShortFee">—</b></div>
+                    <div>Marketplace fee <b id="sideMarketFee">2.5% (80% burned)</b></div>
+                    <div>Burn sink <b id="sideBurnSink">—</b></div>
+                    <div>Treasury <b id="sideTreasury">—</b></div>
+                    <div>Config PDA <b id="sideConfigPda">—</b></div>
+                    <div>Names program <b id="sideProgram">—</b></div>
+                  </div>
+                  <div class="actions">
+                    <button type="button" class="button btn-sm" id="refreshNames">Refresh</button>
+                    <a class="button btn-sm" href="/docs/pqns/program-spec">Program spec</a>
+                  </div>
+                </section>
+                <section class="panel-card">
+                  <div class="between"><h2>How .pq names settle</h2></div>
+                  <p class="body">Root names (<code>PQNAME02</code>), subdomains (<code>PQSUB001</code>), 12 SNS-IP-1 profile records (<code>PQREC001</code>), listings (<code>PQLST001</code>), and escrowed offers (<code>PQOFR001</code>) all live on <code>edge-names</code>.</p>
+                  <div class="facts">
+                    <div>NameRecord <b class="mono">PQNAME02 · 122 B</b></div>
+                    <div>SubdomainRecord <b class="mono">PQSUB001 · 180 B</b></div>
+                    <div>ProfileRecord <b class="mono">PQREC001 · 216 B</b></div>
+                    <div>Marketplace <b class="mono">PQLST001 / PQOFR001</b></div>
+                    <div>Signing <b>ML-DSA-44 or Ed25519</b></div>
+                  </div>
+                </section>
+              </aside>
             </div>
           </section>
 
-          <div class="markets-toolbar">
-            <div class="row">
-              <h2 style="margin:0">Registered .pq names</h2>
-              <span class="badge" id="namesCount">0</span>
-            </div>
-            <div class="row">
-              <button type="button" class="button btn-sm" id="refreshDirectory">Refresh</button>
-            </div>
-          </div>
-          <p class="error-text" id="directoryError" role="alert" hidden></p>
-          <div id="namesGrid" class="wall" aria-live="polite">
-            <div class="loading">Loading registered .pq names…</div>
-          </div>
+          <!-- ============ TAB 2: .PQ DOMAIN MARKETPLACE ============ -->
+          <section class="pqns-tab-panel" id="tab-marketplace" data-tab-panel="marketplace" role="tabpanel" hidden>
+            <section class="panel-card">
+              <div class="pqns-toolbar">
+                <div>
+                  <h2 style="margin:0">.pq Domain Marketplace</h2>
+                  <p class="hint" style="margin:4px 0 0">Atomic on-chain swaps &amp; escrowed offers · <b>2.5% marketplace fee</b> (80% permanently burned / 20% treasury).</p>
+                </div>
+                <div class="row" style="gap:10px;flex-wrap:wrap">
+                  <div class="pqns-sort-pills" id="marketSortBar" role="group" aria-label="Sort listings">
+                    <button type="button" data-sort="recent" aria-pressed="true">Recent</button>
+                    <button type="button" data-sort="price_asc" aria-pressed="false">Price ↑</button>
+                    <button type="button" data-sort="price_desc" aria-pressed="false">Price ↓</button>
+                  </div>
+                  <button type="button" class="button btn-sm" id="refreshListingsBtn">Refresh</button>
+                </div>
+              </div>
+              <p class="error-text" id="marketError" role="alert" hidden></p>
+              <div id="marketResult" class="result-box" hidden style="margin-bottom:14px"></div>
+              <div id="marketListingsGrid" class="pqns-card-grid" aria-live="polite">
+                <div class="loading">Loading active .pq listings…</div>
+              </div>
+            </section>
 
-          <section class="explain-card">
-            <h2>Verify before you sign</h2>
-            <p class="body">Names are registered directly by your wallet with the <a href="/docs#programs"><code>edge-names</code></a> program. A registration is permanent and its fee is non-refundable. Reverse lookups are only shown when the forward <code>NameRecord</code> still points at the queried address, so stale reverse pointers are ignored. See the live <a href="/api/names">/api/names</a> index or resolve any name through <a href="/api/names/resolve/alice">/api/names/resolve/:name</a>.</p>
+            <div class="split-layout mt-lg">
+              <!-- Make Escrowed Offer on Any Domain -->
+              <form id="makeOfferForm" class="panel-card" novalidate>
+                <div class="card-head">
+                  <h2>Make escrowed offer</h2>
+                  <span class="badge">PQOFR001</span>
+                </div>
+                <p class="hint">Works on listed or unlisted registered <code>.pq</code> domains. Offer lamports sit in a PDA escrow until accepted or cancelled by you.</p>
+                <div class="stack mt">
+                  <label class="field">Domain (.pq)
+                    <input id="offerDomainInput" autocomplete="off" spellcheck="false" placeholder="e.g. alice.pq" />
+                  </label>
+                  <div class="field-row">
+                    <label class="field">Offer amount ($PQSOL)
+                      <input id="offerPriceInput" inputmode="decimal" placeholder="e.g. 750" />
+                    </label>
+                    <label class="field">Expires after (days, 0 = never)
+                      <input id="offerExpiryDays" type="number" min="0" step="1" value="7" />
+                    </label>
+                  </div>
+                  <p class="error-text" id="offerFormError" role="alert" hidden></p>
+                  <div id="offerFormResult" class="result-box" hidden></div>
+                  <div class="actions">
+                    <button type="submit" class="button button-primary" id="makeOfferBtn">Lock escrowed offer</button>
+                  </div>
+                </div>
+              </form>
+
+              <!-- Active Offers Viewer -->
+              <section class="panel-card" id="offersViewerCard">
+                <div class="card-head">
+                  <h2>Active offers viewer</h2>
+                  <span class="badge" id="offersCountBadge">0</span>
+                </div>
+                <div class="pqns-inline-row">
+                  <input id="offersDomainInput" autocomplete="off" spellcheck="false" placeholder="Domain to check (e.g. alice.pq)" />
+                  <button type="button" class="button btn-sm" id="loadOffersBtn">Load offers</button>
+                </div>
+                <div class="pqns-chip-row mt" id="offersQuickChips"></div>
+                <p class="error-text" id="offersError" role="alert" hidden></p>
+                <div id="offersResult" class="result-box mt" hidden></div>
+                <div id="offersListHost" class="mt">
+                  <p class="hint">Select a listing or enter a <code>.pq</code> domain above to inspect escrowed offers.</p>
+                </div>
+              </section>
+            </div>
+          </section>
+
+          <!-- ============ TAB 3: SUBDOMAINS MANAGER ============ -->
+          <section class="pqns-tab-panel" id="tab-subdomains" data-tab-panel="subdomains" role="tabpanel" hidden>
+            <div class="split-layout">
+              <form id="subdomainCreateForm" class="panel-card" novalidate>
+                <div class="card-head">
+                  <h2>Create subdomain</h2>
+                  <span class="badge badge-soft-mint">PQSUB001</span>
+                </div>
+                <p class="hint">Create <code>sub.parent.pq</code> as the owner of the parent root domain.</p>
+                <div class="stack mt">
+                  <div class="field-row">
+                    <label class="field">Subdomain label
+                      <input id="subLabelInput" autocomplete="off" spellcheck="false" placeholder="e.g. pay" />
+                    </label>
+                    <label class="field">Parent domain (.pq)
+                      <input id="subParentInput" autocomplete="off" spellcheck="false" placeholder="e.g. alice" />
+                    </label>
+                  </div>
+                  <div class="pqns-chip-row" id="subOwnedChips"></div>
+                  <label class="field">Subdomain owner address (defaults to your wallet)
+                    <input id="subOwnerInput" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address" />
+                  </label>
+                  <label class="field">Target address (defaults to owner)
+                    <input id="subTargetInput" autocomplete="off" spellcheck="false" placeholder="Base58 PQSOL address" />
+                  </label>
+                  <p class="error-text" id="subCreateError" role="alert" hidden></p>
+                  <div id="subCreateResult" class="result-box" hidden></div>
+                  <div class="actions">
+                    <button type="submit" class="button button-primary" id="subCreateBtn">Create subdomain</button>
+                  </div>
+                </div>
+              </form>
+
+              <section class="panel-card">
+                <div class="card-head">
+                  <h2>Inspect &amp; manage subdomains</h2>
+                  <span class="badge" id="subCountBadge">0</span>
+                </div>
+                <div class="pqns-inline-row">
+                  <input id="subLookupParent" autocomplete="off" spellcheck="false" placeholder="Parent domain (e.g. alice.pq)" />
+                  <button type="button" class="button btn-sm" id="loadSubdomainsBtn">List subdomains</button>
+                </div>
+                <small class="hint" style="display:block;margin-top:6px">Lists on-chain <code>PQSUB001</code> accounts directly via RPC <code>getProgramAccounts</code> for the parent PDA (<code>/api/sns/subdomains/:name</code> is not mounted on the backend).</small>
+                <p class="error-text" id="subListError" role="alert" hidden></p>
+                <div id="subUpdateResult" class="result-box mt" hidden></div>
+                <div id="subdomainsListHost" class="stack mt">
+                  <p class="hint">Enter a parent domain above to view and update its subdomains.</p>
+                </div>
+              </section>
+            </div>
+          </section>
+
+          <!-- ============ TAB 4: PROFILE & SOCIAL RECORDS ============ -->
+          <section class="pqns-tab-panel" id="tab-records" data-tab-panel="records" role="tabpanel" hidden>
+            <section class="panel-card">
+              <div class="pqns-toolbar">
+                <div>
+                  <h2 style="margin:0">Profile &amp; Social Records (SNS-IP-1)</h2>
+                  <p class="hint" style="margin:4px 0 0">Hydrated in a single batched RPC call via <code>GET /api/sns/profile/:domain</code>. Works for both root (<code>alice.pq</code>) and subdomain (<code>pay.alice.pq</code>) names.</p>
+                </div>
+              </div>
+
+              <div class="pqns-inline-row">
+                <input id="recordsDomainInput" autocomplete="off" spellcheck="false" placeholder="Enter root or subdomain (e.g. alice.pq or pay.alice.pq)" />
+                <button type="button" class="button button-primary btn-sm" id="loadProfileBtn" style="height:36px;padding:0 18px">Load profile</button>
+              </div>
+              <div class="pqns-chip-row mt" id="recordsQuickChips"></div>
+
+              <p class="error-text mt" id="recordsError" role="alert" hidden></p>
+              <div id="recordsResult" class="result-box mt" hidden></div>
+
+              <div id="profileHero" class="pqns-profile-hero mt" hidden></div>
+              <div id="recordsGridHost" class="pqns-record-grid mt">
+                <p class="hint">Load a <code>.pq</code> domain above to view or edit its 12 on-chain SNS-IP-1 records.</p>
+              </div>
+              <p class="hint mt">Supported on-chain record types (<code>edge-names</code> IDs 0–11): <code>PQSOL</code>, <code>SOL</code>, <code>URL</code>, <code>IPFS</code>, <code>X</code> (Twitter), <code>GitHub</code>, <code>Discord</code>, <code>Telegram</code>, <code>Avatar</code>, <code>Bio</code>, <code>Email</code>, <code>ContentHash</code>. Note: <code>BTC</code> and <code>ETH</code> record types are not implemented in <code>sns-pq.js</code>.</p>
+            </section>
           </section>
         </div>
       </main>
