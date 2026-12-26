@@ -1202,94 +1202,7 @@ pre code {
   height: 1.1em;
 }
 
-/* Ecosystem directory: open 3-up list, logo beside title, actions on a shared baseline row. */
-#ecosystem h1 {
-  padding-bottom: 16px;
-  border-bottom: 3px double var(--ink);
-}
-
-.eco-list {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  column-gap: 16px;
-  padding-block: 22px 16px;
-  border-bottom: 1px solid var(--edge);
-}
-
-.eco-list article {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-content: start;
-  column-gap: 14px;
-}
-
-.eco-list article + article {
-  padding-left: 16px;
-  border-left: 1px solid var(--edge);
-}
-
-.eco-list img {
-  grid-row: 1 / 3;
-  align-self: center;
-  width: 50px;
-  height: 50px;
-}
-
-.eco-list h3 {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 2px 10px;
-  font-size: clamp(18px, 1.46vw, 22px);
-  line-height: 1.2;
-}
-
-.eco-list h3 a {
-  color: inherit;
-  text-decoration: none;
-}
-
-.eco-list h3 a:hover {
-  text-decoration: underline;
-  text-decoration-color: var(--accent);
-}
-
-.eco-kind {
-  color: var(--muted);
-  font: 400 15px/1.2 var(--font);
-  letter-spacing: 0;
-}
-
-.eco-list p {
-  margin-top: 6px;
-  color: var(--muted);
-  font-size: 15px;
-}
-
-.eco-list code {
-  padding: 0;
-  background: transparent;
-}
-
-.eco-list .actions {
-  grid-column: 2;
-  gap: 0 14px;
-  margin-top: 6px;
-}
-
-.eco-list .actions a {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 44px;
-  font-size: 14px;
-  font-weight: 500;
-}
-
-.eco-list .actions svg {
-  width: 14px;
-  height: 14px;
-}
+/* Ecosystem directory styles live under "Flagship Ecosystem showcase" below. */
 
 .eco-note {
   margin-top: 12px;
@@ -2596,17 +2509,19 @@ a.pane:hover {
 
 .markets-toolbar .row {
   gap: 8px;
+  flex-wrap: nowrap;
 }
 
 .markets-toolbar input[type='search'] {
-  width: min(244px, 100%);
+  width: min(210px, 100%);
+  min-width: 160px;
 }
 
 .markets-toolbar input,
 .markets-toolbar select {
   min-height: 40px;
   width: auto;
-  min-width: 190px;
+  min-width: 150px;
   padding: 9px 12px;
   font-size: 13.5px;
 }
@@ -3016,13 +2931,47 @@ a.pane:hover {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  aspect-ratio: 1.65;
-  padding: 30px;
+  justify-content: space-between;
+  min-height: 360px;
+  padding: 34px 28px 24px;
   overflow: hidden;
   background: var(--ink);
   color: var(--paper);
   text-align: center;
+}
+
+.cw-print-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-block: auto;
+}
+
+.cw-print-specs {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  margin-top: 24px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.cw-print-specs > div {
+  padding: 10px 8px;
+  background: #0a0a0c;
+  text-align: left;
+}
+
+.cw-print-specs dt {
+  font: 400 10.5px/1.2 var(--mono);
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.cw-print-specs dd {
+  margin: 4px 0 0;
+  font: 600 11.5px/1.25 var(--mono);
+  color: #ffffff;
 }
 
 .cw-print img {
@@ -3940,20 +3889,101 @@ a.pane:hover {
 }
 
 .guide nav a {
-  border-bottom: 1px solid var(--edge);
-  padding: 10px 0;
-  font-size: 14.5px;
+  border-bottom: 1px solid var(--edge-soft);
+  border-left: 3px solid transparent;
+  padding: 9px 0 9px 10px;
+  font-size: 14px;
   color: var(--muted);
   text-decoration: none;
-  transition: color 0.12s ease;
+  transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
 }
 
-.guide nav a:hover,
-.guide nav a.is-current {
+.guide nav a:hover {
   color: var(--ink);
-  text-decoration: underline;
-  text-underline-offset: 4px;
-  text-decoration-color: var(--underline);
+  background: var(--panel);
+}
+
+.guide nav a.is-current {
+  color: var(--accent);
+  font-weight: 600;
+  border-left-color: var(--accent);
+  background: var(--panel-2);
+  text-decoration: none;
+}
+
+.docs-progress {
+  height: 3px;
+  background: var(--edge-soft);
+  margin: 0 0 12px;
+  overflow: hidden;
+}
+
+.docs-progress i {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 0.08s linear;
+}
+
+.docs-code-wrap {
+  position: relative;
+  margin: 14px 0 20px;
+  border: 1px solid var(--ink);
+  background: var(--panel-2);
+}
+
+.docs-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--edge-soft);
+  background: var(--white);
+  font: 500 11px/1.2 var(--mono);
+  color: var(--muted);
+}
+
+.docs-copy-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--edge);
+  background: var(--white);
+  color: var(--ink);
+  font: 500 11.5px/1.1 var(--mono);
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.docs-copy-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.docs-copy-btn.is-copied {
+  border-color: var(--online);
+  background: var(--online);
+  color: var(--white);
+}
+
+.docs-code-wrap pre {
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+
+.docs-heading-anchor {
+  margin-left: 8px;
+  color: var(--edge);
+  text-decoration: none;
+  font-weight: 400;
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.guide h2:hover .docs-heading-anchor,
+.docs-heading-anchor:focus-visible {
+  opacity: 1;
+  color: var(--accent);
 }
 
 .guide section {
@@ -6626,6 +6656,257 @@ body.is-explorer-detail .explorer-detail-bar .search-bar .button {
   body.is-explorer-detail .explorer-detail-bar .search-bar {
     flex: 1 1 100%;
     min-width: 0;
+  }
+
+  .markets-toolbar .row {
+    flex-wrap: wrap;
+  }
+
+  .cw-print-specs {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ================================================= Flagship Ecosystem showcase */
+
+.eco-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 18px 24px;
+  padding-bottom: 22px;
+  border-bottom: 2px solid var(--ink);
+}
+
+.eco-header p {
+  max-width: 58ch;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 16px;
+}
+
+.eco-summary-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.eco-summary-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border: 1px solid var(--ink);
+  background: var(--white);
+  font: 500 12px/1.2 var(--mono);
+  color: var(--ink);
+}
+
+.eco-summary-pill i {
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  display: inline-block;
+}
+
+.eco-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 22px 0 20px;
+}
+
+.eco-filters {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.eco-filter {
+  padding: 7px 13px;
+  border: 1px solid var(--edge);
+  background: var(--white);
+  color: var(--muted);
+  font: 500 13px/1.15 var(--font);
+  transition: border-color 0.08s ease, background-color 0.08s ease, color 0.08s ease;
+}
+
+.eco-filter:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.eco-filter[aria-pressed='true'] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--white);
+}
+
+.eco-count {
+  font: 500 12px/1.2 var(--mono);
+  color: var(--muted);
+}
+
+.eco-bento {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.eco-card {
+  display: flex;
+  flex-direction: column;
+  padding: 20px;
+  border: 1px solid var(--ink);
+  border-top: 3px solid var(--ink);
+  background: var(--white);
+  transition: border-top-color 0.16s var(--ease), transform 0.16s var(--ease), box-shadow 0.16s var(--ease);
+}
+
+.eco-card:hover {
+  border-top-color: var(--accent);
+  transform: translateY(-2px);
+  box-shadow: 0 16px 32px -20px rgba(0, 24, 96, 0.28);
+}
+
+.eco-card.is-core {
+  border-top-color: var(--accent);
+  background: linear-gradient(180deg, #f8faff 0%, #ffffff 42%);
+}
+
+.eco-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.eco-card-icon {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: block;
+}
+
+.eco-card-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--edge-soft);
+  background: var(--white);
+  font: 500 11px/1.2 var(--mono);
+  color: var(--ink);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.eco-card-metric i {
+  width: 6px;
+  height: 6px;
+  background: var(--online);
+  flex: none;
+}
+
+.eco-card-metric.is-pq i {
+  background: var(--accent);
+}
+
+.eco-card-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.eco-card-title h3 {
+  font-size: 20px;
+  line-height: 1.15;
+}
+
+.eco-card-title h3 a {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.eco-card-title h3 a:hover {
+  color: var(--accent);
+}
+
+.eco-card-cat {
+  font: 500 11.5px/1.2 var(--mono);
+  color: var(--muted);
+}
+
+.eco-card p {
+  margin-top: 10px;
+  font-size: 14.5px;
+  line-height: 1.52;
+  color: var(--muted);
+}
+
+.eco-card-foot {
+  margin-top: auto;
+  padding-top: 16px;
+  margin-top: 18px;
+  border-top: 1px solid var(--edge-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.eco-card-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.eco-card-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-decoration: none;
+  color: var(--ink);
+}
+
+.eco-card-links a:first-child {
+  color: var(--accent);
+}
+
+.eco-card-links a:hover {
+  text-decoration: underline;
+}
+
+.eco-card-links svg {
+  width: 14px;
+  height: 14px;
+}
+
+.eco-card-prog {
+  font: 400 11px/1.2 var(--mono);
+  color: var(--muted);
+}
+
+@media (max-width: 1040px) {
+  .eco-bento {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .eco-bento {
+    grid-template-columns: 1fr;
   }
 }
 

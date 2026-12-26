@@ -4,11 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Ecosystem · PQSOL</title>
-    <meta name="description" content="Projects running on PQSOL: the Span bridge, Signet wallet, Flint launchpad, Verge DEX, Cadence escrow, PQScan explorer and PQNode RPC." />
+    <meta name="description" content="Nine live protocols running natively on PQSOL L1: 1:1 Mainnet bridge, ML-DSA-44 wallet, launchpad, native DEX, staking, scheduled escrow, .pq names, explorer and Agave 5 RPC." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="PQSOL" />
     <meta property="og:title" content="Ecosystem · PQSOL" />
-    <meta property="og:description" content="Projects running on PQSOL: the Span bridge, Signet wallet, Flint launchpad, Verge DEX, Cadence escrow, PQScan explorer and PQNode RPC." />
+    <meta property="og:description" content="Nine live protocols running natively on PQSOL L1: 1:1 Mainnet bridge, ML-DSA-44 wallet, launchpad, native DEX, staking, scheduled escrow, .pq names, explorer and Agave 5 RPC." />
     <meta property="og:image" content="https://pqsol.xyz/assets/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
@@ -16,8 +16,9 @@
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css" />
-    <script defer src="/shared.js"></script>
+    <link rel="stylesheet" href="/style.css?v=20261226c" />
+    <script defer src="/shared.js?v=20261226c"></script>
+    <script defer src="/ecosystem.js?v=20261226c"></script>
   </head>
   <body class="page-ecosystem">
     <div class="site">
@@ -25,80 +26,202 @@
       <main class="page">
         <div class="wrap inner">
           <section id="ecosystem" aria-labelledby="ecosystem-title">
-            <h1 id="ecosystem-title">Ecosystem projects</h1>
-            <div class="eco-list">
-            <article>
-              <img src="/assets/ecosystem/span.svg" width="50" height="50" alt="" decoding="async" />
-              <h3><a href="/bridge">Span</a> <span class="eco-kind">1:1 bridge</span></h3>
-              <p>Move $PQSOL 1:1 between Solana Mainnet and PQSOL through a 2-of-2 multisig vault with on-chain replay protection.</p>
-              <div class="actions">
-                <a href="/bridge">Open bridge <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
-                <a href="/network#reserves">Verify vault <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+            <div class="eco-header">
+              <div>
+                <h1 id="ecosystem-title">Ecosystem</h1>
+                <p>Nine native protocols running live on PQSOL Agave 5. Every app settles in native $PQSOL, verifies FIPS-204 ML-DSA-44 signatures natively in consensus, and routes 80% of L1 fees to the permanent burn sink.</p>
               </div>
-            </article>
-            <article>
-              <img src="/assets/ecosystem/signet.svg" width="50" height="50" alt="" decoding="async" />
-              <h3><a href="/wallet">Signet</a> <span class="eco-kind">Post-quantum wallet</span></h3>
-              <p>Self-custody browser wallet. ML-DSA-44 post-quantum keys by default (FIPS-204, SIMD-0759 V2), Ed25519 optional, encrypted locally with PBKDF2 and AES-256-GCM.</p>
-              <div class="actions">
-                <a href="/wallet">Open wallet <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
-                <a href="/wallet#pq-lab">Inspect PQ signature <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+              <div class="eco-summary-pills" aria-label="Ecosystem highlights">
+                <span class="eco-summary-pill"><i></i>9 live protocols</span>
+                <span class="eco-summary-pill">80% fees burned</span>
+                <span class="eco-summary-pill">70% staking fee loop</span>
               </div>
-            </article>
-            <article>
-              <img src="/assets/ecosystem/flint.svg" width="50" height="50" alt="" decoding="async" />
-              <h3><a href="/launchpad">Flint</a> <span class="eco-kind">Launchpad</span></h3>
-              <p>Permissionless 1B fixed-supply launches in one transaction. Mint authority is revoked at creation and the $PQSOL bonding curve trades from the first block.</p>
-              <div class="actions">
-                <a href="/launchpad">Launch token <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
-                <a href="/network#fees">Burn sink <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
-              </div>
-            </article>
-            <article>
-              <img src="/assets/ecosystem/verge.svg" width="50" height="50" alt="" decoding="async" />
-              <h3><a href="/markets">Verge</a> <span class="eco-kind">Native DEX</span></h3>
-              <p>Bonding curves graduate into permanently locked AMM liquidity at 500,000 $PQSOL. 80% of every 1% swap fee is burned.</p>
-              <div class="actions">
-                <a href="/markets">Trade markets <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
-                <a href="/docs#markets">AMM rules <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
-              </div>
-            </article>
-            <article>
-              <img src="/assets/ecosystem/cadence.svg" width="50" height="50" alt="" decoding="async" />
-              <h3><a href="/schedules">Cadence</a> <span class="eco-kind">Escrow</span></h3>
-              <p>Scheduled and conditional $PQSOL payments that unlock by date, slot height, or recipient balance, enforced by <code>edge-escrow</code>.</p>
-              <div class="actions">
-                <a href="/schedules">Schedule payment <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
-              </div>
-            </article>
-            <article>
-              <img src="/assets/ecosystem/names.svg" width="50" height="50" alt="" decoding="async" />
-              <h3><a href="/names">.pq Names</a> <span class="eco-kind">Name service</span></h3>
-              <p>Human-readable <code>alice.pq</code> names for PQSOL addresses, enforced by <code>edge-names</code>. 80% of every registration fee is permanently burned.</p>
-              <div class="actions">
-                <a href="/names">Open names <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
-                <a href="/docs#programs">Program docs <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
-              </div>
-            </article>
-            <article>
-              <img src="/assets/ecosystem/edgescan.svg" width="50" height="50" alt="" decoding="async" />
-              <h3><a href="/explorer">PQScan</a> <span class="eco-kind">Explorer</span></h3>
-              <p>200ms block stream, V2 ML-DSA-44 and SBPFv3 instruction decoding, and $PQSOL or SPL balance lookup.</p>
-              <div class="actions">
-                <a href="/explorer">Open explorer <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
-              </div>
-            </article>
-            <article>
-              <img src="/assets/ecosystem/edgenode.svg" width="50" height="50" alt="" decoding="async" />
-              <h3><a href="/docs#rpc">PQNode</a> <span class="eco-kind">RPC &amp; validators</span></h3>
-              <p>Keyless public JSON-RPC on Agave 5 (Alpenglow/Votor, SIMD-0759 V2), a pqsol.mjs starter, and onboarding for validator #2.</p>
-              <div class="actions">
-                <a href="/docs#rpc">Public RPC <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
-                <a href="/docs#validators">Run a validator <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
-              </div>
-            </article>
             </div>
-            <p class="eco-note">Every project settles in native $PQSOL. Program IDs and PDAs are listed in <a href="/docs#programs">the docs</a>.</p>
+
+            <div class="eco-toolbar">
+              <div class="eco-filters" id="ecoFilters" role="group" aria-label="Filter ecosystem by category">
+                <button type="button" class="eco-filter" data-eco-filter="all" aria-pressed="true">All (9)</button>
+                <button type="button" class="eco-filter" data-eco-filter="defi" aria-pressed="false">Core DeFi (3)</button>
+                <button type="button" class="eco-filter" data-eco-filter="identity" aria-pressed="false">Wallet &amp; Identity (3)</button>
+                <button type="button" class="eco-filter" data-eco-filter="infra" aria-pressed="false">Infrastructure &amp; Staking (3)</button>
+              </div>
+              <span class="eco-count" id="ecoCount">Showing 9 of 9 live apps</span>
+            </div>
+
+            <div class="eco-bento" id="ecoGrid">
+              <article class="eco-card is-core" data-eco-cat="identity">
+                <div class="eco-card-top">
+                  <img class="eco-card-icon" src="/assets/ecosystem/signet.svg" width="44" height="44" alt="" decoding="async" />
+                  <span class="eco-card-metric is-pq"><i></i>FIPS-204 · 2,420 B</span>
+                </div>
+                <div class="eco-card-title">
+                  <h3><a href="/wallet">Signet</a></h3>
+                  <span class="eco-card-cat">Post-quantum wallet</span>
+                </div>
+                <p>Self-custody browser wallet generating ML-DSA-44 keys by default (SIMD-0759 V2), encrypted locally with PBKDF2 (600k) and AES-256-GCM. Supports Wallet Standard extensions.</p>
+                <div class="eco-card-foot">
+                  <div class="eco-card-links">
+                    <a href="/wallet">Open wallet <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+                    <a href="/wallet#pq-lab">Inspect V2 sig</a>
+                  </div>
+                  <span class="eco-card-prog">Client-only</span>
+                </div>
+              </article>
+
+              <article class="eco-card is-core" data-eco-cat="defi">
+                <div class="eco-card-top">
+                  <img class="eco-card-icon" src="/assets/ecosystem/span.svg" width="44" height="44" alt="" decoding="async" />
+                  <span class="eco-card-metric"><i aria-hidden="true"></i><span id="ecoBridgeMetric">1B PQSOL vault</span></span>
+                </div>
+                <div class="eco-card-title">
+                  <h3><a href="/bridge">Span</a></h3>
+                  <span class="eco-card-cat">1:1 Mainnet bridge</span>
+                </div>
+                <p>Two-way 1:1 bridge between Solana Mainnet SPL $PQSOL and PQSOL native gas through a 2-of-2 multisig vault with on-chain <code>ProcessedDeposit</code> replay PDAs.</p>
+                <div class="eco-card-foot">
+                  <div class="eco-card-links">
+                    <a href="/bridge">Open bridge <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+                    <a href="/network#reserves">Verify vault</a>
+                  </div>
+                  <span class="eco-card-prog">edge-bridge</span>
+                </div>
+              </article>
+
+              <article class="eco-card is-core" data-eco-cat="infra">
+                <div class="eco-card-top">
+                  <img class="eco-card-icon" src="/assets/ecosystem/staking.svg" width="44" height="44" alt="" decoding="async" />
+                  <span class="eco-card-metric is-pq"><i></i><span id="ecoStakeMetric">70% fee loop</span></span>
+                </div>
+                <div class="eco-card-title">
+                  <h3><a href="/wallet#stakeSection">Staking</a></h3>
+                  <span class="eco-card-cat">Non-inflationary yield</span>
+                </div>
+                <p>Delegate native $PQSOL to active Agave 5 validators. Zero inflation: 70% of continuous ecosystem fees distribute automatically each ~27-minute epoch to validators and PQ delegators.</p>
+                <div class="eco-card-foot">
+                  <div class="eco-card-links">
+                    <a href="/wallet#stakeSection">Stake $PQSOL <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+                    <a href="/network#eco-fee-loop">Fee loop</a>
+                  </div>
+                  <span class="eco-card-prog">70 / 27 / 3</span>
+                </div>
+              </article>
+
+              <article class="eco-card" data-eco-cat="defi">
+                <div class="eco-card-top">
+                  <img class="eco-card-icon" src="/assets/ecosystem/flint.svg" width="44" height="44" alt="" decoding="async" />
+                  <span class="eco-card-metric"><i></i>1,000 PQSOL · 80% burn</span>
+                </div>
+                <div class="eco-card-title">
+                  <h3><a href="/launchpad">Flint</a></h3>
+                  <span class="eco-card-cat">Token launchpad</span>
+                </div>
+                <p>Permissionless 1B fixed-supply launches in a single transaction. Mint authority is revoked at creation and the constant-product $PQSOL bonding curve trades from slot 1.</p>
+                <div class="eco-card-foot">
+                  <div class="eco-card-links">
+                    <a href="/launchpad">Launch token <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+                    <a href="/network#fees">Burn sink</a>
+                  </div>
+                  <span class="eco-card-prog">edge-amm</span>
+                </div>
+              </article>
+
+              <article class="eco-card" data-eco-cat="defi">
+                <div class="eco-card-top">
+                  <img class="eco-card-icon" src="/assets/ecosystem/verge.svg" width="44" height="44" alt="" decoding="async" />
+                  <span class="eco-card-metric"><i></i><span id="ecoMarketsMetric">500k AMM lock</span></span>
+                </div>
+                <div class="eco-card-title">
+                  <h3><a href="/markets">Verge</a></h3>
+                  <span class="eco-card-cat">Native DEX</span>
+                </div>
+                <p>Constant-product bonding curves auto-graduate into permanently locked AMM liquidity at 500,000 $PQSOL. 80% of every 1% swap fee burns permanently on-chain.</p>
+                <div class="eco-card-foot">
+                  <div class="eco-card-links">
+                    <a href="/markets">Trade markets <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+                    <a href="/docs#markets">AMM rules</a>
+                  </div>
+                  <span class="eco-card-prog">edge-amm</span>
+                </div>
+              </article>
+
+              <article class="eco-card" data-eco-cat="identity">
+                <div class="eco-card-top">
+                  <img class="eco-card-icon" src="/assets/ecosystem/names.svg" width="44" height="44" alt="" decoding="async" />
+                  <span class="eco-card-metric is-pq"><i></i><span id="ecoNamesMetric">alice.pq · 80% burn</span></span>
+                </div>
+                <div class="eco-card-title">
+                  <h3><a href="/names">.pq Names</a></h3>
+                  <span class="eco-card-cat">Name service</span>
+                </div>
+                <p>Human-readable <code>alice.pq</code> handles with forward-verified reverse resolution in Explorer and ⌘K search. 80% of every registration fee is burned permanently.</p>
+                <div class="eco-card-foot">
+                  <div class="eco-card-links">
+                    <a href="/names">Claim a name <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+                    <a href="/docs#programs">Program docs</a>
+                  </div>
+                  <span class="eco-card-prog">edge-names</span>
+                </div>
+              </article>
+
+              <article class="eco-card" data-eco-cat="identity">
+                <div class="eco-card-top">
+                  <img class="eco-card-icon" src="/assets/ecosystem/cadence.svg" width="44" height="44" alt="" decoding="async" />
+                  <span class="eco-card-metric"><i></i><span id="ecoSchedMetric">Time · Slot · Balance</span></span>
+                </div>
+                <div class="eco-card-title">
+                  <h3><a href="/schedules">Cadence</a></h3>
+                  <span class="eco-card-cat">Conditional escrow</span>
+                </div>
+                <p>Scheduled and conditional native $PQSOL payments that unlock by timestamp, slot height, or recipient balance. Permissionless claim once every condition holds.</p>
+                <div class="eco-card-foot">
+                  <div class="eco-card-links">
+                    <a href="/schedules">Schedule payment <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+                    <a href="/docs#programs">Escrow spec</a>
+                  </div>
+                  <span class="eco-card-prog">edge-escrow</span>
+                </div>
+              </article>
+
+              <article class="eco-card" data-eco-cat="infra">
+                <div class="eco-card-top">
+                  <img class="eco-card-icon" src="/assets/ecosystem/edgescan.svg" width="44" height="44" alt="" decoding="async" />
+                  <span class="eco-card-metric is-pq"><i></i><span id="ecoSlotMetric">Live 200ms blocks</span></span>
+                </div>
+                <div class="eco-card-title">
+                  <h3><a href="/explorer">PQScan</a></h3>
+                  <span class="eco-card-cat">Block explorer</span>
+                </div>
+                <p>Live 200ms block stream, Solscan-style block/tx/account sheets, permanent V2 transaction archive, and independent client-side FIPS-204 ML-DSA-44 wire verification.</p>
+                <div class="eco-card-foot">
+                  <div class="eco-card-links">
+                    <a href="/explorer">Open explorer <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+                    <a href="/explorer/block/165">V2 proof block</a>
+                  </div>
+                  <span class="eco-card-prog">0x82 V2</span>
+                </div>
+              </article>
+
+              <article class="eco-card" data-eco-cat="infra">
+                <div class="eco-card-top">
+                  <img class="eco-card-icon" src="/assets/ecosystem/edgenode.svg" width="44" height="44" alt="" decoding="async" />
+                  <span class="eco-card-metric"><i></i><span id="ecoRpcMetric">Agave 5 · ~200ms</span></span>
+                </div>
+                <div class="eco-card-title">
+                  <h3><a href="/docs#rpc">PQNode</a></h3>
+                  <span class="eco-card-cat">RPC &amp; validators</span>
+                </div>
+                <p>Keyless public JSON-RPC and WebSocket endpoint on Agave 5 (Alpenglow/Votor, SIMD-0759 V2), zero-dependency <code>pqsol.mjs</code> starter, and permissionless validator onboarding.</p>
+                <div class="eco-card-foot">
+                  <div class="eco-card-links">
+                    <a href="/docs#rpc">Public RPC <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+                    <a href="/docs#validators">Run a validator</a>
+                  </div>
+                  <span class="eco-card-prog">Agave 5</span>
+                </div>
+              </article>
+            </div>
+
+            <p class="eco-note">Every protocol settles in native $PQSOL. Program IDs, PDAs, and live balances are verifiable in <a href="/network#programs">Network telemetry</a> and <a href="/docs#programs">the docs</a>.</p>
           </section>
         </div>
       </main>

@@ -16,11 +16,11 @@
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" type="image/svg+xml" href="/assets/edge-mark.svg" />
     <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css" />
-    <script defer src="/shared.js"></script>
+    <link rel="stylesheet" href="/style.css?v=20261226c" />
+    <script defer src="/shared.js?v=20261226c"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js"></script>
-    <script defer src="/docs.js"></script>
+    <script defer src="/wallet-core.js?v=20261226c"></script>
+    <script defer src="/docs.js?v=20261226c"></script>
   </head>
   <body data-page="docs">
     <header class="site-header" id="siteHeader"></header>
@@ -31,6 +31,7 @@
         <div class="guide">
           <nav aria-label="Documentation sections">
             <strong>Guide</strong>
+            <div class="docs-progress" aria-hidden="true"><i id="docsProgressBar"></i></div>
             <a href="#start">Getting started</a>
             <a href="#wallet">Wallet recovery</a>
             <a href="#bridge">Bridge $PQSOL</a>
@@ -84,11 +85,11 @@
               <dl class="guide-dl">
                 <div>
                   <dt>Deposit to PQSOL</dt>
-                  <dd>Send SPL $PQSOL to the 2-of-2 Solana Mainnet vault with memo <code>edge:1:&lt;pqsol_recipient&gt;</code>. Once finalized, the operator and OS-isolated co-signer co-sign <code>edge-bridge::ReleaseToEdgenet</code> as a native 2-of-2 ML-DSA-44 V2 transaction to release native $PQSOL 1:1 from the genesis vault.</dd>
+                  <dd>Send SPL $PQSOL to the immutable Solana Mainnet PQ PDA Vault ATA with memo <code>edge:1:&lt;pqsol_recipient&gt;</code>. Once finalized, the operator and OS-isolated co-signer co-sign <code>edge-bridge::ReleaseToEdgenet</code> as a native 2-of-2 ML-DSA-44 V2 transaction to release native $PQSOL 1:1 from the genesis vault.</dd>
                 </div>
                 <div>
                   <dt>Return to Solana Mainnet</dt>
-                  <dd>Sign <code>edge-bridge::ReturnToMainnet</code> on PQSOL with your Solana Mainnet recipient address. Amounts must be at least <code>1 PQSOL</code> and divisible by <code>1,000 lamports</code> (6-decimal precision). Once finalized, the 2-of-2 Mainnet multisig unlocks SPL $PQSOL 1:1.</dd>
+                  <dd>Sign <code>edge-bridge::ReturnToMainnet</code> on PQSOL with your Solana Mainnet recipient address. Amounts must be at least <code>1 PQSOL</code> and divisible by <code>1,000 lamports</code> (6-decimal precision). Once finalized, the immutable Solana Mainnet PDA Vault program verifies 2-of-2 full 256-bit XMSS-SHA256 post-quantum signatures on-chain before invoking <code>spl_token::transfer_checked</code> — zero Ed25519 custody authority exists on either side of the bridge.</dd>
                 </div>
                 <div>
                   <dt>Replay protection</dt>
@@ -209,7 +210,7 @@ node pqsol.mjs status SIGNATURE</pre>
                 <div><dt>Address PDA</dt><dd><code>findProgramAddressSync(["typed-signer", 0x01, sha256(pubkey)], SystemProgram)</code>.</dd></div>
                 <div><dt>Signing &amp; wire format</dt><dd>V2 message prefix <code>0x82</code> with config mask bits <code>0b1100</code> (<code>computeUnitLimit</code> + <code>loadedAccountsDataSizeLimit</code>), signed with FIPS-204 context = 32-byte address.</dd></div>
                 <div><dt>Reading V2 txs via RPC</dt><dd>Pass <code>maxSupportedTransactionVersion: 2</code> to <code>getTransaction</code> and <code>getBlock</code> (raw JSON-RPC or <code>@solana/kit</code>).</dd></div>
-                <div><dt>L1 admin &amp; upgrade authorities</dt><dd>Every PQSOL L1 program upgrade authority (<code>edge-bridge</code>, <code>edge-amm</code>, <code>edge-escrow</code>, <code>edge-names</code>), config authority, ecosystem wallet (70/27/3), and L1 bridge 2-of-2 release signer pair is a native FIPS-204 ML-DSA-44 address — zero Ed25519 admin keys exist inside PQSOL L1.</dd></div>
+                <div><dt>L1 admin &amp; upgrade authorities</dt><dd>Every PQSOL L1 program upgrade authority (<code>edge-bridge</code>, <code>edge-amm</code>, <code>edge-escrow</code>, <code>edge-names</code>), config authority, ecosystem wallet (70/27/3), and L1 bridge 2-of-2 release signer pair is a native FIPS-204 ML-DSA-44 address — and the Solana Mainnet bridge vault is an immutable PDA program (<code>edge-mainnet-vault</code>) guarded on-chain by 2-of-2 full 256-bit XMSS-SHA256 signatures, with zero Ed25519 custody authority on either chain.</dd></div>
               </dl>
             </section>
 

@@ -379,69 +379,150 @@
       document.title = `Tx ${fmt.shortSig(sig)} · Explorer · PQSOL`;
       const st = statusBits(data);
       const isPq = data.isPostQuantum === true || data.version === 2 || isV2TxId(sig);
-      const txIdLabel = isV2TxId(sig) ? 'Transaction ID' : 'Signature';
+      const txIdLabel = isV2TxId(sig) ? 'V2 Transaction ID' : 'Signature';
       const accounts = (Array.isArray(data.accounts) ? data.accounts : Array.isArray(data.accountKeys) ? data.accountKeys : []).map((a) => (typeof a === 'string' ? a : a.pubkey || a.address || a.publicKey || '')).filter(Boolean);
       const signers = (Array.isArray(data.signers) ? data.signers : []).map((s) => (typeof s === 'string' ? s : s.pubkey || s.address || s.publicKey || '')).filter(Boolean);
       const pre = data.preBalances || data.preEdgeBalances || data.preLamports || data.meta?.preBalances || null;
       const post = data.postBalances || data.postEdgeBalances || data.postLamports || data.meta?.postBalances || null;
       const fee = data.fee ?? data.meta?.fee;
+      const cu = data.computeUnitsConsumed ?? data.meta?.computeUnitsConsumed ?? null;
       const logs = data.logs || data.logMessages || data.meta?.logMessages || [];
       const instructions = Array.isArray(data.instructions) ? data.instructions : data.transaction?.message?.instructions || [];
+      const progIds = [...new Set(instructions.map((ix) => (typeof ix === 'object' && ix ? String(ix.programId || ix.program || '') : '')).filter(Boolean))];
+      const tsRaw = data.blockTime || data.time;
+      const tsSec = typeof tsRaw === 'number' && tsRaw > 0 ? (tsRaw > 1e12 ? Math.floor(tsRaw / 1000) : tsRaw) : null;
+      const tsViews = tsSec
+        ? [
+            `${fmt.timeAgo(tsSec)}  |  ${new Date(tsSec * 1000).toISOString().replace('T', ' ').replace('.000Z', ' +UTC')}`,
+            `${fmt.time(tsSec)} (Local)`,
+            `Unix ${tsSec}`,
+          ]
+        : ['—'];
+
       const instructionHtml = instructions.length
         ? instructions
             .map((ix, i) => {
-              if (typeof ix === 'string') return `<div class="panel" style="margin-bottom:8px"><p class="label">Instruction ${i + 1}</p><pre class="log-view" style="margin-top:8px;max-height:none">${escapeHtml(ix)}</pre></div>`;
-              const programId = ix.programId || ix.program || ix.programIdIndex || '';
-              return `<div class="panel" style="margin-bottom:8px"><p class="label">Instruction ${i + 1}${programId ? ` · ${escapeHtml(fmt.shortAddr(String(programId), 8, 6))}` : ''}</p><pre class="log-view" style="margin-top:8px;max-height:none">${escapeHtml(JSON.stringify(ix, null, 2))}</pre></div>`;
+              if (typeof ix === 'string') return `<div class="panel" style="margin-bottom:8px"><p class="label">Instruction #${i + 1}</p><pre class="log-view" style="margin-top:8px;max-height:none">${escapeHtml(ix)}</pre></div>`;
+              const pid = String(ix.programId || ix.program || '');
+              return `<div class="panel" style="margin-bottom:8px"><p class="label">Instruction #${i + 1}${pid ? ` · ${escapeHtml(programLabel(pid))}` : ''}</p><pre class="log-view" style="margin-top:8px;max-height:none">${escapeHtml(JSON.stringify(ix, null, 2))}</pre></div>`;
             })
             .join('')
-        : '<div class="empty">No decoded instructions.</div>';
-      let balancesHtml = '';
+        : '<div class="sol-empty-bar"><span>No decoded instructions recorded.</span></div>';
+
+      let balanceCount = 0;
+      let balancesHtml = '<div class="sol-empty-bar"><span>No balance changes recorded.</span></div>';
       if (Array.isArray(pre) && Array.isArray(post) && accounts.length) {
         const n = Math.min(accounts.length, pre.length, post.length);
-        balancesHtml = `<div class="table-wrap"><table class="table"><thead><tr><th>Account</th><th class="num">Pre (lamports)</th><th class="num">Post (lamports)</th><th class="num">Delta</th></tr></thead><tbody>${Array.from(
+        balanceCount = n;
+        balancesHtml = `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th>Account</th><th class="num">Pre (PQSOL)</th><th class="num">Post (PQSOL)</th><th class="num">Change</th></tr></thead><tbody>${Array.from(
           { length: n },
           (_, i) => {
             const d = BigInt(post[i] ?? 0) - BigInt(pre[i] ?? 0);
-            return `<tr><td><a href="${addressLink(accounts[i])}" class="mono tiny">${escapeHtml(fmt.shortAddr(accounts[i], 8, 6))}</a></td><td class="num">${fmt.num(pre[i])}</td><td class="num">${fmt.num(post[i])}</td><td class="num ${d > 0n ? 'success-text' : d < 0n ? 'error-text' : ''}">${d > 0n ? '+' : ''}${fmt.num(d.toString())}</td></tr>`;
+            return `<tr><td><a href="${addressLink(accounts[i])}" class="mono tiny">${escapeHtml(programLabel(accounts[i]) === fmt.shortAddr(accounts[i], 6, 6) ? fmt.shortAddr(accounts[i], 8, 8) : `${programLabel(accounts[i])} (${fmt.shortAddr(accounts[i], 4, 4)})`)}</a></td><td class="num mono tiny">${fmt.lamports(pre[i], { maxFrac: 6 })}</td><td class="num mono tiny">${fmt.lamports(post[i], { maxFrac: 6 })}</td><td class="num mono tiny ${d > 0n ? 'success-text' : d < 0n ? 'error-text' : ''}">${d > 0n ? '+' : ''}${fmt.lamports(d, { maxFrac: 6 })}</td></tr>`;
           }
         ).join('')}</tbody></table></div>`;
       }
+
+      const progChips = progIds.length
+        ? progIds.map((p) => `<a class="sol-prog-chip" href="${addressLink(p)}">${escapeHtml(programLabel(p))}</a>`).join('')
+        : '<span class="muted">—</span>';
+
       content.innerHTML = `
-        <div class="wall is-part">
-          <section class="pane col-1-13">
-            <div class="between" style="margin-bottom:16px">
-              <a class="tiny" href="/explorer">← Explorer</a>
-              <div class="row">${copyPill(sig, { short: true, mono: true })}${isPq ? '<span class="badge badge-pq">ML-DSA-44 · V2</span>' : ''}<span class="badge ${st.failed ? 'badge-danger' : 'badge-soft-mint'}">${escapeHtml(st.label)}</span></div>
+        <div class="sol-split">
+          <section class="sol-sheet" aria-label="Transaction overview">
+            <div class="sol-sheet-head">
+              <h2>Overview</h2>
+              <div class="row">${isPq ? '<span class="badge badge-pq">ML-DSA-44 · V2</span>' : '<span class="badge badge-neutral">Legacy · Ed25519</span>'}<span class="badge ${st.failed ? 'badge-danger' : 'badge-soft-mint'}">${escapeHtml(st.label)}</span></div>
             </div>
-            <p class="label">Transaction</p>
-            <h1 class="mono" style="font-size:clamp(22px,3vw,34px);margin:10px 0 16px;overflow-wrap:anywhere">${escapeHtml(fmt.shortSig(sig, 16, 16))}</h1>
-            <div class="kv-grid">
-              <div><dt>Status</dt><dd><span class="badge ${st.failed ? 'badge-danger' : 'badge-soft-mint'}">${escapeHtml(st.label)}</span></dd></div>
-              <div><dt>Version</dt><dd>${isPq ? '<span class="badge badge-pq">ML-DSA-44 · V2</span>' : 'Legacy · Ed25519'}</dd></div>
-              <div><dt>Slot</dt><dd class="mono">${data.slot != null ? `<a href="${blockLink(data.slot)}">${fmt.slot(data.slot)}</a>` : '—'}</dd></div>
-              <div><dt>Block time</dt><dd>${data.blockTime || data.time ? fmt.time(data.blockTime || data.time) : '—'}</dd></div>
-              <div><dt>Fee</dt><dd class="mono">${fee !== undefined ? `${fmt.lamports(fee, { maxFrac: 9 })} PQSOL (${fmt.num(fee)} lamports)` : '—'}</dd></div>
+            <dl class="sol-kv">
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3 6 21M18 3l-4 18M3 9h19M2 15h19"/></svg>${txIdLabel}</dt>
+                <dd><span class="sol-hash">${escapeHtml(sig)}</span>${copyIconBtn(sig, `Copy ${txIdLabel}`)}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10"/></svg>Block</dt>
+                <dd>${data.slot != null ? `<a class="mono" href="${blockLink(data.slot)}">#${fmt.slot(data.slot)}</a>` : '<span class="muted">—</span>'}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Timestamp</dt>
+                <dd>${tsSec ? `<button type="button" class="sol-ts-btn" id="txTsToggle" data-ts-idx="0">${escapeHtml(tsViews[0])}</button>` : '<span class="muted">—</span>'}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg>Result</dt>
+                <dd><span class="sol-pill ${st.failed ? 'is-err' : 'is-ok'}">${escapeHtml(st.label)}</span><span class="sol-pill ${isPq ? 'is-pq' : ''}">${isPq ? 'Transaction V2 (0x82)' : 'Legacy / V0'}</span></dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>Fee</dt>
+                <dd class="mono">${fee !== undefined ? `${fmt.lamports(fee, { maxFrac: 9 })} PQSOL <span class="muted tiny">(${fmt.num(fee)} lamports)</span>` : '—'}</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="sol-sheet" aria-label="Transaction summary">
+            <div class="sol-sheet-head">
+              <h2>Summary</h2>
+              <span class="mono tiny muted">${instructions.length} ${instructions.length === 1 ? 'instruction' : 'instructions'}</span>
             </div>
-            <p class="label" style="margin-top:18px">${txIdLabel}</p>
-            <div style="margin-top:8px">${copyPill(sig, { mono: true })}</div>
-            <p class="label" style="margin-top:18px">Signers</p>
-            <div class="row" style="margin-top:8px">${signers.length ? signers.map((s) => `<a class="copy-pill mono" href="${addressLink(s)}">${escapeHtml(fmt.shortAddr(s, 8, 8))}</a>`).join('') : '<span class="muted">—</span>'}</div>
+            <dl class="sol-kv">
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 5-6 8-6s6.5 2 8 6"/></svg>Signer</dt>
+                <dd>${signers.length ? signers.map((s) => `<a class="sol-hash" href="${addressLink(s)}">${escapeHtml(s)}</a>${copyIconBtn(s, 'Copy signer address')}`).join('') : '<span class="muted">—</span>'}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16"/><path d="M9 9h6v6H9z"/></svg>Programs</dt>
+                <dd>${progChips}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Accounts</dt>
+                <dd><span class="sol-pill">${accounts.length} involved</span><span class="sol-pill">${balanceCount} balance entries</span></dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-4z"/></svg>Compute / Wire</dt>
+                <dd class="mono tiny">${cu != null ? `${fmt.num(cu)} CU` : isPq ? 'Native Agave 5 sigverify' : '—'}${data.wireBytes ? ` · ${fmt.num(data.wireBytes)} B wire` : ''}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>Logs</dt>
+                <dd class="mono tiny muted">${logs.length} ${logs.length === 1 ? 'log line' : 'log lines'}</dd>
+              </div>
+            </dl>
           </section>
         </div>
-        ${isPq ? '<div class="wall"><section class="pane col-1-13" id="txPqVerifier"><div class="loading">Fetching raw Transaction V2 wire bytes from RPC and verifying ML-DSA-44 locally…</div></section></div>' : ''}
-        ${balancesHtml ? `<div class="wall"><section class="pane col-1-13"><h2 style="margin-bottom:14px">Balance changes</h2>${balancesHtml}</section></div>` : ''}
-        <div class="wall">
-          <section class="pane col-1-7">
-            <h2 style="margin-bottom:14px">Instructions</h2>
-            ${instructionHtml}
-          </section>
-          <section class="pane col-7-13">
-            <h2 style="margin-bottom:14px">Logs</h2>
-            ${logs.length ? `<pre class="log-view">${escapeHtml(logs.map((l) => String(l)).join('\n'))}</pre>` : '<div class="empty">No logs recorded.</div>'}
-            <details style="margin-top:14px"><summary class="tiny muted" style="cursor:pointer">Raw response</summary><pre class="log-view" style="margin-top:10px">${escapeHtml(JSON.stringify(data, null, 2))}</pre></details>
-          </section>
-        </div>`;
+        ${isPq ? '<section class="sol-sheet" id="txPqVerifier"><div class="loading" style="padding:20px">Fetching raw Transaction V2 wire bytes from RPC and verifying ML-DSA-44 locally…</div></section>' : ''}
+        <section class="sol-sheet" aria-label="Transaction details tabs">
+          <div class="sol-tabs-bar">
+            <div class="sol-tabs" role="tablist" id="txTabs">
+              <button type="button" class="sol-tab" role="tab" data-tx-tab="ix" aria-selected="true">Instructions <span class="sol-tab-count">${instructions.length}</span></button>
+              <button type="button" class="sol-tab" role="tab" data-tx-tab="bal" aria-selected="false">Balance Changes <span class="sol-tab-count">${balanceCount}</span></button>
+              <button type="button" class="sol-tab" role="tab" data-tx-tab="logs" aria-selected="false">Logs <span class="sol-tab-count">${logs.length}</span></button>
+              <button type="button" class="sol-tab" role="tab" data-tx-tab="raw" aria-selected="false">Raw JSON</button>
+            </div>
+          </div>
+          <div class="sol-tab-body" id="txTabPanel"></div>
+        </section>`;
+
+      const tsBtn = $('txTsToggle');
+      if (tsBtn && tsViews.length > 1) {
+        tsBtn.addEventListener('click', () => {
+          const next = (Number(tsBtn.dataset.tsIdx || 0) + 1) % tsViews.length;
+          tsBtn.dataset.tsIdx = String(next);
+          tsBtn.textContent = tsViews[next];
+        });
+      }
+      const panel = $('txTabPanel');
+      const renderTxTab = (tab) => {
+        if (!panel) return;
+        if (tab === 'ix') panel.innerHTML = instructionHtml;
+        else if (tab === 'bal') panel.innerHTML = balancesHtml;
+        else if (tab === 'logs') panel.innerHTML = logs.length ? `<pre class="log-view">${escapeHtml(logs.map((l) => String(l)).join('\n'))}</pre>` : '<div class="sol-empty-bar"><span>No program logs recorded.</span></div>';
+        else panel.innerHTML = `<pre class="log-view" style="max-height:460px">${escapeHtml(JSON.stringify(data, null, 2))}</pre>`;
+      };
+      $('txTabs')?.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-tx-tab]');
+        if (!btn) return;
+        $('txTabs').querySelectorAll('[data-tx-tab]').forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
+        renderTxTab(btn.dataset.txTab);
+      });
+      renderTxTab('ix');
       if (isPq) mountPqWireVerifier(sig, token, data);
     } catch (err) {
       if (token !== currentToken) return;
@@ -787,61 +868,117 @@
       const pqNameBadge = pqName
         ? `<a class="badge badge-pq name-pill" href="/names?q=${encodeURIComponent(reverse.name || pqName)}" title="Forward-verified .pq name">${escapeHtml(pqName)}</a>`
         : '';
+      const ownerLabel = data.owner ? programLabel(data.owner) : '—';
+      const v2TxCount = sigs.filter((item) => Boolean(item.isPostQuantum) || isV2TxId(sigOf(item))).length;
       content.innerHTML = `
-        <div class="wall is-part">
-          <section class="pane col-1-13">
-            <div class="between" style="margin-bottom:16px">
-              <a class="tiny" href="/explorer">← Explorer</a>
-              <div class="row">${data.isExecutable ? '<span class="badge badge-violet">Program</span>' : '<span class="badge badge-neutral">Account</span>'}${copyPill(addr, { short: true, mono: true })}</div>
+        <div class="sol-split">
+          <section class="sol-sheet" aria-label="Account overview">
+            <div class="sol-sheet-head">
+              <h2>Overview</h2>
+              <div class="row">${pqNameBadge}${data.isExecutable ? '<span class="badge badge-violet">Program</span>' : '<span class="badge badge-neutral">Account</span>'}</div>
             </div>
-            <p class="label">Address</p>
-            <div class="row" style="margin:10px 0 4px;align-items:center;gap:10px">
-              <h1 class="mono" style="font-size:clamp(20px,2.8vw,32px);margin:0;overflow-wrap:anywhere;min-width:0">${escapeHtml(addr)}</h1>
-              ${pqNameBadge}
+            <dl class="sol-kv">
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 5-6 8-6s6.5 2 8 6"/></svg>Address</dt>
+                <dd><span class="sol-hash">${escapeHtml(addr)}</span>${copyIconBtn(addr, 'Copy address')}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M9 10.5h4.5a1.5 1.5 0 0 1 0 3H9"/></svg>$PQSOL Balance</dt>
+                <dd><span class="sol-block-num">${escapeHtml(balEdge)} PQSOL</span><span class="mono tiny muted">${balLamports !== null ? `(${fmt.num(balLamports.toString())} lamports)` : ''}</span></dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16"/><path d="M9 9h6v6H9z"/></svg>Owner</dt>
+                <dd>${data.owner ? `<a class="sol-prog-chip" href="${addressLink(data.owner)}">${escapeHtml(ownerLabel)}</a>${ownerLabel !== fmt.shortAddr(data.owner, 6, 6) ? `<span class="mono tiny muted">${escapeHtml(fmt.shortAddr(data.owner, 6, 6))}</span>` : ''}` : '<span class="muted">—</span>'}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6l8-4z"/></svg>.pq Identity</dt>
+                <dd>${pqName ? pqNameBadge : '<a class="tiny" href="/names">Claim a .pq name →</a>'}</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="sol-sheet" aria-label="Account summary">
+            <div class="sol-sheet-head">
+              <h2>Summary</h2>
+              <span class="mono tiny muted">${data.isExecutable ? 'SBPFv3 Executable' : 'Native PQSOL L1'}</span>
             </div>
+            <dl class="sol-kv">
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Transactions</dt>
+                <dd><span class="sol-pill">Total ${sigs.length}</span>${v2TxCount ? `<span class="sol-pill is-pq">V2 ML-DSA-44 ${v2TxCount}</span>` : ''}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8M12 8v8"/></svg>SPL Tokens</dt>
+                <dd><span class="sol-pill">${tokens.length} ${tokens.length === 1 ? 'token' : 'tokens'}</span></dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7z"/></svg>Executable</dt>
+                <dd class="mono">${data.isExecutable ? 'Yes (program)' : 'No'}</dd>
+              </div>
+              <div class="sol-kv-row">
+                <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg>Known Label</dt>
+                <dd class="mono tiny">${escapeHtml(KNOWN_PROGRAMS[addr] || (data.isExecutable ? 'On-chain Program' : 'Standard Account / PDA'))}</dd>
+              </div>
+            </dl>
           </section>
         </div>
-        <div class="wall is-part">
-          <div class="pane is-black fact span-6">
-            <p class="n">${escapeHtml(balEdge)} PQSOL</p>
-            <p class="fact-label">Native $PQSOL balance</p>
-            <p class="fact-sub">${balLamports !== null ? `${fmt.num(balLamports.toString())} lamports` : 'PQSOL native gas'}</p>
+
+        <section class="sol-sheet" aria-label="Account activity">
+          <div class="sol-tabs-bar">
+            <div class="sol-tabs" role="tablist" id="addrTabs">
+              <button type="button" class="sol-tab" role="tab" data-addr-tab="txs" aria-selected="true">Transactions <span class="sol-tab-count">${sigs.length}</span></button>
+              <button type="button" class="sol-tab" role="tab" data-addr-tab="tokens" aria-selected="false">SPL Tokens <span class="sol-tab-count">${tokens.length}</span></button>
+            </div>
           </div>
-          <div class="pane fact span-6">
-            <p class="fact-label">Owner</p>
-            <p class="fact-sub" style="font-size:15px;overflow-wrap:anywhere;margin-top:8px">${data.owner ? `<a href="${addressLink(data.owner)}">${escapeHtml(fmt.shortAddr(data.owner, 8, 8))}</a>` : '—'}</p>
-            <p class="fact-sub">${data.isExecutable ? 'Executable program account' : 'Account owner program'}</p>
-          </div>
-        </div>
-        <div class="wall is-part">
-          <section class="pane col-1-7">
-            <div class="card-head"><h2>SPL tokens</h2><span class="badge badge-neutral">${tokens.length}</span></div>
-            ${
-              tokens.length
-                ? `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th>Token</th><th class="num">Balance</th></tr></thead><tbody>${tokens
-                    .map((t) => `<tr><td><a href="${addressLink(t.mint)}" class="mono tiny">${escapeHtml(t.symbol || `${t.mint.slice(0, 6)}…${t.mint.slice(-6)}`)}</a></td><td class="num">${escapeHtml(t.balanceText)}</td></tr>`)
-                    .join('')}</tbody></table></div>`
-                : '<div class="empty">No SPL token balances.</div>'
-            }
-          </section>
-          <section class="pane col-7-13">
-            <div class="card-head"><h2>Transaction history</h2><span class="badge badge-neutral">${sigs.length}</span></div>
-            ${
-              sigs.length
-                ? `<div class="activity-list">${sigs
-                    .slice(0, 25)
-                    .map((item) => {
-                      const sig = sigOf(item);
-                      if (!sig) return '';
-                      const st = statusBits(item);
-                      const isPq = Boolean(item.isPostQuantum) || isV2TxId(sig);
-                      return `<div class="activity-item"><a href="${txLink(sig)}">${escapeHtml(fmt.shortSig(sig, 10, 10))}</a><span class="row">${isPq ? '<span class="badge badge-pq">ML-DSA-44 · V2</span>' : ''}<span class="badge ${st.failed ? 'badge-danger' : 'badge-neutral'}">${st.failed ? 'Failed' : item.slot !== undefined ? `Slot ${fmt.slot(item.slot)}` : 'Tx'}</span></span></div>`;
-                    })
-                    .join('')}</div>`
-                : '<div class="empty">No transactions found.</div>'
-            }
-          </section>
-        </div>`;
+          <div class="sol-tab-body" id="addrTabPanel"></div>
+        </section>`;
+
+      const panel = $('addrTabPanel');
+      const renderAddrTab = (tab) => {
+        if (!panel) return;
+        if (tab === 'txs') {
+          if (!sigs.length) {
+            panel.innerHTML = '<div class="sol-empty-bar"><span>No transactions recorded for this address.</span></div>';
+            return;
+          }
+          panel.innerHTML = `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th>Signature / V2 Tx ID</th><th>Scheme</th><th>Result</th><th class="num">Block</th><th>Age</th></tr></thead><tbody>${sigs
+            .slice(0, 30)
+            .map((item) => {
+              const sig = sigOf(item);
+              if (!sig) return '';
+              const st = statusBits(item);
+              const isPq = Boolean(item.isPostQuantum) || isV2TxId(sig);
+              const t = item.blockTime || item.time;
+              return `<tr>
+                <td><i class="sol-status-dot${st.failed ? ' is-err' : ''}"></i><a class="mono tiny" href="${txLink(sig)}">${escapeHtml(fmt.shortSig(sig, 12, 12))}</a></td>
+                <td>${isPq ? '<span class="badge badge-pq">ML-DSA-44 · V2</span>' : '<span class="badge badge-neutral">Legacy</span>'}</td>
+                <td><span class="badge ${st.failed ? 'badge-danger' : 'badge-soft-mint'}">${escapeHtml(st.label)}</span></td>
+                <td class="num mono tiny">${item.slot !== undefined ? `<a href="${blockLink(item.slot)}">#${fmt.slot(item.slot)}</a>` : '—'}</td>
+                <td class="tiny muted">${t ? fmt.timeAgo(t) : '—'}</td>
+              </tr>`;
+            })
+            .join('')}</tbody></table></div>`;
+          return;
+        }
+        if (!tokens.length) {
+          panel.innerHTML = '<div class="sol-empty-bar"><span>No SPL token balances held by this address.</span></div>';
+          return;
+        }
+        panel.innerHTML = `<div class="table-wrap plain"><table class="table" style="min-width:0"><thead><tr><th>Token / Mint</th><th>Address</th><th class="num">Balance</th></tr></thead><tbody>${tokens
+          .map((t) => `<tr>
+            <td><strong>${escapeHtml(t.symbol || t.name || 'SPL Token')}</strong></td>
+            <td><a href="${addressLink(t.mint)}" class="mono tiny">${escapeHtml(t.mint)}</a></td>
+            <td class="num mono">${escapeHtml(t.balanceText)}</td>
+          </tr>`)
+          .join('')}</tbody></table></div>`;
+      };
+      $('addrTabs')?.addEventListener('click', (event) => {
+        const btn = event.target.closest('[data-addr-tab]');
+        if (!btn) return;
+        $('addrTabs').querySelectorAll('[data-addr-tab]').forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
+        renderAddrTab(btn.dataset.addrTab);
+      });
+      renderAddrTab('txs');
     } catch (err) {
       if (token !== currentToken) return;
       content.innerHTML = errorPane(`${escapeHtml(err?.status === 404 ? 'Address not found.' : err?.message || 'Could not load address.')} <a href="/explorer">Back to explorer</a>`);

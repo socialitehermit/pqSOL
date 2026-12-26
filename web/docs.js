@@ -170,16 +170,98 @@ if (!action) {
     const sections = links
       .map((a) => ({ a, el: document.querySelector(a.getAttribute('href')) }))
       .filter((x) => x.el);
+    const bar = $('docsProgressBar');
     const update = () => {
-      const y = window.scrollY + 110;
+      const y = window.scrollY + 130;
       let active = sections[0];
       for (const s of sections) {
         if (s.el.offsetTop <= y) active = s;
       }
-      links.forEach((a) => a.classList.toggle('is-current', active && a === active.a));
+      links.forEach((a) => {
+        const isAct = Boolean(active && a === active.a);
+        a.classList.toggle('is-current', isAct);
+        if (isAct) a.setAttribute('aria-current', 'location');
+        else a.removeAttribute('aria-current');
+      });
+      if (bar) {
+        const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        const pct = Math.max(0, Math.min(100, (window.scrollY / maxScroll) * 100));
+        bar.style.width = `${pct.toFixed(1)}%`;
+      }
     };
     window.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update, { passive: true });
     update();
+  }
+
+  function inferCodeLabel(pre) {
+    const id = String(pre.id || '').toLowerCase();
+    const text = String(pre.textContent || '').trim();
+    if (id.includes('starter') || /^\/\/|const |async function/.test(text)) return 'javascript · pqsol.mjs';
+    if (id.includes('curl') || /^curl\s/.test(text)) return 'shell · curl';
+    if (id.includes('cli') || /^solana\s/.test(text)) return 'shell · solana-cli';
+    if (id.includes('node') || id.includes('validator') || /^agave-validator/.test(text)) return 'shell · agave-validator';
+    if (/^\s*[\[{]/.test(text)) return 'json';
+    if (/^(export|curl|node|cargo|systemctl|git|sh|bash)\b/m.test(text)) return 'shell';
+    return 'code';
+  }
+
+  function initCodeBlocks() {
+    const pres = Array.from(document.querySelectorAll('.guide article pre'));
+    for (const pre of pres) {
+      if (pre.closest('.docs-code-wrap')) continue;
+      const wrap = document.createElement('div');
+      wrap.className = 'docs-code-wrap';
+      const bar = document.createElement('div');
+      bar.className = 'docs-code-bar';
+      const label = document.createElement('span');
+      label.textContent = inferCodeLabel(pre);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'docs-copy-btn';
+      btn.textContent = 'Copy';
+      btn.addEventListener('click', async () => {
+        const text = pre.textContent || '';
+        if (!text.trim()) return;
+        try {
+          await copyText(text);
+          btn.textContent = 'Copied';
+          btn.classList.add('is-copied');
+          toast('Snippet copied', 'success', 1600);
+          setTimeout(() => {
+            btn.textContent = 'Copy';
+            btn.classList.remove('is-copied');
+          }, 1600);
+        } catch {
+          toast('Copy failed', 'error');
+        }
+      });
+      bar.append(label, btn);
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.append(bar, pre);
+    }
+  }
+
+  function initHeadingAnchors() {
+    const sections = Array.from(document.querySelectorAll('.guide article section[id]'));
+    for (const sec of sections) {
+      const h = sec.querySelector('h2');
+      if (!h || h.querySelector('.docs-heading-anchor')) continue;
+      const id = sec.getAttribute('id');
+      const a = document.createElement('a');
+      a.className = 'docs-heading-anchor';
+      a.href = `#${id}`;
+      a.setAttribute('aria-label', `Link to ${h.textContent.trim()}`);
+      a.textContent = '#';
+      a.addEventListener('click', async () => {
+        try {
+          const url = `${location.origin}${location.pathname}#${id}`;
+          await copyText(url);
+          toast('Section link copied', 'success', 1500);
+        } catch {}
+      });
+      h.append(a);
+    }
   }
 
   async function hydrate() {
@@ -276,6 +358,8 @@ if (!action) {
   }
 
   initDownload();
+  initCodeBlocks();
+  initHeadingAnchors();
   initTocHighlight();
   hydrate();
 })();

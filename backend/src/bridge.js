@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  ComputeBudgetProgram,
   Keypair,
   PublicKey,
   SystemProgram,
@@ -31,7 +32,11 @@ import {
   MAINNET_BRIDGE_MULTISIG,
   MAINNET_BRIDGE_VAULT,
   MAINNET_OPERATOR_KEY_PATH,
+  MAINNET_PQ_VAULT_PROGRAM_ID,
   MAINNET_RPC_URL,
+  MAINNET_XMSS_AUTHORITY_PATH,
+  MAINNET_XMSS_AUTHORITY_ROOT,
+  MAINNET_XMSS_COSIGNER_ROOT,
   PUBLIC_BASE_URL,
   PUBLIC_RPC_URL,
   RPC_TIMEOUT_MS,
@@ -56,6 +61,22 @@ import {
   signMlDsa44,
   verifyMlDsa44TypedSignature,
 } from "./pq.js";
+import {
+  MAX_LEAVES,
+  XMSS_SIG_BYTES,
+  buildExecuteUnlockInstruction,
+  buildOpenUnlockProposalInstruction,
+  buildWriteSigInstructions,
+  computeUnlockDigest,
+  decodeMainnetVaultConfig,
+  deriveMainnetProposalPda,
+  deriveMainnetVaultAuthorityPda,
+  deriveMainnetVaultConfigPda,
+  findNextUnusedLeaf,
+  loadXmssKeypairFile,
+  signXmss,
+  verifyXmssSignature,
+} from "./mainnet-xmss.js";
 import { deriveNamesConfigPda } from "./names.js";
 import {
   BRIDGE_CONFIG_SIZE,
@@ -447,6 +468,22 @@ function pqAddressFromKeyFile(keyPath) {
   }
 }
 
+function xmssRootFromKeyFile(keyPath) {
+  if (!keyPath) return null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(keyPath, "utf8"));
+    if (
+      typeof raw?.rootHex === "string" &&
+      /^[0-9a-f]{64}$/i.test(raw.rootHex.trim())
+    ) {
+      return raw.rootHex.trim().toLowerCase();
+    }
+    return loadXmssKeypairFile(keyPath).rootHex;
+  } catch {
+    return null;
+  }
+}
+
 function resolveConfiguredCosignerPubkey() {
   const envPubkey = (
     process.env.EDGENET_COSIGNER_PUBKEY ||
@@ -475,10 +512,27 @@ function resolveMainnetParams(cfg) {
   if (cfg.mainnetMint) mint = toPublicKey(cfg.mainnetMint, "EDGE_MAINNET_MINT");
   else if (simulate) mint = simulatedMainnetMint();
   else throw httpError(503, "EDGE_MAINNET_MINT is required for live Mainnet bridging");
+  const pqVaultAuthPda = cfg.mainnetPqVaultProgramId
+    ? deriveMainnetVaultAuthorityPda(
+        toPublicKey(cfg.mainnetPqVaultProgramId, "MAINNET_PQ_VAULT_PROGRAM_ID"),
+      )
+    : null;
   let owner;
-  if (cfg.mainnetMultisig) owner = toPublicKey(cfg.mainnetMultisig, "MAINNET_BRIDGE_MULTISIG");
-  else if (simulate) owner = simulatedVaultOwner();
-  else throw httpError(503, "MAINNET_BRIDGE_MULTISIG is required for live Mainnet bridging");
+  if (
+    pqVaultAuthPda &&
+    (!cfg.mainnetMultisig ||
+      toPublicKey(cfg.mainnetMultisig, "MAINNET_BRIDGE_MULTISIG").equals(
+        pqVaultAuthPda,
+      ))
+  ) {
+    owner = pqVaultAuthPda;
+  } else if (cfg.mainnetMultisig) {
+    owner = toPublicKey(cfg.mainnetMultisig, "MAINNET_BRIDGE_MULTISIG");
+  } else if (simulate) {
+    owner = simulatedVaultOwner();
+  } else {
+    throw httpError(503, "MAINNET_BRIDGE_MULTISIG is required for live Mainnet bridging");
+  }
   const vaultAta = cfg.mainnetVault
     ? toPublicKey(cfg.mainnetVault, "MAINNET_BRIDGE_VAULT")
     : getAssociatedTokenAddressSync(mint, owner, true);
@@ -561,11 +615,27 @@ export function createBridgeService(options = {}) {
       : null,
     authorityKeyPath: options.authorityKeyPath ?? AUTHORITY_KEY_PATH,
     mainnetKeyPath: options.mainnetKeyPath ?? MAINNET_OPERATOR_KEY_PATH,
+    mainnetOperatorKeypair: options.mainnetOperatorKeypair ?? null,
     cosignerKeyPath: options.cosignerKeyPath ?? COSIGNER_KEY_PATH,
     bridgeProgramId: options.bridgeProgramId ?? options.programId ?? resolveBridgeProgramId(),
     mainnetMint: options.mainnetMint ?? EDGE_MAINNET_MINT,
     mainnetMultisig: options.mainnetMultisig ?? MAINNET_BRIDGE_MULTISIG,
     mainnetVault: options.mainnetVault ?? MAINNET_BRIDGE_VAULT,
+    mainnetPqVaultProgramId:
+      options.mainnetPqVaultProgramId !== undefined
+        ? options.mainnetPqVaultProgramId instanceof PublicKey
+          ? options.mainnetPqVaultProgramId.toBase58()
+          : String(options.mainnetPqVaultProgramId || "").trim()
+        : MAINNET_PQ_VAULT_PROGRAM_ID,
+    mainnetXmssAuthorityPath:
+      options.mainnetXmssAuthorityPath !== undefined
+        ? String(options.mainnetXmssAuthorityPath || "").trim()
+        : MAINNET_XMSS_AUTHORITY_PATH,
+    mainnetXmssAuthorityKeypair: options.mainnetXmssAuthorityKeypair ?? null,
+    mainnetXmssCosignerRootHex:
+      options.mainnetXmssCosignerRootHex !== undefined
+        ? String(options.mainnetXmssCosignerRootHex || "").trim().toLowerCase()
+        : MAINNET_XMSS_COSIGNER_ROOT.toLowerCase(),
     rpcTimeoutMs: options.rpcTimeoutMs ?? RPC_TIMEOUT_MS,
     confirmTimeoutMs: options.confirmTimeoutMs ?? BRIDGE_CONFIRM_TIMEOUT_MS,
     db: options.db ?? null,
@@ -575,6 +645,8 @@ export function createBridgeService(options = {}) {
   let edgenetConnection = cfg.edgenetConnection;
   let mainnetConnection = cfg.mainnetConnection;
   let cachedAuthorityPq = cfg.authorityPqKeypair;
+  let cachedMainnetXmssAuthority = cfg.mainnetXmssAuthorityKeypair;
+  let simXmssLeafACounter = 0;
   const redeemInFlight = new Set();
   const returnInFlight = new Set();
   let unlockMutex = Promise.resolve();
@@ -644,6 +716,34 @@ export function createBridgeService(options = {}) {
       );
     }
     return cachedAuthorityPq;
+  }
+  function getMainnetXmssAuthority() {
+    if (cachedMainnetXmssAuthority) return cachedMainnetXmssAuthority;
+    if (!cfg.mainnetXmssAuthorityPath) return null;
+    try {
+      cachedMainnetXmssAuthority = loadXmssKeypairFile(
+        cfg.mainnetXmssAuthorityPath,
+      );
+    } catch (err) {
+      throw httpError(
+        503,
+        `Mainnet XMSS authority keypair at ${cfg.mainnetXmssAuthorityPath} is unreadable: ${err?.message || "error"}`,
+      );
+    }
+    return cachedMainnetXmssAuthority;
+  }
+  function getMainnetOperatorKeypair() {
+    if (cfg.mainnetOperatorKeypair) return cfg.mainnetOperatorKeypair;
+    const operator = loadKeypairFile(cfg.mainnetKeyPath, {
+      createIfMissing: false,
+    });
+    if (!operator) {
+      throw httpError(
+        503,
+        `Mainnet operator keypair not found at ${cfg.mainnetKeyPath}`,
+      );
+    }
+    return operator;
   }
   async function getL1CosignerPqPubkey() {
     if (cfg.cosignerPqPubkey) return cfg.cosignerPqPubkey;
@@ -1347,6 +1447,508 @@ export function createBridgeService(options = {}) {
     }
 
     try {
+      const xmssAuth = cfg.mainnetPqVaultProgramId
+        ? getMainnetXmssAuthority()
+        : null;
+
+      if (cfg.mainnetPqVaultProgramId && xmssAuth) {
+        const vaultProgramKey = toPublicKey(
+          cfg.mainnetPqVaultProgramId,
+          "MAINNET_PQ_VAULT_PROGRAM_ID",
+        );
+        const configPda = deriveMainnetVaultConfigPda(vaultProgramKey);
+        const returnTxId = sha256(Buffer.from(sig, "utf8"));
+        const mainnetRecipientKey = toPublicKey(
+          recipientText,
+          "mainnetRecipient",
+        );
+
+        if (cfg.simulateMainnet) {
+          return await withUnlockMutex(async () => {
+            if (simXmssLeafACounter >= MAX_LEAVES) {
+              throw httpError(
+                503,
+                "XMSS leaf tree exhausted — rotate roots required",
+              );
+            }
+            const leafA = simXmssLeafACounter;
+            const epoch = 0n;
+            const digest = computeUnlockDigest({
+              programId: vaultProgramKey,
+              configPda,
+              epoch,
+              returnTxId,
+              recipientOwner: mainnetRecipientKey,
+              amountRaw: splRaw,
+            });
+            const digestHex = digest.toString("hex");
+            const sigA = signXmss(xmssAuth, leafA, digest);
+            simXmssLeafACounter += 1;
+            const checkA = verifyXmssSignature(
+              sigA,
+              digest,
+              xmssAuth.root,
+              xmssAuth.pkSeed,
+            );
+            if (!checkA.ok || checkA.leafIdx !== leafA) {
+              throw httpError(
+                500,
+                "local XMSS authority signature self-check failed",
+              );
+            }
+            const payload = await postCosigner("/cosign/mainnet-unlock-pq", {
+              edgenetReturnTxSig: sig,
+              mainnetRecipient: recipientText,
+              amountLamports: lamports.toString(),
+              amountSplRaw: splRaw.toString(),
+              mainnetMint: mainnetMintText,
+              epoch: epoch.toString(),
+            });
+            if (
+              payload.ok !== true ||
+              payload.scheme !== "xmss-sha256-h10" ||
+              payload.digestHex !== digestHex
+            ) {
+              throw httpError(
+                502,
+                "co-signer returned invalid XMSS unlock payload",
+              );
+            }
+            const returnedRootBHex = String(payload.rootBHex || "")
+              .trim()
+              .toLowerCase();
+            if (
+              cfg.mainnetXmssCosignerRootHex &&
+              returnedRootBHex !== cfg.mainnetXmssCosignerRootHex
+            ) {
+              throw httpError(
+                502,
+                "co-signer XMSS rootB does not match configured mainnetXmssCosignerRootHex",
+              );
+            }
+            const expectedRootBHex =
+              cfg.mainnetXmssCosignerRootHex || returnedRootBHex;
+            const seedBHex = String(payload.pkSeedBHex || "")
+              .trim()
+              .toLowerCase();
+            if (
+              !/^[0-9a-f]{64}$/.test(expectedRootBHex) ||
+              !/^[0-9a-f]{64}$/.test(seedBHex)
+            ) {
+              throw httpError(
+                502,
+                "co-signer response missing XMSS rootBHex or pkSeedBHex",
+              );
+            }
+            const sigB = Buffer.from(
+              String(payload.sigBBase64 || ""),
+              "base64",
+            );
+            if (sigB.length !== XMSS_SIG_BYTES) {
+              throw httpError(
+                502,
+                "co-signer returned invalid XMSS signature length",
+              );
+            }
+            const checkB = verifyXmssSignature(
+              sigB,
+              digest,
+              Buffer.from(expectedRootBHex, "hex"),
+              Buffer.from(seedBHex, "hex"),
+            );
+            if (!checkB.ok || checkB.leafIdx !== payload.leafB) {
+              throw httpError(
+                502,
+                "co-signer returned an invalid XMSS signature",
+              );
+            }
+            const simSig = `sim_unlock_${digestHex}`;
+            transfer = updateBridgeTransfer(
+              transfer.id,
+              {
+                mainnetUnlockTxSig: simSig,
+                status: "completed",
+                error: null,
+                updatedAt: cfg.now(),
+              },
+              db,
+            );
+            invalidateStatusCache();
+            return {
+              status: "completed",
+              transfer,
+              pqUnlock: {
+                scheme: "xmss-sha256-h10",
+                vaultProgramId: vaultProgramKey.toBase58(),
+                epoch: epoch.toString(),
+                leafA,
+                leafB: checkB.leafIdx,
+                digestHex,
+              },
+            };
+          });
+        }
+
+        return await withUnlockMutex(async () => {
+          const operator = getMainnetOperatorKeypair();
+          const mainnetConn = getMainnetConnection();
+          let configInfo;
+          try {
+            configInfo = await mainnetConn.getAccountInfo(
+              configPda,
+              "confirmed",
+            );
+          } catch (err) {
+            throw httpError(
+              502,
+              `Mainnet RPC unavailable: ${err?.message || "error"}`,
+            );
+          }
+          if (
+            !configInfo?.data ||
+            !configInfo.owner?.equals(vaultProgramKey)
+          ) {
+            throw httpError(
+              503,
+              "Mainnet PQ VaultConfig account is not initialized",
+            );
+          }
+          let vaultCfg;
+          try {
+            vaultCfg = decodeMainnetVaultConfig(Buffer.from(configInfo.data));
+          } catch (err) {
+            throw httpError(
+              503,
+              `invalid Mainnet PQ VaultConfig: ${err?.message || "error"}`,
+            );
+          }
+          if (vaultCfg.mint !== params.mint.toBase58()) {
+            throw httpError(503, "Mainnet PQ VaultConfig mint mismatch");
+          }
+          if (
+            vaultCfg.rootA !== xmssAuth.rootHex ||
+            vaultCfg.seedA !== xmssAuth.pkSeedHex
+          ) {
+            throw httpError(
+              503,
+              "Mainnet PQ VaultConfig rootA/seedA does not match authority XMSS keypair",
+            );
+          }
+          if (
+            cfg.mainnetXmssCosignerRootHex &&
+            vaultCfg.rootB !== cfg.mainnetXmssCosignerRootHex
+          ) {
+            throw httpError(
+              503,
+              "Mainnet PQ VaultConfig rootB does not match configured co-signer root",
+            );
+          }
+          if (splRaw > vaultCfg.maxUnlockRaw) {
+            throw httpError(
+              400,
+              "unlock amount exceeds Mainnet PQ Vault maxUnlockRaw",
+            );
+          }
+          const vaultAtaKey = toPublicKey(
+            vaultCfg.vaultAta,
+            "vaultCfg.vaultAta",
+          );
+          const vaultAuthPda = deriveMainnetVaultAuthorityPda(vaultProgramKey);
+          const vaultInfo = await mainnetConn.getAccountInfo(
+            vaultAtaKey,
+            "confirmed",
+          );
+          const vaultData = vaultInfo?.data
+            ? Buffer.from(vaultInfo.data)
+            : null;
+          if (
+            !vaultInfo ||
+            !vaultInfo.owner?.equals(TOKEN_PROGRAM_ID) ||
+            !vaultData ||
+            vaultData.length < 72 ||
+            !new PublicKey(vaultData.subarray(0, 32)).equals(params.mint) ||
+            !new PublicKey(vaultData.subarray(32, 64)).equals(vaultAuthPda) ||
+            vaultData.readBigUInt64LE(64) < splRaw
+          ) {
+            throw httpError(
+              503,
+              "Mainnet PQ Vault ATA is invalid or underfunded",
+            );
+          }
+
+          const leafA = findNextUnusedLeaf(vaultCfg.usedBitmapA);
+          const leafB = findNextUnusedLeaf(vaultCfg.usedBitmapB);
+          if (leafA < 0 || leafB < 0) {
+            throw httpError(
+              503,
+              "XMSS leaf tree exhausted — rotate roots required",
+            );
+          }
+
+          const digest = computeUnlockDigest({
+            programId: vaultProgramKey,
+            configPda,
+            epoch: vaultCfg.epoch,
+            returnTxId,
+            recipientOwner: mainnetRecipientKey,
+            amountRaw: splRaw,
+          });
+          const digestHex = digest.toString("hex");
+          const sigA = signXmss(xmssAuth, leafA, digest);
+          const checkA = verifyXmssSignature(
+            sigA,
+            digest,
+            xmssAuth.root,
+            xmssAuth.pkSeed,
+          );
+          if (!checkA.ok || checkA.leafIdx !== leafA) {
+            throw httpError(
+              500,
+              "local XMSS authority signature self-check failed",
+            );
+          }
+
+          const payload = await postCosigner("/cosign/mainnet-unlock-pq", {
+            edgenetReturnTxSig: sig,
+            mainnetRecipient: recipientText,
+            amountLamports: lamports.toString(),
+            amountSplRaw: splRaw.toString(),
+            mainnetMint: params.mint.toBase58(),
+            epoch: vaultCfg.epoch.toString(),
+            leafB,
+          });
+          if (
+            payload.ok !== true ||
+            payload.scheme !== "xmss-sha256-h10" ||
+            payload.digestHex !== digestHex
+          ) {
+            throw httpError(
+              502,
+              "co-signer returned invalid XMSS unlock payload",
+            );
+          }
+          const sigB = Buffer.from(
+            String(payload.sigBBase64 || ""),
+            "base64",
+          );
+          if (sigB.length !== XMSS_SIG_BYTES) {
+            throw httpError(
+              502,
+              "co-signer returned invalid XMSS signature length",
+            );
+          }
+          const checkB = verifyXmssSignature(
+            sigB,
+            digest,
+            Buffer.from(vaultCfg.rootB, "hex"),
+            Buffer.from(vaultCfg.seedB, "hex"),
+          );
+          if (!checkB.ok) {
+            throw httpError(
+              502,
+              "co-signer returned an invalid XMSS signature",
+            );
+          }
+
+          async function sendAndConfirmMainnetTx(ixs, label) {
+            const latest = await mainnetConn.getLatestBlockhash("confirmed");
+            if (!latest?.blockhash) {
+              throw httpError(502, "Mainnet RPC returned no blockhash");
+            }
+            const tx = new Transaction({
+              feePayer: operator.publicKey,
+              recentBlockhash: latest.blockhash,
+            });
+            for (const ix of ixs) tx.add(ix);
+            tx.sign(operator);
+            const rawTx = tx.serialize({
+              requireAllSignatures: true,
+              verifySignatures: true,
+            });
+            const expectedSig = base58Encode(
+              Buffer.from(tx.signatures[0].signature),
+            );
+            let returned;
+            try {
+              returned = await mainnetConn.sendRawTransaction(rawTx, {
+                skipPreflight: false,
+                maxRetries: 2,
+              });
+            } catch (err) {
+              throw httpError(
+                502,
+                `Mainnet PQ ${label} submission failed: ${err?.message || "error"}`,
+              );
+            }
+            if (returned !== expectedSig) {
+              throw httpError(
+                502,
+                `Mainnet RPC returned signature ${returned}, expected ${expectedSig}`,
+              );
+            }
+            await confirmSignature(
+              mainnetConn,
+              expectedSig,
+              latest.lastValidBlockHeight,
+              cfg.confirmTimeoutMs,
+            );
+            return expectedSig;
+          }
+
+          const recipientAta = getAssociatedTokenAddressSync(
+            params.mint,
+            mainnetRecipientKey,
+            true,
+          );
+          const proposalPda = deriveMainnetProposalPda(
+            vaultProgramKey,
+            operator.publicKey,
+            returnTxId,
+          );
+
+          // 1 & 2. Ensure recipient ATA exists + OpenUnlockProposal in first tx.
+          await sendAndConfirmMainnetTx(
+            [
+              createAssociatedTokenAccountIdempotentInstruction(
+                operator.publicKey,
+                recipientAta,
+                mainnetRecipientKey,
+                params.mint,
+              ),
+              buildOpenUnlockProposalInstruction({
+                programId: vaultProgramKey,
+                payer: operator.publicKey,
+                returnTxId,
+                recipientOwner: mainnetRecipientKey,
+                amountRaw: splRaw,
+              }),
+            ],
+            "OpenUnlockProposal",
+          );
+
+          // 3. Upload Signer A (slot 0) and Signer B (slot 1) XMSS signatures (3 chunks each).
+          const slot0Ixs = buildWriteSigInstructions({
+            programId: vaultProgramKey,
+            payer: operator.publicKey,
+            proposalPda,
+            signerSlot: 0,
+            sigBytes: sigA,
+          });
+          for (let i = 0; i < slot0Ixs.length; i += 1) {
+            await sendAndConfirmMainnetTx(
+              [slot0Ixs[i]],
+              `WriteSig(0, chunk ${i})`,
+            );
+          }
+          const slot1Ixs = buildWriteSigInstructions({
+            programId: vaultProgramKey,
+            payer: operator.publicKey,
+            proposalPda,
+            signerSlot: 1,
+            sigBytes: sigB,
+          });
+          for (let i = 0; i < slot1Ixs.length; i += 1) {
+            await sendAndConfirmMainnetTx(
+              [slot1Ixs[i]],
+              `WriteSig(1, chunk ${i})`,
+            );
+          }
+
+          // 4. ExecuteUnlock with 600k CU budget (measured ~258k CU on Mainnet BPF).
+          const execLatest = await mainnetConn.getLatestBlockhash("confirmed");
+          if (!execLatest?.blockhash) {
+            throw httpError(502, "Mainnet RPC returned no blockhash");
+          }
+          const execTx = new Transaction({
+            feePayer: operator.publicKey,
+            recentBlockhash: execLatest.blockhash,
+          });
+          execTx.add(
+            ComputeBudgetProgram.setComputeUnitLimit({ units: 600_000 }),
+            buildExecuteUnlockInstruction({
+              programId: vaultProgramKey,
+              payer: operator.publicKey,
+              mint: params.mint,
+              vaultAta: vaultAtaKey,
+              recipientAta,
+              returnTxId,
+            }),
+          );
+          execTx.sign(operator);
+          const execRawTx = execTx.serialize({
+            requireAllSignatures: true,
+            verifySignatures: true,
+          });
+          const txSig = base58Encode(
+            Buffer.from(execTx.signatures[0].signature),
+          );
+          let returned;
+          try {
+            returned = await mainnetConn.sendRawTransaction(execRawTx, {
+              skipPreflight: false,
+              maxRetries: 2,
+            });
+          } catch (err) {
+            throw httpError(
+              502,
+              `Mainnet PQ ExecuteUnlock submission failed: ${err?.message || "error"}`,
+            );
+          }
+          if (returned !== txSig) {
+            throw httpError(
+              502,
+              `Mainnet RPC returned signature ${returned}, expected ${txSig}`,
+            );
+          }
+          transfer = updateBridgeTransfer(
+            transfer.id,
+            {
+              mainnetUnlockTxSig: txSig,
+              status: "submitted",
+              updatedAt: cfg.now(),
+            },
+            db,
+          );
+          try {
+            await confirmSignature(
+              mainnetConn,
+              txSig,
+              execLatest.lastValidBlockHeight,
+              cfg.confirmTimeoutMs,
+            );
+          } catch (err) {
+            updateBridgeTransfer(
+              transfer.id,
+              {
+                status: "submitted",
+                error: err?.message || "confirmation pending",
+                updatedAt: cfg.now(),
+              },
+              db,
+            );
+            throw err;
+          }
+          transfer = updateBridgeTransfer(
+            transfer.id,
+            { status: "completed", error: null, updatedAt: cfg.now() },
+            db,
+          );
+          invalidateStatusCache();
+          return {
+            status: "completed",
+            transfer,
+            pqUnlock: {
+              scheme: "xmss-sha256-h10",
+              vaultProgramId: vaultProgramKey.toBase58(),
+              epoch: vaultCfg.epoch.toString(),
+              leafA,
+              leafB: checkB.leafIdx,
+              digestHex,
+            },
+          };
+        });
+      }
+
       if (cfg.simulateMainnet) {
         const payload = await postCosigner("/cosign/mainnet-unlock", {
           returnTxSig: sig,
@@ -1589,10 +2191,35 @@ export function createBridgeService(options = {}) {
         mainnetMultisigText = null;
       }
     }
+    let pqVaultKey = null;
+    if (cfg.mainnetPqVaultProgramId) {
+      try {
+        pqVaultKey = new PublicKey(cfg.mainnetPqVaultProgramId);
+      } catch {
+        pqVaultKey = null;
+      }
+    }
+    const mainnetXmssAuthorityRoot =
+      cachedMainnetXmssAuthority?.rootHex ||
+      xmssRootFromKeyFile(cfg.mainnetXmssAuthorityPath) ||
+      (pqVaultKey && MAINNET_XMSS_AUTHORITY_ROOT
+        ? MAINNET_XMSS_AUTHORITY_ROOT.toLowerCase()
+        : null);
+    const mainnetXmssCosignerRoot = cfg.mainnetXmssCosignerRootHex || null;
     return {
       state: config ? (paused ? "paused" : "active") : "offline",
       mode: simulate ? "simulated" : "live",
       rate: "1:1",
+      mainnetSigningScheme: pqVaultKey ? "xmss-sha256-h10" : "ed25519",
+      mainnetPqVaultProgramId: pqVaultKey ? pqVaultKey.toBase58() : null,
+      mainnetPqVaultConfigPda: pqVaultKey
+        ? deriveMainnetVaultConfigPda(pqVaultKey).toBase58()
+        : null,
+      mainnetPqVaultAuthorityPda: pqVaultKey
+        ? deriveMainnetVaultAuthorityPda(pqVaultKey).toBase58()
+        : null,
+      mainnetXmssAuthorityRoot,
+      mainnetXmssCosignerRoot,
       mainnetMint: params ? params.mint.toBase58() : null,
       mainnetVault: params ? params.vaultAta.toBase58() : null,
       mainnetMultisig: mainnetMultisigText,
@@ -1683,6 +2310,46 @@ export function bridgeProgramsInfo() {
   } catch {
     namesKey = null;
   }
+  const deploy = readDeployFile();
+  const mainnetPqVaultProgramText =
+    MAINNET_PQ_VAULT_PROGRAM_ID ||
+    (process.env.MAINNET_PQ_VAULT_PROGRAM_ID || "").trim() ||
+    String(
+      deploy?.mainnetPqVaultProgramId ||
+        deploy?.edgeMainnetVault?.programId ||
+        "",
+    ).trim() ||
+    null;
+  let pqVaultKey = null;
+  try {
+    if (mainnetPqVaultProgramText) {
+      pqVaultKey = new PublicKey(mainnetPqVaultProgramText);
+    }
+  } catch {
+    pqVaultKey = null;
+  }
+  const mainnetSigningScheme = pqVaultKey ? "xmss-sha256-h10" : "ed25519";
+  const mainnetPqVaultProgramId = pqVaultKey ? pqVaultKey.toBase58() : null;
+  const mainnetPqVaultConfigPda = pqVaultKey
+    ? deriveMainnetVaultConfigPda(pqVaultKey).toBase58()
+    : null;
+  const mainnetPqVaultAuthorityPda = pqVaultKey
+    ? deriveMainnetVaultAuthorityPda(pqVaultKey).toBase58()
+    : null;
+  const mainnetXmssAuthorityRoot =
+    (
+      MAINNET_XMSS_AUTHORITY_ROOT ||
+      (process.env.MAINNET_XMSS_AUTHORITY_ROOT || "").trim() ||
+      xmssRootFromKeyFile(MAINNET_XMSS_AUTHORITY_PATH) ||
+      String(deploy?.mainnetXmssAuthorityRoot || "").trim()
+    ).toLowerCase() || null;
+  const mainnetXmssCosignerRoot =
+    (
+      MAINNET_XMSS_COSIGNER_ROOT ||
+      (process.env.MAINNET_XMSS_COSIGNER_ROOT || "").trim() ||
+      String(deploy?.mainnetXmssCosignerRoot || "").trim()
+    ).toLowerCase() || null;
+
   let params = null;
   try {
     params = resolveMainnetParams({
@@ -1690,6 +2357,7 @@ export function bridgeProgramsInfo() {
       mainnetMint: EDGE_MAINNET_MINT,
       mainnetMultisig: MAINNET_BRIDGE_MULTISIG,
       mainnetVault: MAINNET_BRIDGE_VAULT,
+      mainnetPqVaultProgramId: mainnetPqVaultProgramId || "",
     });
   } catch {
     params = null;
@@ -1702,7 +2370,6 @@ export function bridgeProgramsInfo() {
     resolveConfiguredCosignerPubkey() ||
     publicKeyFromKeyFile(COSIGNER_KEY_PATH)?.toBase58() ||
     null;
-  const deploy = readDeployFile();
   const hasL1Pq = Boolean(
     AUTHORITY_PQ_KEY_PATH ||
       EDGENET_AUTHORITY_PQ_PUBKEY ||
@@ -1737,6 +2404,12 @@ export function bridgeProgramsInfo() {
   };
   const mainnet = {
     cluster: "mainnet-beta",
+    signingScheme: mainnetSigningScheme,
+    pqVaultProgramId: mainnetPqVaultProgramId,
+    pqVaultConfigPda: mainnetPqVaultConfigPda,
+    pqVaultAuthorityPda: mainnetPqVaultAuthorityPda,
+    xmssAuthorityRoot: mainnetXmssAuthorityRoot,
+    xmssCosignerRoot: mainnetXmssCosignerRoot,
     mint: params ? params.mint.toBase58() : null,
     decimals: MAINNET_DECIMALS,
     multisig: MAINNET_BRIDGE_MULTISIG || null,
@@ -1753,6 +2426,12 @@ export function bridgeProgramsInfo() {
     mainnetMint: mainnet.mint,
     mainnetVault: mainnet.vault,
     mainnetMultisig: mainnet.multisig,
+    mainnetSigningScheme,
+    mainnetPqVaultProgramId,
+    mainnetPqVaultConfigPda,
+    mainnetPqVaultAuthorityPda,
+    mainnetXmssAuthorityRoot,
+    mainnetXmssCosignerRoot,
     bridgeProgramId: edgenet.bridgeProgramId,
     ammProgramId: edgenet.ammProgramId,
     namesProgramId: edgenet.namesProgramId,
@@ -1773,6 +2452,10 @@ export function bridgeProgramsInfo() {
       l1SigningScheme,
       l1Authority: l1AuthorityPubkey,
       l1Cosigner: l1CosignerPubkey,
+      mainnetSigningScheme,
+      mainnetPqVaultProgramId,
+      mainnetXmssAuthorityRoot,
+      mainnetXmssCosignerRoot,
       operator: authorityPubkey,
       cosigner: cosignerPubkey,
       mainnetMultisig: mainnet.multisig,

@@ -16,11 +16,11 @@
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css" />
-    <script defer src="/shared.js"></script>
+    <link rel="stylesheet" href="/style.css?v=20261226c" />
+    <script defer src="/shared.js?v=20261226c"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js"></script>
-    <script defer src="/bridge.js"></script>
+    <script defer src="/wallet-core.js?v=20261226c"></script>
+    <script defer src="/bridge.js?v=20261226c"></script>
   </head>
   <body class="page-bridge">
     <div class="site">
@@ -36,8 +36,8 @@
               <p class="bridge-mode hint" id="bridgeModeNote" role="status">Check the recipient address before you sign.</p>
               <div class="bridge-rule"></div>
               <h2>How the bridge works</h2>
-              <p><strong>Deposit.</strong> The 2-of-2 multisig vault locks SPL $PQSOL on Mainnet. Both signers authorize the SBPFv3 program <code>edge-bridge</code> to release the same amount from the native vault. A separate <code>ProcessedDeposit</code> PDA records each deposit so it can’t pay out twice.</p>
-              <p><strong>Return.</strong> Native $PQSOL goes back into the vault. Both signers then unlock your SPL $PQSOL on Mainnet. The bridge converts between 6 and 9 decimals using integers: one raw SPL unit equals exactly 1,000 native lamports.</p>
+              <p><strong>Deposit.</strong> The immutable Solana Mainnet PQ PDA vault locks SPL $PQSOL (zero Ed25519 custody authority). Both OS-isolated signers then co-sign <code>edge-bridge::ReleaseToEdgenet</code> as a native 2-of-2 ML-DSA-44 V2 transaction to release the same amount from the native vault, recorded in a <code>ProcessedDeposit</code> PDA so it can’t pay out twice.</p>
+              <p><strong>Return.</strong> Native $PQSOL goes back into the vault via an ML-DSA-44 V2 transaction. The immutable Mainnet PDA vault then verifies 2-of-2 full 256-bit XMSS-SHA256 signatures on-chain before unlocking SPL $PQSOL 1:1 (one raw SPL unit equals exactly 1,000 native lamports).</p>
               <p><a href="/markets">Trade native $PQSOL</a> or <a href="/launchpad">launch a token</a> on PQSOL. <a href="/docs#bridge">Bridge security and transparency</a>.</p>
 
               <section class="hop-map" id="bridgeHopMap" aria-label="Interactive settlement route">
@@ -47,7 +47,7 @@
                 </div>
                 <div class="hop-nodes" id="bridgeHopNodes" role="group" aria-label="Bridge settlement hops">
                   <button type="button" class="hop-node is-active" data-hop="0" aria-pressed="true"><span class="hop-node-step">01</span><b>Solana Mainnet</b><small>SPL $PQSOL · 6 dec</small></button>
-                  <button type="button" class="hop-node" data-hop="1" aria-pressed="false"><span class="hop-node-step">02</span><b>2-of-2 Multisig</b><small>Escrow lock</small></button>
+                  <button type="button" class="hop-node" data-hop="1" aria-pressed="false"><span class="hop-node-step">02</span><b>2-of-2 PQ Vault</b><small>XMSS-SHA256 PDA</small></button>
                   <button type="button" class="hop-node" data-hop="2" aria-pressed="false"><span class="hop-node-step">03</span><b>edge-bridge PDA</b><small>ProcessedDeposit</small></button>
                   <button type="button" class="hop-node" data-hop="3" aria-pressed="false"><span class="hop-node-step">04</span><b>PQSOL Wallet</b><small>Native · 9 dec</small></button>
                 </div>

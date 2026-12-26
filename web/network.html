@@ -16,11 +16,11 @@
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css" />
-    <script defer src="/shared.js"></script>
+    <link rel="stylesheet" href="/style.css?v=20261226c" />
+    <script defer src="/shared.js?v=20261226c"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js"></script>
-    <script defer src="/network.js"></script>
+    <script defer src="/wallet-core.js?v=20261226c"></script>
+    <script defer src="/network.js?v=20261226c"></script>
   </head>
   <body class="page-network">
     <div class="site">
@@ -57,9 +57,9 @@
               <p class="fact-sub" id="netEpochSub">—</p>
             </div>
             <div class="metric fact">
-              <p class="n" id="netTps">—</p>
-              <p class="fact-label">TPS</p>
-              <p class="fact-sub" id="netValidators">Validators: —</p>
+              <p class="n" id="netTps">~9,600</p>
+              <p class="fact-label">TPS capacity</p>
+              <p class="fact-sub" id="netValidators">48M CU / 200ms · Validators: —</p>
             </div>
           </section>
 
@@ -76,12 +76,12 @@
 
           <div class="wall is-part" id="eco-fee-loop">
             <section class="pane col-1-13" aria-labelledby="ecoLoopTitle">
-              <div class="between" style="margin-bottom:14px">
-                <div>
+              <div class="between" style="margin-bottom:14px;flex-wrap:nowrap;align-items:flex-start;gap:16px">
+                <div style="min-width:0;flex:1">
                   <h3 id="ecoLoopTitle" style="margin:0">Ecosystem Fee Loop (70 / 27 / 3)</h3>
                   <p class="hint" style="margin-top:4px">0% inflation. Protocol Treasury sweeps (20% of Flint, Verge &amp; .pq Names fees) and Mainnet creator fees flow into the automated per-epoch 70% / 27% / 3% ML-DSA-44 distribution loop — while 80% of all L1 app fees are burned permanently on-chain.</p>
                 </div>
-                <span class="badge badge-pq">ML-DSA-44</span>
+                <span class="badge badge-pq" style="flex:none">ML-DSA-44</span>
               </div>
               <div class="fee-bar" role="img" aria-label="70% validators and PQ delegators, 27% grants and bounties, 3% foundation">
                 <span class="fee-bar-val" style="width:70%">70% · Validators &amp; PQ Delegators</span>

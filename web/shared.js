@@ -1538,7 +1538,6 @@
     { key: 'ecosystem', href: '/ecosystem', label: 'Ecosystem' },
     { key: 'launchpad', href: '/launchpad', label: 'Launchpad' },
     { key: 'bridge', href: '/bridge', label: 'Bridge' },
-    { key: 'names', href: '/names', label: '.pq Names' },
     { key: 'explorer', href: '/explorer', label: 'Explorer' },
     { key: 'network', href: '/network', label: 'Network' },
     { key: 'docs', href: '/docs', label: 'Docs' },
@@ -1547,7 +1546,7 @@
   function isRouteActive(href, path) {
     if (href === '/markets') return path === '/markets' || path.startsWith('/coin/');
     if (href === '/explorer') return path === '/explorer' || path.startsWith('/explorer/');
-    if (href === '/ecosystem') return path === '/ecosystem' || path === '/schedules';
+    if (href === '/ecosystem') return path === '/ecosystem' || path === '/schedules' || path === '/names';
     return path === href || path.startsWith(`${href}/`);
   }
 

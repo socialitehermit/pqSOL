@@ -51,9 +51,12 @@
     setText('netBlockHeight', fmt.slot(net.blockHeight));
     setText('netEpoch', net.epoch !== undefined ? fmt.slot(net.epoch) : '—');
     setText('netEpochSub', net.slotIndex !== undefined && net.slotsInEpoch ? `${fmt.slot(net.slotIndex)} / ${fmt.slot(net.slotsInEpoch)} slots` : '—');
+    let lastAvgSlotMs = 200;
     const tps = Number(net.tps);
-    setText('netTps', Number.isFinite(tps) ? tps.toFixed(1) : '—');
-    setText('netValidators', `Validators: ${net.validatorCount !== undefined ? fmt.num(net.validatorCount) : '—'}`);
+    const valCount = net.validatorCount !== undefined ? fmt.num(net.validatorCount) : '—';
+    const capTps = Math.round((1000 / lastAvgSlotMs) * (48_000_000 / 25_000));
+    setText('netTps', `~${fmt.num(capTps)}`);
+    setText('netValidators', `48M CU/slot${Number.isFinite(tps) && tps > 0 ? ` · live ${tps.toFixed(1)} TPS` : ''} · Validators: ${valCount}`);
     setText('netShred', net.shredVersion !== undefined ? String(net.shredVersion) : '—');
     setText('netStatusText', net.status ? String(net.status) : '—');
 
@@ -185,6 +188,8 @@
           setText('pqSlotMs', `${Math.round(avgMs)} ms (target 200 ms)`);
           setText('pqSlotsWindow', `${fmt.num(slots)} slots / ${secs}s`);
           renderSlotGauge(avgMs);
+          const capLive = Math.round((1000 / Math.max(80, avgMs)) * (48_000_000 / 25_000));
+          setText('netTps', `~${fmt.num(capLive)}`);
         }
       }
 

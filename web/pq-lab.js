@@ -82,6 +82,7 @@
   }
 
   function renderShell() {
+    const onWalletPage = typeof location !== 'undefined' && /^\/wallet(?:\.html)?\/?$/.test(location.pathname || '');
     mount.innerHTML = `<div class="pq-lab">
   <div class="pq-lab-head">
     <div>
@@ -92,7 +93,7 @@
     <div class="pq-actions">
       <button type="button" class="button" id="pqRunBtn">Sign &amp; verify live (ML-DSA-44)</button>
       <button type="button" class="button" id="pqFlipBtn" disabled>Flip 1 bit</button>
-      <a class="button button-primary" href="/wallet">Create a live ML-DSA-44 wallet →</a>
+      ${onWalletPage ? '' : '<a class="button button-primary" href="/wallet">Create a live ML-DSA-44 wallet →</a>'}
     </div>
   </div>
   <div class="pq-verdict" id="pqVerdict" role="status">Running local ML-DSA-44 keygen, sign and verify…</div>

@@ -135,6 +135,15 @@ export const EDGENET_AUTHORITY_PQ_PUBKEY = text(
 export const EDGENET_COSIGNER_PQ_PUBKEY = text(
   process.env.EDGENET_COSIGNER_PQ_PUBKEY,
 );
+export const MAINNET_PQ_VAULT_PROGRAM_ID = text(
+  process.env.MAINNET_PQ_VAULT_PROGRAM_ID,
+);
+export const MAINNET_XMSS_AUTHORITY_ROOT = text(
+  process.env.MAINNET_XMSS_AUTHORITY_ROOT,
+);
+export const MAINNET_XMSS_COSIGNER_ROOT = text(
+  process.env.MAINNET_XMSS_COSIGNER_ROOT,
+);
 
 /* ------------------------------------------------------------------ */
 /* Filesystem layout                                                    */
@@ -166,6 +175,14 @@ export const AUTHORITY_PQ_KEY_PATH = resolvePath(
 );
 export const COSIGNER_PQ_KEY_PATH = resolvePath(
   process.env.COSIGNER_PQ_KEY_PATH,
+  "",
+);
+export const MAINNET_XMSS_AUTHORITY_PATH = resolvePath(
+  process.env.MAINNET_XMSS_AUTHORITY_PATH,
+  "",
+);
+export const MAINNET_XMSS_COSIGNER_PATH = resolvePath(
+  process.env.MAINNET_XMSS_COSIGNER_PATH,
   "",
 );
 export const MAINNET_OPERATOR_KEY_PATH = resolvePath(

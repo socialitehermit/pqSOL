@@ -16,12 +16,12 @@
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css" />
-    <script defer src="/shared.js"></script>
+    <link rel="stylesheet" href="/style.css?v=20261226c" />
+    <script defer src="/shared.js?v=20261226c"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js"></script>
-    <script defer src="/pq-lab.js"></script>
-    <script defer src="/wallet.js"></script>
+    <script defer src="/wallet-core.js?v=20261226c"></script>
+    <script defer src="/pq-lab.js?v=20261226c"></script>
+    <script defer src="/wallet.js?v=20261226c"></script>
   </head>
   <body class="page-wallet">
     <div class="site">
@@ -97,9 +97,16 @@
 
             <aside class="cw-start-art" aria-hidden="true">
               <div class="cw-print">
-                <img src="/assets/edge-mark.svg" alt="" />
-                <span>PQSOL</span>
-                <small>Native $PQSOL · Self-custody</small>
+                <div class="cw-print-brand">
+                  <img src="/assets/edge-mark.svg" alt="" />
+                  <span>PQSOL</span>
+                  <small>Native $PQSOL · Self-custody</small>
+                </div>
+                <dl class="cw-print-specs">
+                  <div><dt>Scheme</dt><dd>ML-DSA-44</dd></div>
+                  <div><dt>Encryption</dt><dd>AES-256-GCM</dd></div>
+                  <div><dt>Custody</dt><dd>Browser-only</dd></div>
+                </dl>
               </div>
             </aside>
           </section>
