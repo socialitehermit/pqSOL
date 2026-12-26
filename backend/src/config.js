@@ -328,6 +328,33 @@ export function resolveNamesProgramId() {
   ]);
 }
 
+export function resolveEscrowProgramId() {
+  const deploy = readDeployFile();
+  return firstText([
+    text(process.env.EDGE_ESCROW_PROGRAM_ID),
+    deploy?.escrowProgramId,
+    deploy?.edgeEscrow?.programId,
+  ]);
+}
+
+export function resolveSquadsProgramId() {
+  const deploy = readDeployFile();
+  return firstText([
+    text(process.env.PQ_SQUADS_PROGRAM_ID),
+    deploy?.squadsProgramId,
+    deploy?.pqSquads?.programId,
+  ]);
+}
+
+export function resolveStakePoolProgramId() {
+  const deploy = readDeployFile();
+  return firstText([
+    text(process.env.PQ_STAKE_POOL_PROGRAM_ID),
+    deploy?.stakePoolProgramId,
+    deploy?.pqStakePool?.programId,
+  ]);
+}
+
 export function resolveAuthorityPubkey() {
   const deploy = readDeployFile();
   return firstText([

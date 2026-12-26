@@ -36,7 +36,11 @@ import {
   WEB_DIR,
   resolveAmmProgramId,
   resolveBridgeProgramId,
+  resolveEscrowProgramId,
   resolveNamesProgramId,
+  resolveSquadsProgramId,
+  resolveStakePoolProgramId,
+  MAINNET_PQ_VAULT_PROGRAM_ID,
 } from "./config.js";
 import { closeDb, getDb } from "./db.js";
 import {
@@ -51,6 +55,13 @@ import { createExplorerService } from "./explorer.js";
 import { createSchedulesService } from "./schedules.js";
 import { createNamesService } from "./names.js";
 import { createStakingService, STAKE_PROGRAM_ID } from "./staking.js";
+import { createPumpPqRouter } from "./pump-pq.js";
+import { createSquadsRouter } from "./squads.js";
+import { createStreamsRouter } from "./streams.js";
+import { createSnsPqRouter } from "./sns-pq.js";
+import { createStakePoolRouter } from "./stake-pool.js";
+import { createPqMetricsRouter } from "./pq-metrics.js";
+import { createPqWalletRouter } from "./pq-wallet-sdk.js";
 import { createRpcProxyRouter } from "./rpc-proxy.js";
 import { attachRpcWsProxy } from "./ws-proxy.js";
 import { createRateLimit } from "./rate-limit.js";
@@ -82,6 +93,28 @@ const WEB_PAGES = new Map([
   ["/names", "names.html"],
   ["/names.html", "names.html"],
 ]);
+
+const SUBDOMAIN_ROOT_PAGE = new Map([
+  ["lattice", "wallet.html"],
+  ["torus", "bridge.html"],
+  ["locus", "launchpad.html"],
+  ["basis", "markets.html"],
+  ["latch", "schedules.html"],
+  ["stake", "wallet.html"],
+  ["pqns", "names.html"],
+  ["pqscan", "explorer.html"],
+  ["pqnode", "network.html"],
+  ["docs", "docs.html"],
+]);
+
+function resolveSubdomainPage(req) {
+  const rawHost = String(req.hostname || req.get("host") || "")
+    .toLowerCase()
+    .replace(/:\d+$/, "");
+  const match = rawHost.match(/^([a-z0-9-]+)\.pqsol\.xyz$/);
+  if (!match) return null;
+  return SUBDOMAIN_ROOT_PAGE.get(match[1]) || null;
+}
 
 const SEGMENT_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const MAINNET_RELAY_MAX_BYTES = 1024 * 1024;
@@ -793,6 +826,70 @@ export function createApp(options = {}) {
 
   app.locals.staking = staking;
 
+  /* ---------------- PQ Protocol Suite APIs (Pump/PumpSwap, Squads, Streamflow, SNS, StakePool, Metrics, Wallet) ---------------- */
+
+  const pqSuiteRpc =
+    options.pqSuiteConnection ??
+    createConnection(rpcUrl, {
+      commitment: "confirmed",
+      timeoutMs: rpcTimeoutMs,
+    });
+  const pqProgramIds = {
+    bridge: resolveBridgeProgramId() || undefined,
+    amm: resolveAmmProgramId() || undefined,
+    escrow: resolveEscrowProgramId() || undefined,
+    names: resolveNamesProgramId() || undefined,
+    squads: resolveSquadsProgramId() || undefined,
+    stakePool: resolveStakePoolProgramId() || undefined,
+    mainnetVault: MAINNET_PQ_VAULT_PROGRAM_ID || undefined,
+  };
+  const pqSuiteDb = options.initDb !== false ? getDb() : options.db ?? null;
+
+  app.use(
+    createPumpPqRouter({
+      rpc: pqSuiteRpc,
+      db: pqSuiteDb,
+      ammProgramId: pqProgramIds.amm,
+    }),
+  );
+  app.use(
+    createSquadsRouter({
+      rpc: pqSuiteRpc,
+      programId: pqProgramIds.squads,
+    }),
+  );
+  app.use(
+    createStreamsRouter({
+      rpc: pqSuiteRpc,
+      programId: pqProgramIds.escrow,
+      rpcTimeoutMs,
+    }),
+  );
+  app.use(
+    createSnsPqRouter({
+      rpc: pqSuiteRpc,
+      programId: pqProgramIds.names,
+    }),
+  );
+  app.use(
+    createStakePoolRouter({
+      rpc: pqSuiteRpc,
+      programId: pqProgramIds.stakePool,
+    }),
+  );
+  app.use(
+    createPqMetricsRouter({
+      rpc: pqSuiteRpc,
+      programIds: pqProgramIds,
+    }),
+  );
+  app.use(
+    createPqWalletRouter({
+      rpc: pqSuiteRpc,
+      programIds: pqProgramIds,
+    }),
+  );
+
   /* ---------------- browser SDK ---------------- */
 
   const web3Bundle = solanaWeb3BundlePath();
@@ -868,7 +965,13 @@ export function createApp(options = {}) {
   });
 
   for (const [route, filename] of WEB_PAGES) {
-    app.get(route, (_req, res) => sendWebFile(res, filename));
+    app.get(route, (req, res) => {
+      if (route === "/" || route === "/index.html") {
+        const subPage = resolveSubdomainPage(req);
+        if (subPage) return sendWebFile(res, subPage);
+      }
+      return sendWebFile(res, filename);
+    });
   }
 
   // Static assets (styles/scripts/images) from WEB_DIR.

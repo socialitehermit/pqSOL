@@ -1,0 +1,1228 @@
+#![allow(unexpected_cfgs)]
+
+//! `pq-stake-pool`: Post-quantum Liquid Staking Pool (`stPQSOL`) modeled 1:1 on
+//! `solana-program/stake-pool` & Marinade, built natively for Agave 5 SBPFv3
+//! and 1-signer SIMD-0759 ML-DSA-44 transactions.
+//!
+//! Instruction tags (`0..=7`, ALL 1 ML-DSA-44 signer <= 4,928 B):
+//!   0 InitPool         [0, deposit_fee_bps:u16, withdrawal_fee_bps:u16]
+//!   1 DepositPqsol     [1, lamports_in:u64, min_pool_tokens_out:u64]
+//!   2 WithdrawInstant  [2, pool_tokens_in:u64, min_lamports_out:u64]
+//!   3 OrderUnstake     [3, ticket_id:u64, pool_tokens_in:u64]
+//!   4 ClaimUnstake     [4, ticket_id:u64]
+//!   5 InjectRewards    [5, lamports_in:u64]
+//!   6 UpdateConfig     [6, deposit_fee_bps:u16, withdrawal_fee_bps:u16, paused:u8]
+//!   7 RotateManager    [7, new_manager:32]
+//!
+//! Curve independence: SIMD-0759 ML-DSA-44 signers are off-curve System-owned
+//! PDAs. This program never checks `is_on_curve` anywhere.
+
+use solana_program::{
+    account_info::{next_account_info, AccountInfo},
+    clock::Clock,
+    entrypoint,
+    entrypoint::ProgramResult,
+    msg,
+    program::{invoke, invoke_signed},
+    program_error::ProgramError,
+    program_pack::Pack,
+    pubkey::Pubkey,
+    rent::Rent,
+    system_instruction, system_program,
+    sysvar::Sysvar,
+};
+
+pub mod state;
+use state::{
+    config_pda, mint_pda, reserve_pda, ticket_pda, DelayedUnstakeTicket, StakePoolConfig,
+    StakePoolError, CONFIG_SIZE, MAX_FEE_BPS, SEED_CONFIG, SEED_MINT, SEED_PREFIX, SEED_RESERVE,
+    SEED_TICKET, STPQSOL_DECIMALS, TICKET_SIZE, UNSTAKE_COOLDOWN_EPOCHS,
+};
+
+pub const TAG_INIT_POOL: u8 = 0;
+pub const TAG_DEPOSIT_PQSOL: u8 = 1;
+pub const TAG_WITHDRAW_INSTANT: u8 = 2;
+pub const TAG_ORDER_UNSTAKE: u8 = 3;
+pub const TAG_CLAIM_UNSTAKE: u8 = 4;
+pub const TAG_INJECT_REWARDS: u8 = 5;
+pub const TAG_UPDATE_CONFIG: u8 = 6;
+pub const TAG_ROTATE_MANAGER: u8 = 7;
+
+entrypoint!(process_instruction);
+
+pub fn process_instruction(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    data: &[u8],
+) -> ProgramResult {
+    let (tag, rest) = data
+        .split_first()
+        .ok_or(ProgramError::InvalidInstructionData)?;
+    match *tag {
+        TAG_INIT_POOL => ix_init_pool(program_id, accounts, rest),
+        TAG_DEPOSIT_PQSOL => ix_deposit_pqsol(program_id, accounts, rest),
+        TAG_WITHDRAW_INSTANT => ix_withdraw_instant(program_id, accounts, rest),
+        TAG_ORDER_UNSTAKE => ix_order_unstake(program_id, accounts, rest),
+        TAG_CLAIM_UNSTAKE => ix_claim_unstake(program_id, accounts, rest),
+        TAG_INJECT_REWARDS => ix_inject_rewards(program_id, accounts, rest),
+        TAG_UPDATE_CONFIG => ix_update_config(program_id, accounts, rest),
+        TAG_ROTATE_MANAGER => ix_rotate_manager(program_id, accounts, rest),
+        _ => Err(StakePoolError::InvalidInstruction.into()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parsing & validation helpers
+// ---------------------------------------------------------------------------
+
+fn read_u16(bytes: &[u8], off: usize) -> Result<u16, ProgramError> {
+    let slice = bytes
+        .get(off..off + 2)
+        .ok_or(ProgramError::from(StakePoolError::InvalidInstruction))?;
+    let mut arr = [0u8; 2];
+    arr.copy_from_slice(slice);
+    Ok(u16::from_le_bytes(arr))
+}
+
+fn read_u64(bytes: &[u8], off: usize) -> Result<u64, ProgramError> {
+    let slice = bytes
+        .get(off..off + 8)
+        .ok_or(ProgramError::from(StakePoolError::InvalidInstruction))?;
+    let mut arr = [0u8; 8];
+    arr.copy_from_slice(slice);
+    Ok(u64::from_le_bytes(arr))
+}
+
+fn read_pubkey(bytes: &[u8], off: usize) -> Result<Pubkey, ProgramError> {
+    let slice = bytes
+        .get(off..off + 32)
+        .ok_or(ProgramError::from(StakePoolError::InvalidInstruction))?;
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(slice);
+    Ok(Pubkey::new_from_array(arr))
+}
+
+fn require_system_program(ai: &AccountInfo) -> ProgramResult {
+    if ai.key != &system_program::ID {
+        return Err(StakePoolError::BadSystemProgram.into());
+    }
+    Ok(())
+}
+
+fn require_token_program(ai: &AccountInfo) -> ProgramResult {
+    if ai.key != &spl_token::ID {
+        return Err(StakePoolError::BadTokenProgram.into());
+    }
+    Ok(())
+}
+
+fn require_fresh_pda(ai: &AccountInfo, program_id: &Pubkey) -> ProgramResult {
+    if ai.owner == program_id || ai.owner != &system_program::ID || !ai.data_is_empty() {
+        return Err(StakePoolError::AlreadyInitialized.into());
+    }
+    Ok(())
+}
+
+/// Dust-safe PDA creation: supports pre-funded dust accounts as well as
+/// zero-lamport fresh addresses.
+fn create_pda_account<'a>(
+    payer: &AccountInfo<'a>,
+    target: &AccountInfo<'a>,
+    system_program_ai: &AccountInfo<'a>,
+    owner_program_id: &Pubkey,
+    space: usize,
+    signer_seeds: &[&[u8]],
+) -> ProgramResult {
+    require_system_program(system_program_ai)?;
+    if target.owner != &system_program::ID || !target.data_is_empty() {
+        return Err(StakePoolError::AlreadyInitialized.into());
+    }
+    let rent_lamports = Rent::get()?.minimum_balance(space);
+    let existing = target.lamports();
+    if existing == 0 {
+        let ix = system_instruction::create_account(
+            payer.key,
+            target.key,
+            rent_lamports,
+            space as u64,
+            owner_program_id,
+        );
+        return invoke_signed(
+            &ix,
+            &[payer.clone(), target.clone(), system_program_ai.clone()],
+            &[signer_seeds],
+        );
+    }
+    let top_up = rent_lamports.saturating_sub(existing);
+    if top_up > 0 {
+        invoke(
+            &system_instruction::transfer(payer.key, target.key, top_up),
+            &[payer.clone(), target.clone(), system_program_ai.clone()],
+        )?;
+    }
+    invoke_signed(
+        &system_instruction::allocate(target.key, space as u64),
+        &[target.clone(), system_program_ai.clone()],
+        &[signer_seeds],
+    )?;
+    invoke_signed(
+        &system_instruction::assign(target.key, owner_program_id),
+        &[target.clone(), system_program_ai.clone()],
+        &[signer_seeds],
+    )
+}
+
+fn load_config(program_id: &Pubkey, ai: &AccountInfo) -> Result<StakePoolConfig, ProgramError> {
+    if ai.owner != program_id {
+        return Err(StakePoolError::InvalidAccountOwner.into());
+    }
+    let cfg = StakePoolConfig::unpack(&ai.data.borrow())?;
+    let (expected_cfg, cfg_bump) = config_pda(program_id);
+    let (expected_mint, mint_bump) = mint_pda(program_id);
+    let (expected_reserve, reserve_bump) = reserve_pda(program_id);
+    if ai.key != &expected_cfg
+        || cfg.config_bump != cfg_bump
+        || cfg.pool_mint != expected_mint
+        || cfg.mint_bump != mint_bump
+        || cfg.reserve_vault != expected_reserve
+        || cfg.reserve_bump != reserve_bump
+    {
+        return Err(StakePoolError::InvalidPda.into());
+    }
+    Ok(cfg)
+}
+
+fn check_pool_mint(ai: &AccountInfo, cfg: &StakePoolConfig) -> ProgramResult {
+    if ai.key != &cfg.pool_mint || ai.owner != &spl_token::ID {
+        return Err(StakePoolError::InvalidMint.into());
+    }
+    let _mint = spl_token::state::Mint::unpack(&ai.data.borrow())
+        .map_err(|_| ProgramError::from(StakePoolError::InvalidMint))?;
+    Ok(())
+}
+
+fn check_token_account(ai: &AccountInfo, expected_mint: &Pubkey) -> ProgramResult {
+    if ai.owner != &spl_token::ID {
+        return Err(StakePoolError::InvalidTokenAccount.into());
+    }
+    let acct = spl_token::state::Account::unpack(&ai.data.borrow())
+        .map_err(|_| ProgramError::from(StakePoolError::InvalidTokenAccount))?;
+    if acct.mint != *expected_mint {
+        return Err(StakePoolError::InvalidTokenAccount.into());
+    }
+    Ok(())
+}
+
+fn check_reserve_vault(ai: &AccountInfo, cfg: &StakePoolConfig) -> ProgramResult {
+    if ai.key != &cfg.reserve_vault || ai.owner != &system_program::ID || !ai.data_is_empty() {
+        return Err(StakePoolError::InvalidPda.into());
+    }
+    Ok(())
+}
+
+fn require_fees_valid(deposit_fee_bps: u16, withdrawal_fee_bps: u16) -> ProgramResult {
+    if deposit_fee_bps > MAX_FEE_BPS || withdrawal_fee_bps > MAX_FEE_BPS {
+        return Err(StakePoolError::InvalidFeeBps.into());
+    }
+    Ok(())
+}
+
+fn require_not_paused(cfg: &StakePoolConfig) -> ProgramResult {
+    if cfg.paused != 0 {
+        return Err(StakePoolError::PoolPaused.into());
+    }
+    Ok(())
+}
+
+fn require_manager(cfg: &StakePoolConfig, signer: &AccountInfo) -> ProgramResult {
+    if !signer.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    if signer.key != &cfg.manager {
+        return Err(StakePoolError::Unauthorized.into());
+    }
+    Ok(())
+}
+
+fn transfer_from_reserve<'a>(
+    reserve_ai: &AccountInfo<'a>,
+    dest_ai: &AccountInfo<'a>,
+    system_ai: &AccountInfo<'a>,
+    lamports: u64,
+    reserve_bump: u8,
+) -> ProgramResult {
+    let min_reserve = Rent::get()?.minimum_balance(0);
+    let remaining = reserve_ai
+        .lamports()
+        .checked_sub(lamports)
+        .ok_or(StakePoolError::InsufficientReserve)?;
+    if remaining < min_reserve {
+        return Err(StakePoolError::InsufficientReserve.into());
+    }
+    let bump = [reserve_bump];
+    let seeds: &[&[u8]] = &[SEED_PREFIX, SEED_RESERVE, &bump];
+    invoke_signed(
+        &system_instruction::transfer(reserve_ai.key, dest_ai.key, lamports),
+        &[reserve_ai.clone(), dest_ai.clone(), system_ai.clone()],
+        &[seeds],
+    )
+}
+
+fn close_pda_account(target: &AccountInfo, recipient: &AccountInfo) -> ProgramResult {
+    let target_lamports = target.lamports();
+    let recipient_lamports = recipient.lamports();
+    **recipient.try_borrow_mut_lamports()? = recipient_lamports
+        .checked_add(target_lamports)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+    **target.try_borrow_mut_lamports()? = 0;
+    {
+        let mut data = target.try_borrow_mut_data()?;
+        data.fill(0);
+    }
+    target.realloc(0, false)?;
+    target.assign(&system_program::ID);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Pure state-transition helpers (reused by unit tests & runtime entrypoints)
+// ---------------------------------------------------------------------------
+
+pub fn apply_deposit(
+    cfg: &mut StakePoolConfig,
+    lamports_in: u64,
+    min_pool_tokens_out: u64,
+    epoch: u64,
+) -> Result<(u64, u64), StakePoolError> {
+    if cfg.paused != 0 {
+        return Err(StakePoolError::PoolPaused);
+    }
+    if lamports_in == 0 {
+        return Err(StakePoolError::ZeroAmount);
+    }
+    let quote = cfg.quote_deposit(lamports_in)?;
+    if quote.net_pool_tokens == 0 {
+        return Err(StakePoolError::DepositTooSmall);
+    }
+    if quote.net_pool_tokens < min_pool_tokens_out {
+        return Err(StakePoolError::ExceededSlippage);
+    }
+    cfg.total_lamports = cfg
+        .total_lamports
+        .checked_add(lamports_in)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+    cfg.pool_token_supply = cfg
+        .pool_token_supply
+        .checked_add(quote.net_pool_tokens)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+    cfg.last_update_epoch = epoch;
+    Ok((quote.net_pool_tokens, quote.fee_pool_tokens))
+}
+
+pub fn apply_withdraw_instant(
+    cfg: &mut StakePoolConfig,
+    pool_tokens_in: u64,
+    min_lamports_out: u64,
+    epoch: u64,
+) -> Result<(u64, u64), StakePoolError> {
+    if cfg.paused != 0 {
+        return Err(StakePoolError::PoolPaused);
+    }
+    if pool_tokens_in == 0 {
+        return Err(StakePoolError::ZeroAmount);
+    }
+    if pool_tokens_in > cfg.pool_token_supply {
+        return Err(StakePoolError::InsufficientReserve);
+    }
+    let quote = cfg.quote_withdraw(pool_tokens_in, true)?;
+    if quote.net_lamports == 0 {
+        return Err(StakePoolError::WithdrawalTooSmall);
+    }
+    if quote.net_lamports < min_lamports_out {
+        return Err(StakePoolError::ExceededSlippage);
+    }
+    cfg.total_lamports = cfg
+        .total_lamports
+        .checked_sub(quote.net_lamports)
+        .ok_or(StakePoolError::InsufficientReserve)?;
+    cfg.pool_token_supply = cfg
+        .pool_token_supply
+        .checked_sub(pool_tokens_in)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+    cfg.last_update_epoch = epoch;
+    Ok((quote.net_lamports, quote.fee_lamports))
+}
+
+pub fn apply_order_unstake(
+    cfg: &mut StakePoolConfig,
+    pool_tokens_in: u64,
+    epoch: u64,
+) -> Result<(u64, u64), StakePoolError> {
+    if cfg.paused != 0 {
+        return Err(StakePoolError::PoolPaused);
+    }
+    if pool_tokens_in == 0 {
+        return Err(StakePoolError::ZeroAmount);
+    }
+    if pool_tokens_in > cfg.pool_token_supply {
+        return Err(StakePoolError::InsufficientReserve);
+    }
+    // Exact Marinade / SPL cooldown unstake: 0% instant fee.
+    let quote = cfg.quote_withdraw(pool_tokens_in, false)?;
+    if quote.net_lamports == 0 {
+        return Err(StakePoolError::WithdrawalTooSmall);
+    }
+    let claimable_epoch = epoch
+        .checked_add(UNSTAKE_COOLDOWN_EPOCHS)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+    cfg.total_lamports = cfg
+        .total_lamports
+        .checked_sub(quote.net_lamports)
+        .ok_or(StakePoolError::InsufficientReserve)?;
+    cfg.pool_token_supply = cfg
+        .pool_token_supply
+        .checked_sub(pool_tokens_in)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+    cfg.last_update_epoch = epoch;
+    Ok((quote.net_lamports, claimable_epoch))
+}
+
+pub fn apply_inject_rewards(
+    cfg: &mut StakePoolConfig,
+    lamports_in: u64,
+    epoch: u64,
+) -> Result<u64, StakePoolError> {
+    if lamports_in == 0 {
+        return Err(StakePoolError::ZeroAmount);
+    }
+    cfg.total_lamports = cfg
+        .total_lamports
+        .checked_add(lamports_in)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+    cfg.total_rewards_injected = cfg
+        .total_rewards_injected
+        .checked_add(lamports_in)
+        .ok_or(StakePoolError::ArithmeticOverflow)?;
+    cfg.last_update_epoch = epoch;
+    cfg.exchange_rate_e9()
+}
+
+pub fn check_ticket_claimable(
+    ticket: &DelayedUnstakeTicket,
+    owner: &Pubkey,
+    ticket_id: u64,
+    current_epoch: u64,
+) -> Result<(), StakePoolError> {
+    if ticket.owner != *owner {
+        return Err(StakePoolError::InvalidTicketOwner);
+    }
+    if ticket.ticket_id != ticket_id {
+        return Err(StakePoolError::InvalidTicketId);
+    }
+    if current_epoch < ticket.claimable_epoch {
+        return Err(StakePoolError::TicketNotClaimable);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 0: InitPool
+// [0, deposit_fee_bps:u16, withdrawal_fee_bps:u16]
+// ---------------------------------------------------------------------------
+
+fn ix_init_pool(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    if data.len() != 4 {
+        return Err(StakePoolError::InvalidInstruction.into());
+    }
+    let deposit_fee_bps = read_u16(data, 0)?;
+    let withdrawal_fee_bps = read_u16(data, 2)?;
+    require_fees_valid(deposit_fee_bps, withdrawal_fee_bps)?;
+
+    let mut it = accounts.iter();
+    let manager_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+    let mint_ai = next_account_info(&mut it)?;
+    let reserve_ai = next_account_info(&mut it)?;
+    let fee_account_ai = next_account_info(&mut it)?;
+    let token_program_ai = next_account_info(&mut it)?;
+    let system_ai = next_account_info(&mut it)?;
+
+    if !manager_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    require_token_program(token_program_ai)?;
+    require_system_program(system_ai)?;
+
+    let (expected_cfg, config_bump) = config_pda(program_id);
+    let (expected_mint, mint_bump) = mint_pda(program_id);
+    let (expected_reserve, reserve_bump) = reserve_pda(program_id);
+    if config_ai.key != &expected_cfg
+        || mint_ai.key != &expected_mint
+        || reserve_ai.key != &expected_reserve
+    {
+        return Err(StakePoolError::InvalidPda.into());
+    }
+    require_fresh_pda(config_ai, program_id)?;
+    if mint_ai.owner != &system_program::ID || !mint_ai.data_is_empty() {
+        return Err(StakePoolError::AlreadyInitialized.into());
+    }
+    if reserve_ai.owner != &system_program::ID || !reserve_ai.data_is_empty() {
+        return Err(StakePoolError::AlreadyInitialized.into());
+    }
+
+    // Create StakePoolConfig PDA (dust-safe).
+    let cfg_bump_arr = [config_bump];
+    create_pda_account(
+        manager_ai,
+        config_ai,
+        system_ai,
+        program_id,
+        CONFIG_SIZE,
+        &[SEED_PREFIX, SEED_CONFIG, &cfg_bump_arr],
+    )?;
+
+    // Create stPQSOL SPL Mint PDA (dust-safe, 9 decimals, mint auth = config PDA, no freeze auth).
+    let mint_bump_arr = [mint_bump];
+    create_pda_account(
+        manager_ai,
+        mint_ai,
+        system_ai,
+        &spl_token::ID,
+        spl_token::state::Mint::LEN,
+        &[SEED_PREFIX, SEED_MINT, &mint_bump_arr],
+    )?;
+    let init_mint_ix = spl_token::instruction::initialize_mint2(
+        &spl_token::ID,
+        mint_ai.key,
+        config_ai.key,
+        None,
+        STPQSOL_DECIMALS,
+    )?;
+    invoke(&init_mint_ix, &[mint_ai.clone(), token_program_ai.clone()])?;
+
+    // Seed reserve_vault 0-byte system PDA with rent-exempt minimum so it can never hit
+    // InsufficientFundsForRent on withdrawal.
+    let min_reserve = Rent::get()?.minimum_balance(0);
+    let existing_reserve = reserve_ai.lamports();
+    if existing_reserve < min_reserve {
+        invoke(
+            &system_instruction::transfer(
+                manager_ai.key,
+                reserve_ai.key,
+                min_reserve - existing_reserve,
+            ),
+            &[manager_ai.clone(), reserve_ai.clone(), system_ai.clone()],
+        )?;
+    }
+
+    let epoch = Clock::get()?.epoch;
+    let cfg = StakePoolConfig {
+        manager: *manager_ai.key,
+        pool_mint: *mint_ai.key,
+        reserve_vault: *reserve_ai.key,
+        fee_account: *fee_account_ai.key,
+        total_lamports: 0,
+        pool_token_supply: 0,
+        total_rewards_injected: 0,
+        deposit_fee_bps,
+        withdrawal_fee_bps,
+        last_update_epoch: epoch,
+        paused: 0,
+        config_bump,
+        mint_bump,
+        reserve_bump,
+    };
+    cfg.pack(&mut config_ai.try_borrow_mut_data()?)?;
+
+    msg!(
+        "PQ_STAKE_INIT:{}:{}:{}:{}:{}",
+        cfg.manager,
+        cfg.pool_mint,
+        cfg.reserve_vault,
+        cfg.deposit_fee_bps,
+        cfg.withdrawal_fee_bps
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 1: DepositPqsol
+// [1, lamports_in:u64, min_pool_tokens_out:u64]
+// ---------------------------------------------------------------------------
+
+fn ix_deposit_pqsol(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    if data.len() != 16 {
+        return Err(StakePoolError::InvalidInstruction.into());
+    }
+    let lamports_in = read_u64(data, 0)?;
+    let min_pool_tokens_out = read_u64(data, 8)?;
+
+    let mut it = accounts.iter();
+    let user_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+    let mint_ai = next_account_info(&mut it)?;
+    let reserve_ai = next_account_info(&mut it)?;
+    let user_token_ai = next_account_info(&mut it)?;
+    let token_program_ai = next_account_info(&mut it)?;
+    let system_ai = next_account_info(&mut it)?;
+
+    if !user_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    require_token_program(token_program_ai)?;
+    require_system_program(system_ai)?;
+
+    let mut cfg = load_config(program_id, config_ai)?;
+    check_pool_mint(mint_ai, &cfg)?;
+    check_reserve_vault(reserve_ai, &cfg)?;
+    check_token_account(user_token_ai, &cfg.pool_mint)?;
+
+    let epoch = Clock::get()?.epoch;
+    let (net_tokens, _fee_tokens) =
+        apply_deposit(&mut cfg, lamports_in, min_pool_tokens_out, epoch)?;
+
+    invoke(
+        &system_instruction::transfer(user_ai.key, reserve_ai.key, lamports_in),
+        &[user_ai.clone(), reserve_ai.clone(), system_ai.clone()],
+    )?;
+
+    let cfg_bump = [cfg.config_bump];
+    let cfg_seeds: &[&[u8]] = &[SEED_PREFIX, SEED_CONFIG, &cfg_bump];
+    let mint_ix = spl_token::instruction::mint_to(
+        &spl_token::ID,
+        mint_ai.key,
+        user_token_ai.key,
+        config_ai.key,
+        &[],
+        net_tokens,
+    )?;
+    invoke_signed(
+        &mint_ix,
+        &[
+            mint_ai.clone(),
+            user_token_ai.clone(),
+            config_ai.clone(),
+            token_program_ai.clone(),
+        ],
+        &[cfg_seeds],
+    )?;
+
+    cfg.pack(&mut config_ai.try_borrow_mut_data()?)?;
+    msg!(
+        "PQ_STAKE_DEPOSIT:{}:{}:{}",
+        user_ai.key,
+        lamports_in,
+        net_tokens
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 2: WithdrawInstant
+// [2, pool_tokens_in:u64, min_lamports_out:u64]
+// ---------------------------------------------------------------------------
+
+fn ix_withdraw_instant(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    if data.len() != 16 {
+        return Err(StakePoolError::InvalidInstruction.into());
+    }
+    let pool_tokens_in = read_u64(data, 0)?;
+    let min_lamports_out = read_u64(data, 8)?;
+
+    let mut it = accounts.iter();
+    let user_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+    let mint_ai = next_account_info(&mut it)?;
+    let reserve_ai = next_account_info(&mut it)?;
+    let user_token_ai = next_account_info(&mut it)?;
+    let destination_ai = next_account_info(&mut it)?;
+    let token_program_ai = next_account_info(&mut it)?;
+    let system_ai = next_account_info(&mut it)?;
+
+    if !user_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    require_token_program(token_program_ai)?;
+    require_system_program(system_ai)?;
+
+    let mut cfg = load_config(program_id, config_ai)?;
+    check_pool_mint(mint_ai, &cfg)?;
+    check_reserve_vault(reserve_ai, &cfg)?;
+    check_token_account(user_token_ai, &cfg.pool_mint)?;
+
+    let epoch = Clock::get()?.epoch;
+    let (net_lamports, _fee_lamports) =
+        apply_withdraw_instant(&mut cfg, pool_tokens_in, min_lamports_out, epoch)?;
+
+    let burn_ix = spl_token::instruction::burn(
+        &spl_token::ID,
+        user_token_ai.key,
+        mint_ai.key,
+        user_ai.key,
+        &[],
+        pool_tokens_in,
+    )?;
+    invoke(
+        &burn_ix,
+        &[
+            user_token_ai.clone(),
+            mint_ai.clone(),
+            user_ai.clone(),
+            token_program_ai.clone(),
+        ],
+    )?;
+
+    transfer_from_reserve(
+        reserve_ai,
+        destination_ai,
+        system_ai,
+        net_lamports,
+        cfg.reserve_bump,
+    )?;
+
+    cfg.pack(&mut config_ai.try_borrow_mut_data()?)?;
+    msg!(
+        "PQ_STAKE_WITHDRAW:{}:{}:{}",
+        user_ai.key,
+        pool_tokens_in,
+        net_lamports
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 3: OrderUnstake
+// [3, ticket_id:u64, pool_tokens_in:u64]
+// ---------------------------------------------------------------------------
+
+fn ix_order_unstake(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    if data.len() != 16 {
+        return Err(StakePoolError::InvalidInstruction.into());
+    }
+    let ticket_id = read_u64(data, 0)?;
+    let pool_tokens_in = read_u64(data, 8)?;
+
+    let mut it = accounts.iter();
+    let owner_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+    let mint_ai = next_account_info(&mut it)?;
+    let ticket_ai = next_account_info(&mut it)?;
+    let owner_token_ai = next_account_info(&mut it)?;
+    let token_program_ai = next_account_info(&mut it)?;
+    let system_ai = next_account_info(&mut it)?;
+
+    if !owner_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    require_token_program(token_program_ai)?;
+    require_system_program(system_ai)?;
+
+    let mut cfg = load_config(program_id, config_ai)?;
+    check_pool_mint(mint_ai, &cfg)?;
+    check_token_account(owner_token_ai, &cfg.pool_mint)?;
+
+    let (expected_ticket, ticket_bump) = ticket_pda(program_id, owner_ai.key, ticket_id);
+    if ticket_ai.key != &expected_ticket {
+        return Err(StakePoolError::InvalidPda.into());
+    }
+    require_fresh_pda(ticket_ai, program_id)?;
+
+    let epoch = Clock::get()?.epoch;
+    let (lamports_amount, claimable_epoch) =
+        apply_order_unstake(&mut cfg, pool_tokens_in, epoch)?;
+
+    let burn_ix = spl_token::instruction::burn(
+        &spl_token::ID,
+        owner_token_ai.key,
+        mint_ai.key,
+        owner_ai.key,
+        &[],
+        pool_tokens_in,
+    )?;
+    invoke(
+        &burn_ix,
+        &[
+            owner_token_ai.clone(),
+            mint_ai.clone(),
+            owner_ai.clone(),
+            token_program_ai.clone(),
+        ],
+    )?;
+
+    let ticket_id_bytes = ticket_id.to_le_bytes();
+    let bump_arr = [ticket_bump];
+    create_pda_account(
+        owner_ai,
+        ticket_ai,
+        system_ai,
+        program_id,
+        TICKET_SIZE,
+        &[
+            SEED_PREFIX,
+            SEED_TICKET,
+            owner_ai.key.as_ref(),
+            &ticket_id_bytes,
+            &bump_arr,
+        ],
+    )?;
+
+    let ticket = DelayedUnstakeTicket {
+        owner: *owner_ai.key,
+        ticket_id,
+        lamports_amount,
+        created_epoch: epoch,
+        claimable_epoch,
+        bump: ticket_bump,
+    };
+    ticket.pack(&mut ticket_ai.try_borrow_mut_data()?)?;
+    cfg.pack(&mut config_ai.try_borrow_mut_data()?)?;
+
+    msg!(
+        "PQ_STAKE_ORDER_UNSTAKE:{}:{}:{}:{}:{}",
+        owner_ai.key,
+        ticket_id,
+        pool_tokens_in,
+        lamports_amount,
+        claimable_epoch
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 4: ClaimUnstake
+// [4, ticket_id:u64]
+// ---------------------------------------------------------------------------
+
+fn ix_claim_unstake(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    if data.len() != 8 {
+        return Err(StakePoolError::InvalidInstruction.into());
+    }
+    let ticket_id = read_u64(data, 0)?;
+
+    let mut it = accounts.iter();
+    let owner_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+    let reserve_ai = next_account_info(&mut it)?;
+    let ticket_ai = next_account_info(&mut it)?;
+    let destination_ai = next_account_info(&mut it)?;
+    let system_ai = next_account_info(&mut it)?;
+
+    if !owner_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    require_system_program(system_ai)?;
+
+    let cfg = load_config(program_id, config_ai)?;
+    check_reserve_vault(reserve_ai, &cfg)?;
+
+    if ticket_ai.owner != program_id {
+        return Err(StakePoolError::InvalidAccountOwner.into());
+    }
+    let ticket = DelayedUnstakeTicket::unpack(&ticket_ai.data.borrow())?;
+    let (expected_ticket, expected_bump) = ticket_pda(program_id, owner_ai.key, ticket_id);
+    if ticket_ai.key != &expected_ticket || ticket.bump != expected_bump {
+        return Err(StakePoolError::InvalidPda.into());
+    }
+    let epoch = Clock::get()?.epoch;
+    check_ticket_claimable(&ticket, owner_ai.key, ticket_id, epoch)?;
+
+    transfer_from_reserve(
+        reserve_ai,
+        destination_ai,
+        system_ai,
+        ticket.lamports_amount,
+        cfg.reserve_bump,
+    )?;
+    close_pda_account(ticket_ai, owner_ai)?;
+
+    msg!(
+        "PQ_STAKE_CLAIM_UNSTAKE:{}:{}:{}",
+        owner_ai.key,
+        ticket_id,
+        ticket.lamports_amount
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 5: InjectRewards (Permissionless — 70% Ecosystem Fee Loop!)
+// [5, lamports_in:u64]
+// ---------------------------------------------------------------------------
+
+fn ix_inject_rewards(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    if data.len() != 8 {
+        return Err(StakePoolError::InvalidInstruction.into());
+    }
+    let lamports_in = read_u64(data, 0)?;
+
+    let mut it = accounts.iter();
+    let funder_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+    let reserve_ai = next_account_info(&mut it)?;
+    let system_ai = next_account_info(&mut it)?;
+
+    if !funder_ai.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+    require_system_program(system_ai)?;
+
+    let mut cfg = load_config(program_id, config_ai)?;
+    check_reserve_vault(reserve_ai, &cfg)?;
+
+    let epoch = Clock::get()?.epoch;
+    let new_rate_e9 = apply_inject_rewards(&mut cfg, lamports_in, epoch)?;
+
+    invoke(
+        &system_instruction::transfer(funder_ai.key, reserve_ai.key, lamports_in),
+        &[funder_ai.clone(), reserve_ai.clone(), system_ai.clone()],
+    )?;
+
+    cfg.pack(&mut config_ai.try_borrow_mut_data()?)?;
+    msg!(
+        "PQ_STAKE_REWARDS:{}:{}:{}",
+        funder_ai.key,
+        lamports_in,
+        new_rate_e9
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 6: UpdateConfig (Manager only)
+// [6, deposit_fee_bps:u16, withdrawal_fee_bps:u16, paused:u8]
+// ---------------------------------------------------------------------------
+
+fn ix_update_config(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    if data.len() != 5 {
+        return Err(StakePoolError::InvalidInstruction.into());
+    }
+    let deposit_fee_bps = read_u16(data, 0)?;
+    let withdrawal_fee_bps = read_u16(data, 2)?;
+    let paused = data[4];
+    require_fees_valid(deposit_fee_bps, withdrawal_fee_bps)?;
+    if paused > 1 {
+        return Err(StakePoolError::InvalidPausedFlag.into());
+    }
+
+    let mut it = accounts.iter();
+    let manager_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+
+    let mut cfg = load_config(program_id, config_ai)?;
+    require_manager(&cfg, manager_ai)?;
+
+    cfg.deposit_fee_bps = deposit_fee_bps;
+    cfg.withdrawal_fee_bps = withdrawal_fee_bps;
+    cfg.paused = paused;
+    cfg.pack(&mut config_ai.try_borrow_mut_data()?)?;
+
+    msg!(
+        "PQ_STAKE_CONFIG_UPDATE:{}:{}:{}",
+        deposit_fee_bps,
+        withdrawal_fee_bps,
+        paused
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tag 7: RotateManager (Manager only; supports off-curve ML-DSA-44 PDAs)
+// [7, new_manager:32]
+// ---------------------------------------------------------------------------
+
+fn ix_rotate_manager(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
+    if data.len() != 32 {
+        return Err(StakePoolError::InvalidInstruction.into());
+    }
+    let new_manager = read_pubkey(data, 0)?;
+    if new_manager == Pubkey::default() {
+        return Err(StakePoolError::InvalidManager.into());
+    }
+
+    let mut it = accounts.iter();
+    let manager_ai = next_account_info(&mut it)?;
+    let config_ai = next_account_info(&mut it)?;
+
+    let mut cfg = load_config(program_id, config_ai)?;
+    require_manager(&cfg, manager_ai)?;
+    require_not_paused(&cfg)?;
+
+    let old_manager = cfg.manager;
+    cfg.manager = new_manager;
+    cfg.pack(&mut config_ai.try_borrow_mut_data()?)?;
+
+    msg!("PQ_STAKE_ROTATE_MANAGER:{}:{}", old_manager, new_manager);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Unit Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solana_program::pubkey::Pubkey;
+    use state::{apply_fee_bps_ceil, exchange_rate_e9, DISC_CONFIG, DISC_TICKET, RATE_SCALE_E9};
+
+    fn test_program_id() -> Pubkey {
+        Pubkey::new_from_array([7u8; 32])
+    }
+
+    fn make_cfg(deposit_fee_bps: u16, withdrawal_fee_bps: u16) -> StakePoolConfig {
+        let pid = test_program_id();
+        let (cfg_key, cfg_bump) = config_pda(&pid);
+        let (mint_key, mint_bump) = mint_pda(&pid);
+        let (reserve_key, reserve_bump) = reserve_pda(&pid);
+        assert_ne!(cfg_key, Pubkey::default());
+        StakePoolConfig {
+            manager: Pubkey::new_from_array([1u8; 32]),
+            pool_mint: mint_key,
+            reserve_vault: reserve_key,
+            fee_account: Pubkey::new_from_array([2u8; 32]),
+            total_lamports: 0,
+            pool_token_supply: 0,
+            total_rewards_injected: 0,
+            deposit_fee_bps,
+            withdrawal_fee_bps,
+            last_update_epoch: 10,
+            paused: 0,
+            config_bump: cfg_bump,
+            mint_bump,
+            reserve_bump,
+        }
+    }
+
+    #[test]
+    fn config_pack_unpack_exact_240_bytes() {
+        let mut cfg = make_cfg(25, 10);
+        cfg.total_lamports = 123_456_789_012;
+        cfg.pool_token_supply = 111_222_333_444;
+        cfg.total_rewards_injected = 12_234_455_568;
+        cfg.paused = 1;
+        let mut buf = [0u8; CONFIG_SIZE];
+        assert_eq!(buf.len(), 240);
+        cfg.pack(&mut buf).unwrap();
+        assert_eq!(&buf[0..8], DISC_CONFIG);
+        let decoded = StakePoolConfig::unpack(&buf).unwrap();
+        assert_eq!(decoded, cfg);
+
+        // Bad discriminator fails
+        buf[0] ^= 0xff;
+        assert!(StakePoolConfig::unpack(&buf).is_err());
+
+        // Bad fee fails
+        buf[0..8].copy_from_slice(DISC_CONFIG);
+        buf[160..162].copy_from_slice(&501u16.to_le_bytes());
+        assert_eq!(
+            StakePoolConfig::unpack(&buf),
+            Err(StakePoolError::InvalidFeeBps.into())
+        );
+
+        // Bad paused flag fails
+        buf[160..162].copy_from_slice(&25u16.to_le_bytes());
+        buf[172] = 2;
+        assert_eq!(
+            StakePoolConfig::unpack(&buf),
+            Err(StakePoolError::InvalidPausedFlag.into())
+        );
+    }
+
+    #[test]
+    fn ticket_pack_unpack_exact_105_bytes() {
+        let pid = test_program_id();
+        let owner = Pubkey::new_from_array([9u8; 32]);
+        let (_, bump) = ticket_pda(&pid, &owner, 42);
+        let ticket = DelayedUnstakeTicket {
+            owner,
+            ticket_id: 42,
+            lamports_amount: 5_000_000_000,
+            created_epoch: 100,
+            claimable_epoch: 101,
+            bump,
+        };
+        let mut buf = [0u8; TICKET_SIZE];
+        assert_eq!(buf.len(), 105);
+        ticket.pack(&mut buf).unwrap();
+        assert_eq!(&buf[0..8], DISC_TICKET);
+        let decoded = DelayedUnstakeTicket::unpack(&buf).unwrap();
+        assert_eq!(decoded, ticket);
+
+        buf[7] = b'9';
+        assert!(DelayedUnstakeTicket::unpack(&buf).is_err());
+    }
+
+    #[test]
+    fn initial_deposit_1_to_1_and_rewards_raise_exchange_rate() {
+        let mut cfg = make_cfg(0, 10);
+        // 1:1 initial deposit
+        let (net1, fee1) = apply_deposit(&mut cfg, 100_000_000_000, 100_000_000_000, 11).unwrap();
+        assert_eq!(net1, 100_000_000_000);
+        assert_eq!(fee1, 0);
+        assert_eq!(cfg.exchange_rate_e9().unwrap(), RATE_SCALE_E9 as u64);
+
+        // Inject 25 PQSOL rewards (permissionless 70% ecosystem fee loop)
+        let new_rate = apply_inject_rewards(&mut cfg, 25_000_000_000, 11).unwrap();
+        assert_eq!(new_rate, 1_250_000_000); // 1 stPQSOL = 1.25 PQSOL
+        assert_eq!(cfg.total_rewards_injected, 25_000_000_000);
+        assert_eq!(cfg.pool_token_supply, 100_000_000_000);
+
+        // Subsequent deposit of 25 PQSOL receives 20 stPQSOL (not 25!)
+        let (net2, fee2) = apply_deposit(&mut cfg, 25_000_000_000, 20_000_000_000, 12).unwrap();
+        assert_eq!(net2, 20_000_000_000);
+        assert_eq!(fee2, 0);
+        assert_eq!(cfg.total_lamports, 150_000_000_000);
+        assert_eq!(cfg.pool_token_supply, 120_000_000_000);
+        assert_eq!(cfg.exchange_rate_e9().unwrap(), 1_250_000_000);
+    }
+
+    #[test]
+    fn instant_withdraw_fee_slippage_and_pool_favoring_rounding() {
+        let mut cfg = make_cfg(0, 10); // 0.1% withdrawal fee
+        apply_deposit(&mut cfg, 1_000_000_000, 0, 1).unwrap();
+        apply_inject_rewards(&mut cfg, 1_000_000_000, 1).unwrap(); // 1 stPQSOL = 2 PQSOL
+
+        // Slippage check rejects demanding more than net output
+        let err = apply_withdraw_instant(&mut cfg, 100_000_000, 200_000_000, 2).unwrap_err();
+        assert_eq!(err, StakePoolError::ExceededSlippage);
+
+        // Gross = 200_000_000, fee = ceil(200_000_000 * 10 / 10_000) = 200_000, net = 199_800_000
+        let (net_lamports, fee_lamports) =
+            apply_withdraw_instant(&mut cfg, 100_000_000, 199_800_000, 2).unwrap();
+        assert_eq!(fee_lamports, 200_000);
+        assert_eq!(net_lamports, 199_800_000);
+        // Fee stays in pool, strictly raising exchange rate above 2.0
+        assert!(cfg.exchange_rate_e9().unwrap() > 2_000_000_000);
+
+        // Ceiling fee rounds up on 1 lamport at 1 bps -> fee = 1 (never 0!)
+        assert_eq!(apply_fee_bps_ceil(1, 1).unwrap(), 1);
+        assert_eq!(apply_fee_bps_ceil(10_000, 1).unwrap(), 1);
+        assert_eq!(apply_fee_bps_ceil(10_001, 1).unwrap(), 2);
+
+        // Rounding invariant: immediate deposit -> withdraw never extracts more than deposited
+        let mut inv = make_cfg(0, 0);
+        apply_deposit(&mut inv, 1_000_000_003, 0, 1).unwrap();
+        apply_inject_rewards(&mut inv, 333_333_337, 1).unwrap();
+        for amt in [1u64, 7, 13, 999, 1_000_003, 555_555_555] {
+            let mut sim = inv.clone();
+            if let Ok((minted, _)) = apply_deposit(&mut sim, amt, 0, 2) {
+                let quote = sim.quote_withdraw(minted, false).unwrap();
+                assert!(
+                    quote.net_lamports <= amt,
+                    "round-trip extracted {} > {}",
+                    quote.net_lamports,
+                    amt
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deposit_fee_deducted_and_zero_output_rejected() {
+        let mut cfg = make_cfg(500, 0); // 5% deposit fee (max allowed)
+        let (net, fee) = apply_deposit(&mut cfg, 1_000, 950, 1).unwrap();
+        assert_eq!(fee, 50);
+        assert_eq!(net, 950);
+
+        // 1 lamport with 500 bps fee -> ceil(1 * 500 / 10000) = 1 -> net = 0 -> DepositTooSmall
+        assert_eq!(
+            apply_deposit(&mut cfg, 1, 0, 1).unwrap_err(),
+            StakePoolError::DepositTooSmall
+        );
+    }
+
+    #[test]
+    fn delayed_unstake_zero_fee_and_epoch_check() {
+        let mut cfg = make_cfg(0, 500); // 5% instant withdrawal fee
+        apply_deposit(&mut cfg, 10_000_000_000, 0, 50).unwrap();
+        apply_inject_rewards(&mut cfg, 5_000_000_000, 50).unwrap(); // 1.5x
+
+        // Order unstake of 2 stPQSOL -> 3.0 PQSOL with 0% fee!
+        let (lamports_out, claimable_epoch) =
+            apply_order_unstake(&mut cfg, 2_000_000_000, 50).unwrap();
+        assert_eq!(lamports_out, 3_000_000_000);
+        assert_eq!(claimable_epoch, 51);
+        assert_eq!(cfg.total_lamports, 12_000_000_000);
+        assert_eq!(cfg.pool_token_supply, 8_000_000_000);
+        assert_eq!(cfg.exchange_rate_e9().unwrap(), 1_500_000_000);
+
+        let owner = Pubkey::new_from_array([42u8; 32]);
+        let wrong_owner = Pubkey::new_from_array([43u8; 32]);
+        let ticket = DelayedUnstakeTicket {
+            owner,
+            ticket_id: 7,
+            lamports_amount: lamports_out,
+            created_epoch: 50,
+            claimable_epoch,
+            bump: 254,
+        };
+        assert_eq!(
+            check_ticket_claimable(&ticket, &owner, 7, 50).unwrap_err(),
+            StakePoolError::TicketNotClaimable
+        );
+        assert_eq!(
+            check_ticket_claimable(&ticket, &wrong_owner, 7, 51).unwrap_err(),
+            StakePoolError::InvalidTicketOwner
+        );
+        assert_eq!(
+            check_ticket_claimable(&ticket, &owner, 8, 51).unwrap_err(),
+            StakePoolError::InvalidTicketId
+        );
+        assert!(check_ticket_claimable(&ticket, &owner, 7, 51).is_ok());
+        assert!(check_ticket_claimable(&ticket, &owner, 7, 99).is_ok());
+    }
+
+    #[test]
+    fn pause_and_unauthorized_and_zero_amount_rejections() {
+        let mut cfg = make_cfg(0, 10);
+        assert_eq!(
+            apply_deposit(&mut cfg, 0, 0, 1).unwrap_err(),
+            StakePoolError::ZeroAmount
+        );
+        assert_eq!(
+            apply_inject_rewards(&mut cfg, 0, 1).unwrap_err(),
+            StakePoolError::ZeroAmount
+        );
+
+        apply_deposit(&mut cfg, 1_000_000, 0, 1).unwrap();
+        cfg.paused = 1;
+        assert_eq!(
+            apply_deposit(&mut cfg, 1_000, 0, 2).unwrap_err(),
+            StakePoolError::PoolPaused
+        );
+        assert_eq!(
+            apply_withdraw_instant(&mut cfg, 1_000, 0, 2).unwrap_err(),
+            StakePoolError::PoolPaused
+        );
+        assert_eq!(
+            apply_order_unstake(&mut cfg, 1_000, 2).unwrap_err(),
+            StakePoolError::PoolPaused
+        );
+        // Permissionless rewards injection still works while paused!
+        assert!(apply_inject_rewards(&mut cfg, 500_000, 2).is_ok());
+
+        // Fee cap enforcement
+        assert!(require_fees_valid(500, 500).is_ok());
+        assert_eq!(
+            require_fees_valid(501, 0),
+            Err(StakePoolError::InvalidFeeBps.into())
+        );
+        assert_eq!(
+            require_fees_valid(0, 501),
+            Err(StakePoolError::InvalidFeeBps.into())
+        );
+    }
+
+    #[test]
+    fn u128_overflow_safety_large_values() {
+        let mut cfg = make_cfg(0, 10);
+        cfg.total_lamports = u64::MAX / 2;
+        cfg.pool_token_supply = u64::MAX / 4;
+        // 2x exchange rate without u64 intermediate overflow
+        assert_eq!(exchange_rate_e9(cfg.total_lamports, cfg.pool_token_supply).unwrap(), 2_000_000_000);
+        let q = cfg.quote_deposit(1_000_000_000_000).unwrap();
+        assert!(q.net_pool_tokens == 500_000_000_000 || q.net_pool_tokens == 499_999_999_999);
+        let w = cfg.quote_withdraw(500_000_000_000, false).unwrap();
+        assert!(w.net_lamports <= 1_000_000_000_000);
+    }
+}

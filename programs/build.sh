@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Builds all PQSOL programs as SBPFv3.
+# Builds all Edgenet L1 programs as SBPFv3.
 #
-# PQSOL (Agave 5) rejects SBPF v0/v1/v2 at genesis, so every program must be
+# Edgenet (Agave 5) rejects SBPF v0/v1/v2 at genesis, so every program must be
 # built with the 3.1.14 driver + platform-tools v1.57 (--arch v3).
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
 
-DRIVER="${SBF_DRIVER:-${HOME}/.local/share/solana/install/releases/3.1.14/solana-release/bin/cargo-build-sbf}"
+DRIVER="${SBF_DRIVER:-$HOME/.local/share/solana/install/active_release/bin/cargo-build-sbf}"
 if [[ ! -x "$DRIVER" ]]; then
   DRIVER="$(command -v cargo-build-sbf)"
 fi
@@ -48,7 +48,7 @@ build_one() {
     "$elf" "$flags" "$(stat -c %s "$elf")"
 }
 
-for crate in edge-bridge edge-amm edge-escrow edge-names; do
+for crate in edge-bridge edge-amm edge-escrow edge-names pq-squads pq-stake-pool; do
   build_one "$crate" "$@"
 done
 

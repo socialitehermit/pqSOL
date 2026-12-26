@@ -35,24 +35,70 @@
 //!   [40]       name_len (1..=32)
 //!   [41..73]   name ([u8; 32])
 //!   [73]       bump
+//!
+//! `SubdomainRecord` (180 bytes, discriminator `PQSUB001`)
+//!   [0..8]     discriminator
+//!   [8..40]    parent_pda
+//!   [40..72]   owner
+//!   [72..104]  target
+//!   [104..112] created_at (i64 LE)
+//!   [112]      sub_len (1..=32)
+//!   [113..145] sub ([u8; 32], lowercase ASCII, zero padded)
+//!   [145]      bump
+//!   [146..180] reserved padding (zeroed)
+//!
+//! `ProfileRecord` (216 bytes, discriminator `PQREC001`)
+//!   [0..8]     discriminator
+//!   [8..40]    domain_pda
+//!   [40]       record_type (0..=11, SNS-IP-1 parity)
+//!   [41..49]   updated_at (i64 LE)
+//!   [49]       val_len (1..=160)
+//!   [50..210]  val ([u8; 160], UTF-8, zero padded)
+//!   [210]      bump
+//!   [211..216] reserved padding (zeroed)
 
 use solana_program::{program_error::ProgramError, pubkey::Pubkey};
 
 pub const CONFIG_SEED: &[u8] = b"names-config";
 pub const NAME_SEED: &[u8] = b"pq-name";
 pub const REVERSE_SEED: &[u8] = b"pq-reverse";
+pub const SUB_SEED: &[u8] = b"pq-sub";
+pub const PROFILE_RECORD_SEED: &[u8] = b"pq-rec";
 
 pub const CONFIG_DISC: [u8; 8] = *b"PQNAME01";
 pub const RECORD_DISC: [u8; 8] = *b"PQNAME02";
 pub const REVERSE_DISC: [u8; 8] = *b"PQNAME03";
+pub const SUB_DISC: [u8; 8] = *b"PQSUB001";
+pub const PROFILE_RECORD_DISC: [u8; 8] = *b"PQREC001";
 
 pub const CONFIG_SIZE: usize = 140;
 pub const RECORD_SIZE: usize = 122;
 pub const REVERSE_SIZE: usize = 74;
+pub const SUB_SIZE: usize = 180;
+pub const PROFILE_RECORD_SIZE: usize = 216;
 
 pub const MAX_NAME_LEN: usize = 32;
 pub const SHORT_NAME_MAX_LEN: usize = 4;
+pub const MAX_RECORD_VALUE_LEN: usize = 160;
+pub const RECORD_TYPE_COUNT: usize = 12;
 pub const BPS_DENOMINATOR: u16 = 10_000;
+
+pub const DOMAIN_KIND_ROOT: u8 = 0;
+pub const DOMAIN_KIND_SUB: u8 = 1;
+
+/// SNS-IP-1 record type identifiers adapted for PQSOL L1.
+pub const RECORD_TYPE_PQSOL: u8 = 0;
+pub const RECORD_TYPE_SOL: u8 = 1;
+pub const RECORD_TYPE_URL: u8 = 2;
+pub const RECORD_TYPE_IPFS: u8 = 3;
+pub const RECORD_TYPE_X: u8 = 4;
+pub const RECORD_TYPE_GITHUB: u8 = 5;
+pub const RECORD_TYPE_DISCORD: u8 = 6;
+pub const RECORD_TYPE_TELEGRAM: u8 = 7;
+pub const RECORD_TYPE_AVATAR: u8 = 8;
+pub const RECORD_TYPE_BIO: u8 = 9;
+pub const RECORD_TYPE_EMAIL: u8 = 10;
+pub const RECORD_TYPE_CONTENT_HASH: u8 = 11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NamesConfig {
@@ -209,6 +255,127 @@ impl ReverseRecord {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubdomainRecord {
+    pub parent_pda: Pubkey,
+    pub owner: Pubkey,
+    pub target: Pubkey,
+    pub created_at: i64,
+    pub sub_len: u8,
+    pub sub: [u8; MAX_NAME_LEN],
+    pub bump: u8,
+}
+
+impl SubdomainRecord {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < SUB_SIZE || d[0..8] != SUB_DISC {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let sub_len = d[112];
+        if sub_len == 0 || sub_len as usize > MAX_NAME_LEN {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            parent_pda: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            owner: Pubkey::new_from_array(d[40..72].try_into().unwrap()),
+            target: Pubkey::new_from_array(d[72..104].try_into().unwrap()),
+            created_at: i64::from_le_bytes(d[104..112].try_into().unwrap()),
+            sub_len,
+            sub: d[113..145].try_into().unwrap(),
+            bump: d[145],
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < SUB_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        if self.sub_len == 0 || self.sub_len as usize > MAX_NAME_LEN {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        d[0..8].copy_from_slice(&SUB_DISC);
+        d[8..40].copy_from_slice(self.parent_pda.as_ref());
+        d[40..72].copy_from_slice(self.owner.as_ref());
+        d[72..104].copy_from_slice(self.target.as_ref());
+        d[104..112].copy_from_slice(&self.created_at.to_le_bytes());
+        d[112] = self.sub_len;
+        d[113..145].copy_from_slice(&self.sub);
+        d[145] = self.bump;
+        d[146..SUB_SIZE].fill(0);
+        Ok(())
+    }
+
+    pub fn sub_bytes(&self) -> &[u8] {
+        &self.sub[..self.sub_len as usize]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProfileRecord {
+    pub domain_pda: Pubkey,
+    pub record_type: u8,
+    pub updated_at: i64,
+    pub val_len: u8,
+    pub val: [u8; MAX_RECORD_VALUE_LEN],
+    pub bump: u8,
+}
+
+impl ProfileRecord {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < PROFILE_RECORD_SIZE || d[0..8] != PROFILE_RECORD_DISC {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let record_type = d[40];
+        if record_type as usize >= RECORD_TYPE_COUNT {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let val_len = d[49];
+        if val_len == 0 || val_len as usize > MAX_RECORD_VALUE_LEN {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        let val_slice = &d[50..50 + val_len as usize];
+        if core::str::from_utf8(val_slice).is_err() {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            domain_pda: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            record_type,
+            updated_at: i64::from_le_bytes(d[41..49].try_into().unwrap()),
+            val_len,
+            val: d[50..210].try_into().unwrap(),
+            bump: d[210],
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < PROFILE_RECORD_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        if self.record_type as usize >= RECORD_TYPE_COUNT {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        if self.val_len == 0 || self.val_len as usize > MAX_RECORD_VALUE_LEN {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        if core::str::from_utf8(&self.val[..self.val_len as usize]).is_err() {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        d[0..8].copy_from_slice(&PROFILE_RECORD_DISC);
+        d[8..40].copy_from_slice(self.domain_pda.as_ref());
+        d[40] = self.record_type;
+        d[41..49].copy_from_slice(&self.updated_at.to_le_bytes());
+        d[49] = self.val_len;
+        d[50..210].copy_from_slice(&self.val);
+        d[210] = self.bump;
+        d[211..PROFILE_RECORD_SIZE].fill(0);
+        Ok(())
+    }
+
+    pub fn value_bytes(&self) -> &[u8] {
+        &self.val[..self.val_len as usize]
+    }
+}
+
 /// Canonical config PDA: `[b"names-config"]`.
 pub fn config_pda(program_id: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[CONFIG_SEED], program_id)
@@ -222,6 +389,23 @@ pub fn name_pda(program_id: &Pubkey, name: &[u8]) -> (Pubkey, u8) {
 /// Canonical reverse record PDA: `[b"pq-reverse", target]`.
 pub fn reverse_pda(program_id: &Pubkey, target: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[REVERSE_SEED, target.as_ref()], program_id)
+}
+
+/// Canonical subdomain record PDA: `[b"pq-sub", parent_pda, sub_bytes]`.
+pub fn subdomain_pda(program_id: &Pubkey, parent_pda: &Pubkey, sub: &[u8]) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[SUB_SEED, parent_pda.as_ref(), sub], program_id)
+}
+
+/// Canonical SNS profile record PDA: `[b"pq-rec", domain_pda, &[record_type]]`.
+pub fn profile_record_pda(
+    program_id: &Pubkey,
+    domain_pda: &Pubkey,
+    record_type: u8,
+) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[PROFILE_RECORD_SEED, domain_pda.as_ref(), &[record_type]],
+        program_id,
+    )
 }
 
 /// Zero-pads `name` into the fixed 32-byte on-chain field.

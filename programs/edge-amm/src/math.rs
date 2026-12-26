@@ -4,7 +4,7 @@
 //! exercised directly in unit tests and reused for `CreateMarket`'s optional
 //! initial buy.
 
-use crate::state::{MarketConfig, Pool, BPS_DENOMINATOR};
+use crate::state::{AmmPool, MarketConfig, Pool, BPS_DENOMINATOR, MINIMUM_LIQUIDITY};
 use crate::EdgeAmmError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +12,43 @@ pub struct FeeSplit {
     pub fee: u64,
     pub burn_fee: u64,
     pub treasury_fee: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreatorFeeSplit {
+    pub fee: u64,
+    pub creator_fee: u64,
+    pub protocol_fee: u64,
+    pub burn_fee: u64,
+    pub treasury_fee: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AmmSwapQuote {
+    pub amount_out: u64,
+    pub gross_quote: u64,
+    pub lp_fee: u64,
+    pub protocol_fee: u64,
+    pub burn_fee: u64,
+    pub treasury_fee: u64,
+    pub creator_fee: u64,
+    pub total_fee: u64,
+    /// Native lamports entering (buy) or leaving (sell) `amm_edge_vault`.
+    pub vault_edge_delta: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DepositQuote {
+    pub base_in: u64,
+    pub quote_edge_in: u64,
+    pub lp_tokens_out: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WithdrawQuote {
+    pub base_out: u64,
+    pub quote_edge_out: u64,
+    pub lp_tokens_in: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,6 +301,270 @@ pub fn apply_config_launch(
     config.total_fees_collected = add_u64(config.total_fees_collected, launch_fee)?;
     config.total_fees_burned = add_u64(config.total_fees_burned, burn_fee)?;
     Ok(())
+}
+
+/// Carves `creator_fee_bps` cleanly out of the total trade fee so total trader
+/// cost stays capped at `trade_fee_bps`. Guarantees:
+/// `creator_fee + burn_fee + treasury_fee == fee`.
+pub fn split_creator_fee(
+    amount: u64,
+    trade_fee_bps: u16,
+    burn_share_bps: u16,
+    creator_fee_bps: u16,
+) -> Result<CreatorFeeSplit, EdgeAmmError> {
+    let fee = bps_of(amount, trade_fee_bps)?;
+    let raw_creator = bps_of(amount, creator_fee_bps)?;
+    let creator_fee = raw_creator.min(fee);
+    let protocol_fee = fee
+        .checked_sub(creator_fee)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    let (burn_fee, treasury_fee) = split_share(protocol_fee, burn_share_bps)?;
+    Ok(CreatorFeeSplit {
+        fee,
+        creator_fee,
+        protocol_fee,
+        burn_fee,
+        treasury_fee,
+    })
+}
+
+/// Integer square root of a `u128` (`floor(sqrt(n))`).
+pub fn isqrt_u128(n: u128) -> u128 {
+    if n < 2 {
+        return n;
+    }
+    let mut x0 = 1u128 << ((128 - n.leading_zeros() + 1) / 2);
+    loop {
+        let x1 = (x0 + n / x0) >> 1;
+        if x1 >= x0 {
+            return x0;
+        }
+        x0 = x1;
+    }
+}
+
+/// `ceil(a * b / d)` in checked u128 arithmetic.
+pub fn mul_div_ceil(a: u64, b: u64, d: u64) -> Result<u64, EdgeAmmError> {
+    if d == 0 {
+        return Err(EdgeAmmError::MathOverflow);
+    }
+    let num = (a as u128)
+        .checked_mul(b as u128)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    let denom = d as u128;
+    if num == 0 {
+        return Ok(0);
+    }
+    let q = (num - 1) / denom + 1;
+    to_u64(q)
+}
+
+/// `floor(a * b / d)` in checked u128 arithmetic.
+pub fn mul_div_floor(a: u64, b: u64, d: u64) -> Result<u64, EdgeAmmError> {
+    if d == 0 {
+        return Err(EdgeAmmError::MathOverflow);
+    }
+    let num = (a as u128)
+        .checked_mul(b as u128)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    to_u64(num / d as u128)
+}
+
+/// Computes initial LP tokens for `CreateAmmPool` locking `MINIMUM_LIQUIDITY = 1000`.
+/// Returns `(total_lp_supply, user_lp_minted)`.
+pub fn initial_lp_tokens(base_in: u64, quote_edge_in: u64) -> Result<(u64, u64), EdgeAmmError> {
+    if base_in == 0 || quote_edge_in == 0 {
+        return Err(EdgeAmmError::InvalidAmount);
+    }
+    let product = (base_in as u128)
+        .checked_mul(quote_edge_in as u128)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    let total_lp = to_u64(isqrt_u128(product))?;
+    if total_lp <= MINIMUM_LIQUIDITY {
+        return Err(EdgeAmmError::InsufficientLiquidity);
+    }
+    Ok((total_lp, total_lp - MINIMUM_LIQUIDITY))
+}
+
+/// Proportional PumpSwap `deposit` quote rounding UP against user.
+pub fn amm_deposit_quote(
+    pool: &AmmPool,
+    lp_tokens_out: u64,
+    max_base_in: u64,
+    max_quote_edge_in: u64,
+) -> Result<DepositQuote, EdgeAmmError> {
+    if pool.is_graduated_locked != 0 {
+        return Err(EdgeAmmError::PoolLocked);
+    }
+    if lp_tokens_out == 0 {
+        return Err(EdgeAmmError::InvalidAmount);
+    }
+    if pool.lp_supply == 0 || pool.base_reserves == 0 || pool.quote_edge_reserves == 0 {
+        return Err(EdgeAmmError::InsufficientLiquidity);
+    }
+    let base_in = mul_div_ceil(lp_tokens_out, pool.base_reserves, pool.lp_supply)?;
+    let quote_edge_in = mul_div_ceil(lp_tokens_out, pool.quote_edge_reserves, pool.lp_supply)?;
+    if base_in == 0 || quote_edge_in == 0 {
+        return Err(EdgeAmmError::ZeroOutput);
+    }
+    if base_in > max_base_in || quote_edge_in > max_quote_edge_in {
+        return Err(EdgeAmmError::Slippage);
+    }
+    Ok(DepositQuote {
+        base_in,
+        quote_edge_in,
+        lp_tokens_out,
+    })
+}
+
+/// Proportional PumpSwap `withdraw` quote rounding DOWN.
+pub fn amm_withdraw_quote(
+    pool: &AmmPool,
+    lp_tokens_in: u64,
+    min_base_out: u64,
+    min_quote_edge_out: u64,
+) -> Result<WithdrawQuote, EdgeAmmError> {
+    if pool.is_graduated_locked != 0 {
+        return Err(EdgeAmmError::PoolLocked);
+    }
+    if lp_tokens_in == 0 {
+        return Err(EdgeAmmError::InvalidAmount);
+    }
+    let max_withdrawable = pool
+        .lp_supply
+        .checked_sub(MINIMUM_LIQUIDITY)
+        .ok_or(EdgeAmmError::InsufficientLiquidity)?;
+    if lp_tokens_in > max_withdrawable {
+        return Err(EdgeAmmError::InsufficientLiquidity);
+    }
+    let base_out = mul_div_floor(lp_tokens_in, pool.base_reserves, pool.lp_supply)?;
+    let quote_edge_out = mul_div_floor(lp_tokens_in, pool.quote_edge_reserves, pool.lp_supply)?;
+    if base_out < min_base_out || quote_edge_out < min_quote_edge_out {
+        return Err(EdgeAmmError::Slippage);
+    }
+    Ok(WithdrawQuote {
+        base_out,
+        quote_edge_out,
+        lp_tokens_in,
+    })
+}
+
+/// PumpSwap single-hop buy quote (`$PQSOL` -> base token).
+/// `lp_fee` stays inside the pool's quote reserves, growing `k` for LPs.
+pub fn amm_buy_quote(
+    pool: &AmmPool,
+    edge_in: u64,
+    burn_share_bps: u16,
+    charge_creator_fee: bool,
+) -> Result<AmmSwapQuote, EdgeAmmError> {
+    if edge_in == 0 || pool.base_reserves == 0 || pool.quote_edge_reserves == 0 {
+        return Err(EdgeAmmError::InvalidAmount);
+    }
+    let lp_fee = bps_of(edge_in, pool.lp_fee_bps)?;
+    let protocol_fee = bps_of(edge_in, pool.protocol_fee_bps)?;
+    let creator_fee = if charge_creator_fee {
+        bps_of(edge_in, pool.creator_fee_bps)?
+    } else {
+        0
+    };
+    let total_fee = lp_fee
+        .checked_add(protocol_fee)
+        .and_then(|v| v.checked_add(creator_fee))
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    let net_for_swap = edge_in
+        .checked_sub(total_fee)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    if net_for_swap == 0 {
+        return Err(EdgeAmmError::ZeroOutput);
+    }
+    let (burn_fee, treasury_fee) = split_share(protocol_fee, burn_share_bps)?;
+    let num = (net_for_swap as u128)
+        .checked_mul(pool.base_reserves as u128)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    let den = (pool.quote_edge_reserves as u128)
+        .checked_add(net_for_swap as u128)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    let tokens_out = to_u64(num / den)?;
+    if tokens_out == 0 {
+        return Err(EdgeAmmError::ZeroOutput);
+    }
+    if tokens_out >= pool.base_reserves {
+        return Err(EdgeAmmError::ExceedsReserves);
+    }
+    // lp_fee remains in the quote vault.
+    let vault_edge_delta = net_for_swap
+        .checked_add(lp_fee)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    Ok(AmmSwapQuote {
+        amount_out: tokens_out,
+        gross_quote: edge_in,
+        lp_fee,
+        protocol_fee,
+        burn_fee,
+        treasury_fee,
+        creator_fee,
+        total_fee,
+        vault_edge_delta,
+    })
+}
+
+/// PumpSwap single-hop sell quote (base token -> `$PQSOL`).
+/// `lp_fee` stays inside the pool's quote reserves, growing `k` for LPs.
+pub fn amm_sell_quote(
+    pool: &AmmPool,
+    base_in: u64,
+    burn_share_bps: u16,
+    charge_creator_fee: bool,
+) -> Result<AmmSwapQuote, EdgeAmmError> {
+    if base_in == 0 || pool.base_reserves == 0 || pool.quote_edge_reserves == 0 {
+        return Err(EdgeAmmError::InvalidAmount);
+    }
+    let num = (base_in as u128)
+        .checked_mul(pool.quote_edge_reserves as u128)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    let den = (pool.base_reserves as u128)
+        .checked_add(base_in as u128)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    let gross_quote = to_u64(num / den)?;
+    if gross_quote == 0 {
+        return Err(EdgeAmmError::ZeroOutput);
+    }
+    if gross_quote > pool.quote_edge_reserves {
+        return Err(EdgeAmmError::ExceedsReserves);
+    }
+    let lp_fee = bps_of(gross_quote, pool.lp_fee_bps)?;
+    let protocol_fee = bps_of(gross_quote, pool.protocol_fee_bps)?;
+    let creator_fee = if charge_creator_fee {
+        bps_of(gross_quote, pool.creator_fee_bps)?
+    } else {
+        0
+    };
+    let total_fee = lp_fee
+        .checked_add(protocol_fee)
+        .and_then(|v| v.checked_add(creator_fee))
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    let net_edge_out = gross_quote
+        .checked_sub(total_fee)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    if net_edge_out == 0 {
+        return Err(EdgeAmmError::ZeroOutput);
+    }
+    let (burn_fee, treasury_fee) = split_share(protocol_fee, burn_share_bps)?;
+    // lp_fee remains in the quote vault.
+    let vault_edge_delta = gross_quote
+        .checked_sub(lp_fee)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    Ok(AmmSwapQuote {
+        amount_out: net_edge_out,
+        gross_quote,
+        lp_fee,
+        protocol_fee,
+        burn_fee,
+        treasury_fee,
+        creator_fee,
+        total_fee,
+        vault_edge_delta,
+    })
 }
 
 #[cfg(test)]
@@ -644,6 +945,146 @@ mod tests {
             apply_config_trade(&mut config, 1, 0, 0),
             Err(EdgeAmmError::MathOverflow)
         );
+    }
+
+    fn sample_amm_pool() -> AmmPool {
+        AmmPool {
+            mint: [1u8; 32].into(),
+            creator: [2u8; 32].into(),
+            lp_mint: [3u8; 32].into(),
+            edge_vault: [4u8; 32].into(),
+            token_vault: [5u8; 32].into(),
+            pool_index: 0,
+            lp_fee_bps: 20,
+            protocol_fee_bps: 5,
+            creator_fee_bps: 5,
+            base_reserves: 1_000_000_000_000,
+            quote_edge_reserves: 100_000_000_000,
+            lp_supply: 10_000_000_000,
+            volume_edge: 0,
+            trade_count: 0,
+            created_slot: 0,
+            accrued_creator_fees: 0,
+            accrued_protocol_fees: 0,
+            is_graduated_locked: 0,
+            decimals: 6,
+            pool_bump: 255,
+            lp_mint_bump: 254,
+            edge_vault_bump: 253,
+            token_vault_bump: 252,
+            reserved: [0u8; 42],
+        }
+    }
+
+    #[test]
+    fn creator_fee_split_conserves_total_fee() {
+        let s = split_creator_fee(1_000_000, 100, 5_000, 30).unwrap();
+        assert_eq!(s.fee, 10_000);
+        assert_eq!(s.creator_fee, 3_000);
+        assert_eq!(s.protocol_fee, 7_000);
+        assert_eq!(s.burn_fee, 3_500);
+        assert_eq!(s.treasury_fee, 3_500);
+        assert_eq!(s.creator_fee + s.burn_fee + s.treasury_fee, s.fee);
+
+        // Creator fee exceeding trade fee is capped cleanly at total fee.
+        let capped = split_creator_fee(1_000_000, 50, 8_000, 100).unwrap();
+        assert_eq!(capped.creator_fee, 5_000);
+        assert_eq!(capped.protocol_fee, 0);
+        assert_eq!(capped.burn_fee, 0);
+        assert_eq!(capped.treasury_fee, 0);
+    }
+
+    #[test]
+    fn isqrt_and_initial_lp_lock_minimum_liquidity() {
+        assert_eq!(isqrt_u128(0), 0);
+        assert_eq!(isqrt_u128(1), 1);
+        assert_eq!(isqrt_u128(999_999), 999);
+        assert_eq!(isqrt_u128(1_000_000), 1_000);
+        assert_eq!(isqrt_u128(1_000_000_000_000), 1_000_000);
+
+        // Exactly at MINIMUM_LIQUIDITY (1000) is rejected.
+        assert_eq!(initial_lp_tokens(1_000, 1_000), Err(EdgeAmmError::InsufficientLiquidity));
+        let (total, user) = initial_lp_tokens(1_000_000, 1_000_000).unwrap();
+        assert_eq!(total, 1_000_000);
+        assert_eq!(user, 999_000);
+    }
+
+    #[test]
+    fn amm_deposit_and_withdraw_round_safely_and_reject_locked_pool() {
+        let mut pool = sample_amm_pool();
+        // Rounding up on deposit: 1 LP token out -> ceil(1 * reserves / lp_supply).
+        let d = amm_deposit_quote(&pool, 1, u64::MAX, u64::MAX).unwrap();
+        assert_eq!(d.base_in, 100);
+        assert_eq!(d.quote_edge_in, 10);
+
+        // Slippage check rejects tight cap.
+        assert_eq!(amm_deposit_quote(&pool, 1, 99, 10), Err(EdgeAmmError::Slippage));
+        assert_eq!(amm_deposit_quote(&pool, 1, 100, 9), Err(EdgeAmmError::Slippage));
+
+        // Withdraw rounds down and protects MINIMUM_LIQUIDITY.
+        let w = amm_withdraw_quote(&pool, 1_000_000, 0, 0).unwrap();
+        assert_eq!(w.base_out, 100_000_000);
+        assert_eq!(w.quote_edge_out, 10_000_000);
+        assert_eq!(
+            amm_withdraw_quote(&pool, pool.lp_supply - MINIMUM_LIQUIDITY + 1, 0, 0),
+            Err(EdgeAmmError::InsufficientLiquidity)
+        );
+        assert_eq!(
+            amm_withdraw_quote(&pool, 1_000_000, w.base_out + 1, 0),
+            Err(EdgeAmmError::Slippage)
+        );
+
+        // Locked graduated pool rejects both deposit and withdraw.
+        pool.is_graduated_locked = 1;
+        assert_eq!(amm_deposit_quote(&pool, 100, u64::MAX, u64::MAX), Err(EdgeAmmError::PoolLocked));
+        assert_eq!(amm_withdraw_quote(&pool, 100, 0, 0), Err(EdgeAmmError::PoolLocked));
+    }
+
+    #[test]
+    fn amm_swap_grows_k_and_matches_fees() {
+        let pool = sample_amm_pool();
+        let k0 = pool.base_reserves as u128 * pool.quote_edge_reserves as u128;
+
+        let buy = amm_buy_quote(&pool, 10_000_000_000, 5_000, true).unwrap();
+        assert_eq!(buy.lp_fee, 20_000_000);
+        assert_eq!(buy.protocol_fee, 5_000_000);
+        assert_eq!(buy.creator_fee, 5_000_000);
+        assert_eq!(buy.burn_fee, 2_500_000);
+        assert_eq!(buy.treasury_fee, 2_500_000);
+        assert_eq!(buy.vault_edge_delta, 10_000_000_000 - 10_000_000);
+        let k1 = (pool.base_reserves - buy.amount_out) as u128
+            * (pool.quote_edge_reserves + buy.vault_edge_delta) as u128;
+        assert!(k1 > k0);
+
+        let sell = amm_sell_quote(&pool, 10_000_000_000, 8_000, false).unwrap();
+        assert_eq!(sell.creator_fee, 0);
+        assert_eq!(sell.total_fee, sell.lp_fee + sell.protocol_fee);
+        assert_eq!(sell.amount_out + sell.total_fee, sell.gross_quote);
+        assert_eq!(sell.vault_edge_delta + sell.lp_fee, sell.gross_quote);
+        let k2 = (pool.base_reserves + 10_000_000_000) as u128
+            * (pool.quote_edge_reserves - sell.vault_edge_delta) as u128;
+        assert!(k2 > k0);
+
+        // Zero amount rejected.
+        assert_eq!(amm_buy_quote(&pool, 0, 5_000, false), Err(EdgeAmmError::InvalidAmount));
+        assert_eq!(amm_sell_quote(&pool, 0, 5_000, false), Err(EdgeAmmError::InvalidAmount));
+    }
+
+    #[test]
+    fn multihop_math_routes_through_pqsol() {
+        let mut pool_a = sample_amm_pool();
+        pool_a.base_reserves = 1_000_000_000_000;
+        pool_a.quote_edge_reserves = 100_000_000_000;
+        let mut pool_b = sample_amm_pool();
+        pool_b.base_reserves = 500_000_000_000;
+        pool_b.quote_edge_reserves = 200_000_000_000;
+
+        let hop1 = amm_sell_quote(&pool_a, 100_000_000_000, 5_000, false).unwrap();
+        assert!(hop1.amount_out > 0);
+        let hop2 = amm_buy_quote(&pool_b, hop1.amount_out, 5_000, false).unwrap();
+        assert!(hop2.amount_out > 0);
+        // Hop1 out funds Hop2 exactly: protocol + lp + net == hop1.amount_out.
+        assert_eq!(hop2.burn_fee + hop2.treasury_fee + hop2.vault_edge_delta, hop1.amount_out);
     }
 }
 

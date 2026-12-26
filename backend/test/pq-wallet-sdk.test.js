@@ -1,0 +1,441 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import express from "express";
+import { Keypair, PublicKey } from "@solana/web3.js";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import {
+  ML_DSA_44_PUBLIC_KEY_BYTES,
+  ML_DSA_44_SEED_BYTES,
+  base58Encode,
+  deriveMlDsa44Keypair,
+} from "../src/pq.js";
+import {
+  NAME_RECORD_DISCRIMINATOR,
+  NAME_RECORD_SIZE,
+  REVERSE_RECORD_DISCRIMINATOR,
+  REVERSE_RECORD_SIZE,
+  deriveNameRecordPda,
+  deriveReverseRecordPda,
+} from "../src/names.js";
+import {
+  PROFILE_RECORD_DISCRIMINATOR,
+  PROFILE_RECORD_SIZE,
+  deriveProfileRecordPda,
+} from "../src/sns-pq.js";
+import {
+  DISC_MULTISIG,
+  MAX_MEMBERS,
+  MEMBER_SIZE,
+  MULTISIG_HEADER_SIZE,
+  MULTISIG_SIZE,
+  PERM_ALL,
+} from "../src/squads.js";
+import {
+  STREAM_DISCRIMINATOR,
+  STREAM_OFFSET_RECIPIENT,
+  STREAM_OFFSET_SENDER,
+  STREAM_STATUS,
+  encodeStreamAccount,
+} from "../src/streams.js";
+import { deriveCreatorVaultPda } from "../src/pump-pq.js";
+import {
+  deriveHdAccountsBatch,
+  deriveHdEd25519MigrationKey,
+  deriveHdMlDsa44Account,
+  getUnifiedPqPortfolio,
+  createPqWalletRouter,
+} from "../src/pq-wallet-sdk.js";
+
+const NAMES_PID = new PublicKey(Buffer.alloc(32, 0x07));
+const ESCROW_PID = new PublicKey(Buffer.alloc(32, 0x08));
+const SQUADS_PID = new PublicKey(Buffer.alloc(32, 0x09));
+const AMM_PID = new PublicKey(Buffer.alloc(32, 0x0a));
+
+function startServer(router) {
+  const app = express();
+  app.use(router);
+  return new Promise((resolve) => {
+    const server = http.createServer(app);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({
+        server,
+        url: `http://127.0.0.1:${addr.port}`,
+        close: () => new Promise((r) => server.close(r)),
+      });
+    });
+  });
+}
+
+function makeMultisigData({ creator, members, threshold = 1, txIndex = 3n }) {
+  const buf = Buffer.alloc(MULTISIG_SIZE);
+  DISC_MULTISIG.copy(buf, 0);
+  creator.toBuffer().copy(buf, 8);
+  buf.writeBigUInt64LE(1n, 40);
+  buf.writeUInt16LE(threshold, 80);
+  buf.writeUInt32LE(0, 82);
+  buf.writeBigUInt64LE(txIndex, 86);
+  buf[134] = 254;
+  buf[135] = members.length;
+  for (let i = 0; i < Math.min(members.length, MAX_MEMBERS); i += 1) {
+    const off = MULTISIG_HEADER_SIZE + i * MEMBER_SIZE;
+    members[i].key.toBuffer().copy(buf, off);
+    buf[off + 32] = members[i].permissions;
+  }
+  return buf;
+}
+
+function makeNameAccounts(name, owner, target, records = {}) {
+  const rootPda = deriveNameRecordPda(NAMES_PID, name);
+  const rootBump = PublicKey.findProgramAddressSync(
+    [Buffer.from("pq-name"), Buffer.from(name)],
+    NAMES_PID,
+  )[1];
+  const rootBuf = Buffer.alloc(NAME_RECORD_SIZE);
+  NAME_RECORD_DISCRIMINATOR.copy(rootBuf, 0);
+  owner.toBuffer().copy(rootBuf, 8);
+  target.toBuffer().copy(rootBuf, 40);
+  rootBuf.writeBigInt64LE(1_750_000_000n, 72);
+  rootBuf.writeBigInt64LE(1_750_000_100n, 80);
+  rootBuf[88] = name.length;
+  Buffer.from(name, "ascii").copy(rootBuf, 89);
+  rootBuf[121] = rootBump;
+
+  const revPda = deriveReverseRecordPda(NAMES_PID, target);
+  const revBump = PublicKey.findProgramAddressSync(
+    [Buffer.from("pq-reverse"), target.toBuffer()],
+    NAMES_PID,
+  )[1];
+  const revBuf = Buffer.alloc(REVERSE_RECORD_SIZE);
+  REVERSE_RECORD_DISCRIMINATOR.copy(revBuf, 0);
+  target.toBuffer().copy(revBuf, 8);
+  revBuf[40] = name.length;
+  Buffer.from(name, "ascii").copy(revBuf, 41);
+  revBuf[73] = revBump;
+
+  const map = new Map([
+    [rootPda.toBase58(), { owner: NAMES_PID, lamports: 2_000_000, data: rootBuf }],
+    [revPda.toBase58(), { owner: NAMES_PID, lamports: 1_500_000, data: revBuf }],
+  ]);
+
+  for (const [rt, value] of Object.entries(records)) {
+    const rtNum = Number(rt);
+    const recPda = deriveProfileRecordPda(NAMES_PID, rootPda, rtNum);
+    const recBuf = Buffer.alloc(PROFILE_RECORD_SIZE);
+    PROFILE_RECORD_DISCRIMINATOR.copy(recBuf, 0);
+    rootPda.toBuffer().copy(recBuf, 8);
+    recBuf[40] = rtNum;
+    recBuf.writeBigInt64LE(1_750_000_200n, 41);
+    const valBytes = Buffer.from(value, "utf8");
+    recBuf[49] = valBytes.length;
+    valBytes.copy(recBuf, 50);
+    recBuf[210] = 253;
+    map.set(recPda.toBase58(), { owner: NAMES_PID, lamports: 1_800_000, data: recBuf });
+  }
+  return map;
+}
+
+function makeRawSplAccount(mint, owner, amount) {
+  const buf = Buffer.alloc(165);
+  mint.toBuffer().copy(buf, 0);
+  owner.toBuffer().copy(buf, 32);
+  buf.writeBigUInt64LE(BigInt(amount), 64);
+  return buf;
+}
+
+test("deriveHdMlDsa44Account is deterministic, unique across 0..4, and validates inputs", () => {
+  const seed = Buffer.alloc(32, 0x55);
+  const seedOther = Buffer.alloc(32, 0x56);
+
+  const acc0a = deriveHdMlDsa44Account(seed, 0);
+  const acc0b = deriveHdMlDsa44Account(seed, 0);
+  assert.equal(acc0a.accountIndex, 0);
+  assert.equal(acc0a.path, "m/759'/501'/0'");
+  assert.equal(acc0a.address, acc0b.address);
+  assert.equal(acc0a.bump, acc0b.bump);
+  assert.deepEqual(acc0a.seed, acc0b.seed);
+  assert.deepEqual(acc0a.publicKey, acc0b.publicKey);
+  assert.deepEqual(acc0a.secretKey, acc0b.secretKey);
+  assert.equal(acc0a.publicKey.length, ML_DSA_44_PUBLIC_KEY_BYTES);
+  assert.equal(acc0a.seed.length, ML_DSA_44_SEED_BYTES);
+
+  // Batch matches individual derivations and produces 5 unique addresses
+  const batch = deriveHdAccountsBatch(seed, 5);
+  assert.equal(batch.length, 5);
+  const addrs = new Set(batch.map((a) => a.address));
+  assert.equal(addrs.size, 5);
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(batch[i].path, `m/759'/501'/${i}'`);
+    assert.equal(batch[i].accountIndex, i);
+    // Matches direct deriveMlDsa44Keypair(childSeed)
+    const direct = deriveMlDsa44Keypair(batch[i].seed);
+    assert.equal(batch[i].address, direct.addressBase58);
+  }
+
+  // Different master seed -> different account 0
+  const other0 = deriveHdMlDsa44Account(seedOther, 0);
+  assert.notEqual(other0.address, acc0a.address);
+
+  // Validation errors
+  assert.throws(() => deriveHdMlDsa44Account("not-bytes", 0), TypeError);
+  assert.throws(() => deriveHdMlDsa44Account(Buffer.alloc(31), 0), RangeError);
+  assert.throws(() => deriveHdMlDsa44Account(Buffer.alloc(33), 0), RangeError);
+  assert.throws(() => deriveHdMlDsa44Account(seed, -1), RangeError);
+  assert.throws(() => deriveHdMlDsa44Account(seed, 1.5), RangeError);
+  assert.throws(() => deriveHdMlDsa44Account(seed, 0x80000000), RangeError);
+  assert.throws(() => deriveHdAccountsBatch(seed, 0), RangeError);
+});
+
+test("deriveHdEd25519MigrationKey is deterministic and distinct from ML-DSA-44", () => {
+  const seed = Buffer.alloc(32, 0x77);
+  const pq0 = deriveHdMlDsa44Account(seed, 0);
+  const ed0a = deriveHdEd25519MigrationKey(seed, 0);
+  const ed0b = deriveHdEd25519MigrationKey(seed, 0);
+  const ed1 = deriveHdEd25519MigrationKey(seed, 1);
+
+  assert.equal(ed0a.scheme, "ed25519");
+  assert.equal(ed0a.path, "m/44'/501'/0'/0'");
+  assert.equal(ed0a.address, ed0b.address);
+  assert.notEqual(ed0a.address, ed1.address);
+  assert.notEqual(ed0a.address, pq0.address);
+  assert.equal(ed0a.publicKey.length, 32);
+  assert.equal(ed0a.keypair.publicKey.toBase58(), ed0a.address);
+});
+
+test("getUnifiedPqPortfolio aggregates all sources in parallel and returns clean JSON", async () => {
+  const seed = Buffer.alloc(32, 0x99);
+  const wallet = deriveHdMlDsa44Account(seed, 0);
+  const walletKey = new PublicKey(wallet.address);
+  const peer = Keypair.generate().publicKey;
+  const mintSpl = Keypair.generate().publicKey;
+  const mint2022 = Keypair.generate().publicKey;
+  const creatorVault = deriveCreatorVaultPda(AMM_PID, walletKey);
+
+  const snsMap = makeNameAccounts("nyx", walletKey, walletKey, {
+    4: "@nyx_pq", // X
+    9: "Post-quantum builder", // Bio
+  });
+
+  const nowSec = BigInt(Math.floor(Date.now() / 1000));
+  const incomingStreamData = encodeStreamAccount({
+    sender: peer,
+    recipient: walletKey,
+    streamId: 10n,
+    startTime: nowSec - 100n,
+    cliffTime: 0n,
+    cliffAmount: 0n,
+    periodSeconds: 10n,
+    amountPerPeriod: 100_000_000n,
+    depositedAmount: 2_000_000_000n,
+    withdrawnAmount: 200_000_000n,
+    status: STREAM_STATUS.ACTIVE,
+    name: "grant",
+  });
+  const outgoingStreamData = encodeStreamAccount({
+    sender: walletKey,
+    recipient: peer,
+    streamId: 11n,
+    startTime: nowSec - 50n,
+    cliffTime: 0n,
+    cliffAmount: 0n,
+    periodSeconds: 10n,
+    amountPerPeriod: 50_000_000n,
+    depositedAmount: 500_000_000n,
+    withdrawnAmount: 0n,
+    status: STREAM_STATUS.ACTIVE,
+    name: "payroll",
+  });
+
+  const msPda = Keypair.generate().publicKey;
+  const otherMsPda = Keypair.generate().publicKey;
+  const msData = makeMultisigData({
+    creator: peer,
+    members: [
+      { key: peer, permissions: PERM_ALL },
+      { key: walletKey, permissions: PERM_ALL },
+    ],
+    threshold: 2,
+    txIndex: 7n,
+  });
+  const otherMsData = makeMultisigData({
+    creator: peer,
+    members: [{ key: peer, permissions: PERM_ALL }],
+    threshold: 1,
+    txIndex: 1n,
+  });
+
+  const mockRpc = {
+    async getBalance(pubkey) {
+      const k = pubkey.toBase58();
+      if (k === wallet.address) return 12_500_000_000;
+      if (k === creatorVault.toBase58()) return 3_200_000_000;
+      return 0;
+    },
+    async getTokenAccountsByOwner(_owner, { programId }) {
+      if (programId.equals(TOKEN_PROGRAM_ID)) {
+        return {
+          value: [
+            {
+              pubkey: Keypair.generate().publicKey,
+              account: {
+                data: {
+                  parsed: {
+                    info: {
+                      mint: mintSpl.toBase58(),
+                      owner: wallet.address,
+                      tokenAmount: { amount: "42000000", decimals: 6, uiAmountString: "42" },
+                    },
+                  },
+                },
+              },
+            },
+          ],
+        };
+      }
+      if (programId.equals(TOKEN_2022_PROGRAM_ID)) {
+        return {
+          value: [
+            {
+              pubkey: Keypair.generate().publicKey,
+              account: { data: makeRawSplAccount(mint2022, walletKey, 999_000n) },
+            },
+          ],
+        };
+      }
+      return { value: [] };
+    },
+    async getMultipleAccountsInfo(keys) {
+      return keys.map((k) => snsMap.get(k.toBase58()) ?? null);
+    },
+    async getProgramAccounts(pid, { filters }) {
+      if (pid.equals(ESCROW_PID)) {
+        assert.equal(filters[0].memcmp.bytes, base58Encode(STREAM_DISCRIMINATOR));
+        if (filters[1].memcmp.offset === STREAM_OFFSET_SENDER) {
+          return [{ pubkey: Keypair.generate().publicKey, account: { data: outgoingStreamData } }];
+        }
+        if (filters[1].memcmp.offset === STREAM_OFFSET_RECIPIENT) {
+          return [{ pubkey: Keypair.generate().publicKey, account: { data: incomingStreamData } }];
+        }
+      }
+      if (pid.equals(SQUADS_PID)) {
+        return [
+          { pubkey: msPda, account: { data: msData } },
+          { pubkey: otherMsPda, account: { data: otherMsData } },
+        ];
+      }
+      return [];
+    },
+  };
+
+  const p = await getUnifiedPqPortfolio(mockRpc, wallet.address, {
+    namesProgramId: NAMES_PID.toBase58(),
+    escrowProgramId: ESCROW_PID.toBase58(),
+    squadsProgramId: SQUADS_PID.toBase58(),
+    ammProgramId: AMM_PID.toBase58(),
+  });
+
+  // Must serialize cleanly (no raw BigInts)
+  assert.doesNotThrow(() => JSON.stringify(p));
+
+  assert.equal(p.address, wallet.address);
+  assert.equal(p.nativeBalance.symbol, "PQSOL");
+  assert.equal(p.nativeBalance.lamports, "12500000000");
+  assert.equal(p.nativeBalance.pqsol, 12.5);
+  assert.equal(p.tokenCount, 2);
+  assert.equal(p.tokens[0].program, "spl-token");
+  assert.equal(p.tokens[0].uiAmountString, "42");
+  assert.equal(p.tokens[1].program, "token-2022");
+  assert.equal(p.tokens[1].amount, "999000");
+  assert.equal(p.sns.primaryHandle, "nyx.pq");
+  assert.equal(p.sns.profile.records.X, "@nyx_pq");
+  assert.equal(p.sns.profile.records.Bio, "Post-quantum builder");
+  assert.equal(p.streams.senderCount, 1);
+  assert.equal(p.streams.recipientCount, 1);
+  assert.equal(p.streams.activeCount, 2);
+  assert.ok(BigInt(p.streams.totalWithdrawableLamports) >= 800_000_000n);
+  assert.equal(p.squads.membershipCount, 1);
+  assert.equal(p.squads.multisigs[0].multisig, msPda.toBase58());
+  assert.equal(p.squads.multisigs[0].threshold, 2);
+  assert.equal(p.creatorFees.creatorVaultPda, creatorVault.toBase58());
+  assert.equal(p.creatorFees.accruedLamports, "3200000000");
+  assert.equal(p.creatorFees.accruedPqsol, 3.2);
+});
+
+test("getUnifiedPqPortfolio tolerates missing/failing optional programs gracefully", async () => {
+  const wallet = Keypair.generate().publicKey.toBase58();
+  const flakyRpc = {
+    async getBalance() {
+      return 5_000_000_000;
+    },
+    async getTokenAccountsByOwner() {
+      throw new Error("token index unavailable");
+    },
+    async getMultipleAccountsInfo() {
+      throw new Error("names program not deployed");
+    },
+    async getProgramAccounts() {
+      throw new Error("getProgramAccounts disabled on Agave 5");
+    },
+  };
+
+  const p = await getUnifiedPqPortfolio(flakyRpc, wallet, {
+    namesProgramId: NAMES_PID.toBase58(),
+    escrowProgramId: ESCROW_PID.toBase58(),
+    squadsProgramId: SQUADS_PID.toBase58(),
+    ammProgramId: "",
+  });
+
+  assert.equal(p.nativeBalance.lamports, "5000000000");
+  assert.equal(p.tokenCount, 0);
+  assert.equal(p.sns.primaryHandle, null);
+  assert.equal(p.streams.activeCount, 0);
+  assert.equal(p.squads.membershipCount, 0);
+  assert.equal(p.creatorFees.configured, false);
+  assert.equal(p.creatorFees.accruedLamports, "0");
+});
+
+test("Express router serves /api/wallet/portfolio/:address and /api/wallet/hd-spec", async () => {
+  const wallet = deriveHdMlDsa44Account(Buffer.alloc(32, 0xaa), 2).address;
+  const mockRpc = {
+    async getBalance() {
+      return 9_000_000_000;
+    },
+    async getTokenAccountsByOwner() {
+      return { value: [] };
+    },
+  };
+
+  const srv = await startServer(
+    createPqWalletRouter({
+      rpc: mockRpc,
+      programIds: {
+        namesProgramId: "",
+        escrowProgramId: "",
+        squadsProgramId: "",
+        ammProgramId: "",
+      },
+    }),
+  );
+  try {
+    const portRes = await fetch(`${srv.url}/api/wallet/portfolio/${wallet}`);
+    assert.equal(portRes.status, 200);
+    const portJson = await portRes.json();
+    assert.equal(portJson.address, wallet);
+    assert.equal(portJson.nativeBalance.pqsol, 9);
+
+    assert.equal((await fetch(`${srv.url}/api/wallet/portfolio/bad-address`)).status, 400);
+
+    const specRes = await fetch(`${srv.url}/api/wallet/hd-spec`);
+    assert.equal(specRes.status, 200);
+    const specJson = await specRes.json();
+    assert.equal(specJson.pathTemplate, "m/759'/501'/{accountIndex}'");
+    assert.equal(specJson.domainSeparator, "pqsol-hd-mldsa44-v1");
+    assert.equal(specJson.keySizes.publicKeyBytes, 1312);
+    assert.equal(specJson.keySizes.typedSignatureBytes, 3734);
+    assert.equal(specJson.migrationCompanion.scheme, "ed25519");
+    assert.equal(specJson.migrationCompanion.pathTemplate, "m/44'/501'/{accountIndex}'/0'");
+  } finally {
+    await srv.close();
+  }
+});

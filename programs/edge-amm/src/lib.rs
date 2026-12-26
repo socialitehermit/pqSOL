@@ -16,6 +16,18 @@
 //!                         burn_share_bps:u16, graduation_edge:u64,
 //!                         virtual_edge:u64, paused:u8]
 //!   6 RotateAuthority    [6, new_authority:32]
+//!   7 CreateMarketPq     [7, salt:u64, name_len:u8, name, symbol_len:u8,
+//!                         symbol, uri_len:u8, uri, initial_buy_edge:u64,
+//!                         min_tokens_out:u64, creator_fee_bps:u16]
+//!   8 CollectCreatorFee  [8]
+//!   9 CreateAmmPool      [9, pool_index:u16, base_amount_in:u64,
+//!                         quote_edge_in:u64, lp_fee_bps:u16]
+//!  10 DepositLiquidity   [10, lp_tokens_out:u64, max_base_in:u64,
+//!                         max_quote_edge_in:u64]
+//!  11 WithdrawLiquidity  [11, lp_tokens_in:u64, min_base_out:u64,
+//!                         min_quote_edge_out:u64]
+//!  12 MultiHopSwap       [12, amount_in:u64, min_amount_out:u64]
+//!  13 AmmSwap            [13, is_buy:u8, amount_in:u64, min_out:u64]
 //!
 //! `BurnSink` has no withdraw path anywhere in this program: burned lamports are
 //! permanently locked. `Treasury` is withdrawable only by `config.authority`.
@@ -53,15 +65,23 @@ pub mod math;
 pub mod state;
 
 use math::{
-    active_reserves, advance_graduation, apply_buy, apply_config_launch, apply_config_trade,
-    apply_sell, buy_quote, ensure_min_output, sell_quote, split_share, BuyQuote, SellQuote,
+    active_reserves, advance_graduation, amm_buy_quote, amm_deposit_quote, amm_sell_quote,
+    amm_withdraw_quote, apply_buy, apply_config_launch, apply_config_trade, apply_sell,
+    buy_quote, ensure_min_output, initial_lp_tokens, sell_quote, split_creator_fee, split_share,
+    BuyQuote, SellQuote,
 };
 use state::{
-    burn_sink_pda, config_pda, edge_vault_pda, pool_pda, token_vault_pda, treasury_pda,
-    MarketConfig, Pool, CONFIG_SEED, CONFIG_SIZE, EDGE_VAULT_SEED,
-    INITIAL_REAL_TOKEN_RESERVES, INITIAL_VIRTUAL_TOKEN_RESERVES, MAX_BURN_SHARE_BPS, MAX_NAME_LEN,
-    MAX_SYMBOL_LEN, MAX_TRADE_FEE_BPS, MAX_URI_LEN, POOL_SEED, POOL_SIZE, TOKEN_DECIMALS,
-    TOKEN_VAULT_SEED, TOTAL_SUPPLY, TREASURY_SEED,
+    amm_edge_vault_pda, amm_pool_pda, amm_token_vault_pda, burn_sink_pda, config_pda,
+    creator_fee_pda, creator_vault_pda, edge_vault_pda, lp_mint_pda, pool_pda, pq_creator_tok_pda,
+    pq_mint_pda, token_vault_pda, treasury_pda, AmmPool, CreatorFeeConfig, MarketConfig, Pool,
+    AMM_LP_DECIMALS, AMM_POOL_DISCRIMINATOR, AMM_POOL_SIZE, CONFIG_SEED, CONFIG_SIZE,
+    CREATOR_FEE_SIZE, CREATOR_VAULT_SEED, EDGE_VAULT_SEED, INITIAL_REAL_TOKEN_RESERVES,
+    INITIAL_VIRTUAL_TOKEN_RESERVES, MAX_BURN_SHARE_BPS, MAX_CREATOR_FEE_BPS, MAX_LP_FEE_BPS,
+    MAX_NAME_LEN, MAX_SYMBOL_LEN, MAX_TRADE_FEE_BPS, MAX_URI_LEN, POOL_DISCRIMINATOR, POOL_SEED,
+    POOL_SIZE, PQ_AMM_EDGE_VAULT_SEED, PQ_AMM_POOL_SEED, PQ_AMM_TOKEN_VAULT_SEED,
+    PQ_CREATOR_FEE_SEED, PQ_CREATOR_TOK_SEED, PQ_LP_MINT_SEED, PQ_MINT_SEED,
+    PUMPSWAP_DEFAULT_PROTOCOL_FEE_BPS, TOKEN_DECIMALS, TOKEN_VAULT_SEED, TOTAL_SUPPLY,
+    TREASURY_SEED,
 };
 
 pub const TAG_INIT_MARKET_CONFIG: u8 = 0;
@@ -71,6 +91,13 @@ pub const TAG_SELL: u8 = 3;
 pub const TAG_WITHDRAW_TREASURY: u8 = 4;
 pub const TAG_UPDATE_MARKET_CONFIG: u8 = 5;
 pub const TAG_ROTATE_AUTHORITY: u8 = 6;
+pub const TAG_CREATE_MARKET_PQ: u8 = 7;
+pub const TAG_COLLECT_CREATOR_FEE: u8 = 8;
+pub const TAG_CREATE_AMM_POOL: u8 = 9;
+pub const TAG_DEPOSIT_LIQUIDITY: u8 = 10;
+pub const TAG_WITHDRAW_LIQUIDITY: u8 = 11;
+pub const TAG_MULTI_HOP_SWAP: u8 = 12;
+pub const TAG_AMM_SWAP: u8 = 13;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -94,6 +121,11 @@ pub enum EdgeAmmError {
     InvalidMetadata = 6116,
     InvalidTokenProgram = 6117,
     InvalidVault = 6118,
+    PoolLocked = 6119,
+    InsufficientLiquidity = 6120,
+    SameMintRoute = 6121,
+    CreatorFeeExceeded = 6122,
+    BadCreatorFeeConfig = 6123,
 }
 
 impl From<EdgeAmmError> for ProgramError {
@@ -120,6 +152,13 @@ pub fn process_instruction(
         TAG_WITHDRAW_TREASURY => withdraw_treasury(program_id, accounts, rest),
         TAG_UPDATE_MARKET_CONFIG => update_market_config(program_id, accounts, rest),
         TAG_ROTATE_AUTHORITY => rotate_authority(program_id, accounts, rest),
+        TAG_CREATE_MARKET_PQ => create_market_pq(program_id, accounts, rest),
+        TAG_COLLECT_CREATOR_FEE => collect_creator_fee(program_id, accounts, rest),
+        TAG_CREATE_AMM_POOL => create_amm_pool(program_id, accounts, rest),
+        TAG_DEPOSIT_LIQUIDITY => deposit_liquidity(program_id, accounts, rest),
+        TAG_WITHDRAW_LIQUIDITY => withdraw_liquidity(program_id, accounts, rest),
+        TAG_MULTI_HOP_SWAP => multi_hop_swap(program_id, accounts, rest),
+        TAG_AMM_SWAP => amm_swap(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -277,6 +316,167 @@ pub fn parse_withdraw_treasury(d: &[u8]) -> Result<u64, ProgramError> {
         return Err(EdgeAmmError::InvalidInstruction.into());
     }
     Ok(u64::from_le_bytes(d[0..8].try_into().unwrap()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateMarketPqArgs {
+    pub salt: u64,
+    pub name: Vec<u8>,
+    pub symbol: Vec<u8>,
+    pub uri: Vec<u8>,
+    pub initial_buy_edge_lamports: u64,
+    pub min_tokens_out: u64,
+    pub creator_fee_bps: u16,
+}
+
+pub fn parse_create_market_pq(d: &[u8]) -> Result<CreateMarketPqArgs, ProgramError> {
+    if d.len() < 8 {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    let salt = u64::from_le_bytes(d[0..8].try_into().unwrap());
+    let mut cursor = 8usize;
+    let name = parse_len_prefixed_utf8(d, &mut cursor, MAX_NAME_LEN)?;
+    let symbol = parse_len_prefixed_utf8(d, &mut cursor, MAX_SYMBOL_LEN)?;
+    let uri = parse_len_prefixed_utf8(d, &mut cursor, MAX_URI_LEN)?;
+    if d.len() != cursor + 18 {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    let initial_buy_edge_lamports = u64::from_le_bytes(d[cursor..cursor + 8].try_into().unwrap());
+    let min_tokens_out = u64::from_le_bytes(d[cursor + 8..cursor + 16].try_into().unwrap());
+    let creator_fee_bps = u16::from_le_bytes(d[cursor + 16..cursor + 18].try_into().unwrap());
+    if creator_fee_bps > MAX_CREATOR_FEE_BPS {
+        return Err(EdgeAmmError::CreatorFeeExceeded.into());
+    }
+    Ok(CreateMarketPqArgs {
+        salt,
+        name,
+        symbol,
+        uri,
+        initial_buy_edge_lamports,
+        min_tokens_out,
+        creator_fee_bps,
+    })
+}
+
+pub fn parse_collect_creator_fee(d: &[u8]) -> Result<(), ProgramError> {
+    if !d.is_empty() {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreateAmmPoolArgs {
+    pub pool_index: u16,
+    pub base_amount_in: u64,
+    pub quote_edge_in: u64,
+    pub lp_fee_bps: u16,
+}
+
+pub fn parse_create_amm_pool(d: &[u8]) -> Result<CreateAmmPoolArgs, ProgramError> {
+    if d.len() != 20 {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    let pool_index = u16::from_le_bytes(d[0..2].try_into().unwrap());
+    let base_amount_in = u64::from_le_bytes(d[2..10].try_into().unwrap());
+    let quote_edge_in = u64::from_le_bytes(d[10..18].try_into().unwrap());
+    let lp_fee_bps = u16::from_le_bytes(d[18..20].try_into().unwrap());
+    if lp_fee_bps > MAX_LP_FEE_BPS {
+        return Err(EdgeAmmError::InvalidConfig.into());
+    }
+    if base_amount_in == 0 || quote_edge_in == 0 {
+        return Err(EdgeAmmError::InvalidAmount.into());
+    }
+    Ok(CreateAmmPoolArgs {
+        pool_index,
+        base_amount_in,
+        quote_edge_in,
+        lp_fee_bps,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DepositLiquidityArgs {
+    pub lp_tokens_out: u64,
+    pub max_base_in: u64,
+    pub max_quote_edge_in: u64,
+}
+
+pub fn parse_deposit_liquidity(d: &[u8]) -> Result<DepositLiquidityArgs, ProgramError> {
+    if d.len() != 24 {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    Ok(DepositLiquidityArgs {
+        lp_tokens_out: u64::from_le_bytes(d[0..8].try_into().unwrap()),
+        max_base_in: u64::from_le_bytes(d[8..16].try_into().unwrap()),
+        max_quote_edge_in: u64::from_le_bytes(d[16..24].try_into().unwrap()),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WithdrawLiquidityArgs {
+    pub lp_tokens_in: u64,
+    pub min_base_out: u64,
+    pub min_quote_edge_out: u64,
+}
+
+pub fn parse_withdraw_liquidity(d: &[u8]) -> Result<WithdrawLiquidityArgs, ProgramError> {
+    if d.len() != 24 {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    Ok(WithdrawLiquidityArgs {
+        lp_tokens_in: u64::from_le_bytes(d[0..8].try_into().unwrap()),
+        min_base_out: u64::from_le_bytes(d[8..16].try_into().unwrap()),
+        min_quote_edge_out: u64::from_le_bytes(d[16..24].try_into().unwrap()),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MultiHopSwapArgs {
+    pub amount_in: u64,
+    pub min_amount_out: u64,
+}
+
+pub fn parse_multi_hop_swap(d: &[u8]) -> Result<MultiHopSwapArgs, ProgramError> {
+    if d.len() != 16 {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    let amount_in = u64::from_le_bytes(d[0..8].try_into().unwrap());
+    let min_amount_out = u64::from_le_bytes(d[8..16].try_into().unwrap());
+    if amount_in == 0 || min_amount_out == 0 {
+        return Err(EdgeAmmError::InvalidAmount.into());
+    }
+    Ok(MultiHopSwapArgs {
+        amount_in,
+        min_amount_out,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AmmSwapArgs {
+    pub is_buy: bool,
+    pub amount_in: u64,
+    pub min_out: u64,
+}
+
+pub fn parse_amm_swap(d: &[u8]) -> Result<AmmSwapArgs, ProgramError> {
+    if d.len() != 17 {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    let dir = d[0];
+    if dir > 1 {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+    let amount_in = u64::from_le_bytes(d[1..9].try_into().unwrap());
+    let min_out = u64::from_le_bytes(d[9..17].try_into().unwrap());
+    if amount_in == 0 {
+        return Err(EdgeAmmError::InvalidAmount.into());
+    }
+    Ok(AmmSwapArgs {
+        is_buy: dir == 1,
+        amount_in,
+        min_out,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -468,6 +668,121 @@ fn create_account_signed<'a>(
         &[payer.clone(), target.clone(), system_program_ai.clone()],
         &[signer_seeds],
     )
+}
+
+/// Dust-safe PDA creation: top up any pre-funded dust lamports to rent-exempt
+/// minimum, then `allocate` and `assign` via `invoke_signed`. Tolerates a third
+/// party pre-funding a PDA with 1 lamport.
+fn create_program_account_signed<'a>(
+    payer: &AccountInfo<'a>,
+    target: &AccountInfo<'a>,
+    system_program_ai: &AccountInfo<'a>,
+    owner: &Pubkey,
+    space: usize,
+    signer_seeds: &[&[u8]],
+) -> ProgramResult {
+    require_system_program(system_program_ai)?;
+    if target.owner != &system_program::ID || !target.data_is_empty() {
+        return Err(EdgeAmmError::AlreadyInitialized.into());
+    }
+    let rent_min = Rent::get()?.minimum_balance(space);
+    let current = target.lamports();
+    if current < rent_min {
+        system_transfer(payer, target, system_program_ai, rent_min - current, None)?;
+    }
+    let allocate_ix = system_instruction::allocate(target.key, space as u64);
+    invoke_signed(
+        &allocate_ix,
+        &[target.clone(), system_program_ai.clone()],
+        &[signer_seeds],
+    )?;
+    let assign_ix = system_instruction::assign(target.key, owner);
+    invoke_signed(
+        &assign_ix,
+        &[target.clone(), system_program_ai.clone()],
+        &[signer_seeds],
+    )
+}
+
+fn load_optional_creator_fee<'a, 'info>(
+    program_id: &Pubkey,
+    accounts: &'a [AccountInfo<'info>],
+    start_idx: usize,
+    pool_ai: &AccountInfo<'info>,
+    pool_creator: &Pubkey,
+) -> Result<Option<(&'a AccountInfo<'info>, &'a AccountInfo<'info>, CreatorFeeConfig)>, ProgramError>
+{
+    if accounts.len() <= start_idx {
+        return Ok(None);
+    }
+    let cf_ai = account(accounts, start_idx)?;
+    let cv_ai = account(accounts, start_idx + 1)?;
+    let (expected_cf, cf_bump) = creator_fee_pda(program_id, pool_ai.key);
+    if cf_ai.key != &expected_cf || cf_ai.owner != program_id {
+        return Err(EdgeAmmError::BadCreatorFeeConfig.into());
+    }
+    let cf = CreatorFeeConfig::unpack(&cf_ai.data.borrow())
+        .map_err(|_| EdgeAmmError::BadCreatorFeeConfig)?;
+    if cf.bump != cf_bump || cf.creator != *pool_creator || cf.creator_fee_bps > MAX_CREATOR_FEE_BPS {
+        return Err(EdgeAmmError::BadCreatorFeeConfig.into());
+    }
+    let (expected_cv, cv_bump) = creator_vault_pda(program_id, &cf.creator);
+    if cv_ai.key != &expected_cv
+        || cf.vault_bump != cv_bump
+        || cv_ai.owner != &system_program::ID
+        || !cv_ai.data_is_empty()
+    {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    Ok(Some((cf_ai, cv_ai, cf)))
+}
+
+fn load_amm_pool(
+    program_id: &Pubkey,
+    pool_ai: &AccountInfo,
+    mint: &Pubkey,
+) -> Result<AmmPool, ProgramError> {
+    if pool_ai.owner != program_id {
+        return Err(EdgeAmmError::BadPool.into());
+    }
+    let pool = AmmPool::unpack(&pool_ai.data.borrow())?;
+    let (expected, bump) = amm_pool_pda(program_id, mint, pool.pool_index);
+    if pool_ai.key != &expected || pool.pool_bump != bump || pool.mint != *mint {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    Ok(pool)
+}
+
+fn write_amm_pool(pool_ai: &AccountInfo, pool: &AmmPool) -> ProgramResult {
+    pool.pack(&mut pool_ai.data.borrow_mut())
+}
+
+fn validate_amm_vaults(
+    program_id: &Pubkey,
+    pool_ai: &AccountInfo,
+    pool: &AmmPool,
+    edge_vault_ai: &AccountInfo,
+    token_vault_ai: &AccountInfo,
+) -> ProgramResult {
+    let (expected_edge, edge_bump) = amm_edge_vault_pda(program_id, pool_ai.key);
+    if edge_vault_ai.key != &expected_edge
+        || pool.edge_vault != *edge_vault_ai.key
+        || pool.edge_vault_bump != edge_bump
+    {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    if edge_vault_ai.owner != &system_program::ID || !edge_vault_ai.data_is_empty() {
+        return Err(EdgeAmmError::InvalidVault.into());
+    }
+    let (expected_token, token_bump) = amm_token_vault_pda(program_id, pool_ai.key);
+    if token_vault_ai.key != &expected_token
+        || pool.token_vault != *token_vault_ai.key
+        || pool.token_vault_bump != token_bump
+    {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    check_token_account(token_vault_ai, &pool.mint, pool_ai.key)?;
+    Ok(())
 }
 
 fn system_transfer<'a>(
@@ -1114,23 +1429,85 @@ fn buy(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramRes
         return Err(EdgeAmmError::BadTokenAccount.into());
     }
 
-    let (quote, graduated_now) = execute_buy_inner(
-        &mint_key,
-        pool.pool_bump,
-        buyer,
-        pool_ai,
-        &mut config,
-        burn_sink_ai,
-        treasury_ai,
-        edge_vault_ai,
-        token_vault_ai,
-        buyer_token_ai,
-        token_program_ai,
-        system_program_ai,
-        &mut pool,
-        args.edge_in_lamports,
-        args.min_tokens_out,
-    )?;
+    let (quote, graduated_now) =
+        if let Some((cf_ai, cv_ai, mut cf)) =
+            load_optional_creator_fee(program_id, accounts, 11, pool_ai, &pool.creator)?
+        {
+            let active_creator_bps = if pool.graduated == 0 {
+                cf.creator_fee_bps
+            } else {
+                0
+            };
+            let (e_res, t_res) = active_reserves(&pool);
+            let q = buy_quote(
+                args.edge_in_lamports,
+                config.trade_fee_bps,
+                config.burn_share_bps,
+                e_res,
+                t_res,
+                pool.real_token_reserves,
+            )?;
+            ensure_min_output(q.tokens_out, args.min_tokens_out)?;
+            let split = split_creator_fee(
+                args.edge_in_lamports,
+                config.trade_fee_bps,
+                config.burn_share_bps,
+                active_creator_bps,
+            )?;
+            system_transfer(buyer, cv_ai, system_program_ai, split.creator_fee, None)?;
+            system_transfer(buyer, burn_sink_ai, system_program_ai, split.burn_fee, None)?;
+            system_transfer(buyer, treasury_ai, system_program_ai, split.treasury_fee, None)?;
+            system_transfer(buyer, edge_vault_ai, system_program_ai, q.net_edge, None)?;
+            let mint_bytes = mint_key.to_bytes();
+            let pool_seeds: &[&[u8]] = &[POOL_SEED, &mint_bytes, &[pool.pool_bump]];
+            spl_transfer(
+                token_vault_ai,
+                buyer_token_ai,
+                pool_ai,
+                token_program_ai,
+                q.tokens_out,
+                Some(pool_seeds),
+            )?;
+            apply_buy(&mut pool, q.net_edge, q.tokens_out, args.edge_in_lamports)?;
+            apply_config_trade(&mut config, args.edge_in_lamports, split.fee, split.burn_fee)?;
+            if split.creator_fee > 0 {
+                cf.accrued_lamports = cf
+                    .accrued_lamports
+                    .checked_add(split.creator_fee)
+                    .ok_or(EdgeAmmError::MathOverflow)?;
+                cf.pack(&mut cf_ai.data.borrow_mut())?;
+            }
+            let slot = Clock::get()?.slot;
+            let did_grad = advance_graduation(&mut pool, config.graduation_edge_lamports, slot);
+            (
+                BuyQuote {
+                    fee: split.fee,
+                    burn_fee: split.burn_fee,
+                    treasury_fee: split.treasury_fee,
+                    net_edge: q.net_edge,
+                    tokens_out: q.tokens_out,
+                },
+                did_grad,
+            )
+        } else {
+            execute_buy_inner(
+                &mint_key,
+                pool.pool_bump,
+                buyer,
+                pool_ai,
+                &mut config,
+                burn_sink_ai,
+                treasury_ai,
+                edge_vault_ai,
+                token_vault_ai,
+                buyer_token_ai,
+                token_program_ai,
+                system_program_ai,
+                &mut pool,
+                args.edge_in_lamports,
+                args.min_tokens_out,
+            )?
+        };
 
     write_pool(pool_ai, &pool)?;
     write_config(config_ai, &config)?;
@@ -1200,22 +1577,105 @@ fn sell(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramRe
     }
 
     let edge_vault_bump = pool.edge_vault_bump;
-    let quote = execute_sell_inner(
-        &mint_key,
-        edge_vault_bump,
-        seller,
-        &mut config,
-        burn_sink_ai,
-        treasury_ai,
-        edge_vault_ai,
-        token_vault_ai,
-        seller_token_ai,
-        token_program_ai,
-        system_program_ai,
-        &mut pool,
-        args.tokens_in,
-        args.min_edge_out_lamports,
-    )?;
+    let quote = if let Some((cf_ai, cv_ai, mut cf)) =
+        load_optional_creator_fee(program_id, accounts, 11, pool_ai, &pool.creator)?
+    {
+        let active_creator_bps = if pool.graduated == 0 {
+            cf.creator_fee_bps
+        } else {
+            0
+        };
+        let (e_res, t_res) = active_reserves(&pool);
+        let q = sell_quote(
+            args.tokens_in,
+            config.trade_fee_bps,
+            config.burn_share_bps,
+            e_res,
+            t_res,
+            pool.real_edge_reserves,
+        )?;
+        ensure_min_output(q.net_edge_out, args.min_edge_out_lamports)?;
+        if edge_vault_ai.lamports() < q.gross_edge_out {
+            return Err(EdgeAmmError::InsufficientVault.into());
+        }
+        let split = split_creator_fee(
+            q.gross_edge_out,
+            config.trade_fee_bps,
+            config.burn_share_bps,
+            active_creator_bps,
+        )?;
+        spl_transfer(
+            seller_token_ai,
+            token_vault_ai,
+            seller,
+            token_program_ai,
+            args.tokens_in,
+            None,
+        )?;
+        let mint_bytes = mint_key.to_bytes();
+        let edge_seeds: &[&[u8]] = &[EDGE_VAULT_SEED, &mint_bytes, &[edge_vault_bump]];
+        system_transfer(
+            edge_vault_ai,
+            cv_ai,
+            system_program_ai,
+            split.creator_fee,
+            Some(edge_seeds),
+        )?;
+        system_transfer(
+            edge_vault_ai,
+            burn_sink_ai,
+            system_program_ai,
+            split.burn_fee,
+            Some(edge_seeds),
+        )?;
+        system_transfer(
+            edge_vault_ai,
+            treasury_ai,
+            system_program_ai,
+            split.treasury_fee,
+            Some(edge_seeds),
+        )?;
+        system_transfer(
+            edge_vault_ai,
+            seller,
+            system_program_ai,
+            q.net_edge_out,
+            Some(edge_seeds),
+        )?;
+        apply_sell(&mut pool, q.gross_edge_out, args.tokens_in)?;
+        apply_config_trade(&mut config, q.gross_edge_out, split.fee, split.burn_fee)?;
+        if split.creator_fee > 0 {
+            cf.accrued_lamports = cf
+                .accrued_lamports
+                .checked_add(split.creator_fee)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            cf.pack(&mut cf_ai.data.borrow_mut())?;
+        }
+        SellQuote {
+            gross_edge_out: q.gross_edge_out,
+            fee: split.fee,
+            burn_fee: split.burn_fee,
+            treasury_fee: split.treasury_fee,
+            net_edge_out: q.net_edge_out,
+        }
+    } else {
+        execute_sell_inner(
+            &mint_key,
+            edge_vault_bump,
+            seller,
+            &mut config,
+            burn_sink_ai,
+            treasury_ai,
+            edge_vault_ai,
+            token_vault_ai,
+            seller_token_ai,
+            token_program_ai,
+            system_program_ai,
+            &mut pool,
+            args.tokens_in,
+            args.min_edge_out_lamports,
+        )?
+    };
 
     write_pool(pool_ai, &pool)?;
     write_config(config_ai, &config)?;
@@ -1349,6 +1809,1460 @@ fn rotate_authority(
         old_authority,
         config.authority
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 7 - CreateMarketPq (1-signer ML-DSA-44 Pump.fun launch + optional dev buy)
+// ---------------------------------------------------------------------------
+
+#[inline(never)]
+fn create_market_pq(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_create_market_pq(rest)?;
+
+    let creator = account(accounts, 0)?;
+    let config_ai = account(accounts, 1)?;
+    let burn_sink_ai = account(accounts, 2)?;
+    let treasury_ai = account(accounts, 3)?;
+    let mint_ai = account(accounts, 4)?;
+    let pool_ai = account(accounts, 5)?;
+    let edge_vault_ai = account(accounts, 6)?;
+    let token_vault_ai = account(accounts, 7)?;
+    let creator_tok_ai = account(accounts, 8)?;
+    let token_program_ai = account(accounts, 9)?;
+    let system_program_ai = account(accounts, 10)?;
+    let rent_ai = account(accounts, 11)?;
+
+    // Single-signer PQ launch: only `creator` signs (off-curve ML-DSA-44 safe).
+    if !creator.is_signer {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+    check_token_program(token_program_ai)?;
+    require_system_program(system_program_ai)?;
+    if !Rent::check_id(rent_ai.key) {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+
+    let mut config = load_config(program_id, config_ai)?;
+    ensure_not_paused(&config)?;
+    check_burn_treasury(program_id, &config, burn_sink_ai, treasury_ai)?;
+
+    // Derive mint PDA ["pq-mint", creator, salt_le] — eliminates mint signer.
+    let salt_le = args.salt.to_le_bytes();
+    let (expected_mint, mint_bump) = pq_mint_pda(program_id, creator.key, args.salt);
+    if mint_ai.key != &expected_mint {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    let mint_key = expected_mint;
+    let mint_bytes = mint_key.to_bytes();
+
+    let (expected_pool, pool_bump) = pool_pda(program_id, &mint_key);
+    if pool_ai.key != &expected_pool {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    let (expected_edge_vault, edge_vault_bump) = edge_vault_pda(program_id, &mint_key);
+    if edge_vault_ai.key != &expected_edge_vault {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    if edge_vault_ai.owner != &system_program::ID || !edge_vault_ai.data_is_empty() {
+        return Err(EdgeAmmError::InvalidVault.into());
+    }
+    let (expected_token_vault, token_vault_bump) = token_vault_pda(program_id, &mint_key);
+    if token_vault_ai.key != &expected_token_vault {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+
+    // Validate optional CreatorFeeConfig PDA when creator_fee_bps > 0.
+    let creator_fee_opt = if args.creator_fee_bps > 0 {
+        let cf_ai = account(accounts, 12)?;
+        let (expected_cf, cf_bump) = creator_fee_pda(program_id, pool_ai.key);
+        if cf_ai.key != &expected_cf {
+            return Err(EdgeAmmError::BadPda.into());
+        }
+        let (expected_cv, cv_bump) = creator_vault_pda(program_id, creator.key);
+        let cv_opt = if args.initial_buy_edge_lamports > 0 {
+            let cv_ai = account(accounts, 13)?;
+            if cv_ai.key != &expected_cv
+                || cv_ai.owner != &system_program::ID
+                || !cv_ai.data_is_empty()
+            {
+                return Err(EdgeAmmError::BadPda.into());
+            }
+            Some(cv_ai)
+        } else {
+            None
+        };
+        Some((cf_ai, cf_bump, cv_opt, cv_bump))
+    } else {
+        None
+    };
+
+    // Dust-safe creation of Pool PDA, Mint PDA, and TokenVault PDA.
+    let pool_seeds: &[&[u8]] = &[POOL_SEED, &mint_bytes, &[pool_bump]];
+    create_program_account_signed(
+        creator,
+        pool_ai,
+        system_program_ai,
+        program_id,
+        POOL_SIZE,
+        pool_seeds,
+    )?;
+
+    let mint_seeds: &[&[u8]] = &[PQ_MINT_SEED, creator.key.as_ref(), &salt_le, &[mint_bump]];
+    create_program_account_signed(
+        creator,
+        mint_ai,
+        system_program_ai,
+        token_program_ai.key,
+        Mint::LEN,
+        mint_seeds,
+    )?;
+    let init_mint_ix = token_ix::initialize_mint(
+        token_program_ai.key,
+        mint_ai.key,
+        pool_ai.key,
+        None,
+        TOKEN_DECIMALS,
+    )?;
+    invoke(
+        &init_mint_ix,
+        &[mint_ai.clone(), rent_ai.clone(), token_program_ai.clone()],
+    )?;
+
+    let tv_seeds: &[&[u8]] = &[TOKEN_VAULT_SEED, &mint_bytes, &[token_vault_bump]];
+    create_program_account_signed(
+        creator,
+        token_vault_ai,
+        system_program_ai,
+        token_program_ai.key,
+        TokenAccount::LEN,
+        tv_seeds,
+    )?;
+    let init_tv_ix = token_ix::initialize_account(
+        token_program_ai.key,
+        token_vault_ai.key,
+        mint_ai.key,
+        pool_ai.key,
+    )?;
+    invoke(
+        &init_tv_ix,
+        &[
+            token_vault_ai.clone(),
+            mint_ai.clone(),
+            pool_ai.clone(),
+            rent_ai.clone(),
+            token_program_ai.clone(),
+        ],
+    )?;
+
+    // Mint fixed 1B supply (6 decimals) into TokenVault, then revoke mint authority.
+    let mint_to_ix = token_ix::mint_to(
+        token_program_ai.key,
+        mint_ai.key,
+        token_vault_ai.key,
+        pool_ai.key,
+        &[],
+        TOTAL_SUPPLY,
+    )?;
+    invoke_signed(
+        &mint_to_ix,
+        &[
+            mint_ai.clone(),
+            token_vault_ai.clone(),
+            pool_ai.clone(),
+            token_program_ai.clone(),
+        ],
+        &[pool_seeds],
+    )?;
+    let revoke_ix = token_ix::set_authority(
+        token_program_ai.key,
+        mint_ai.key,
+        None,
+        token_ix::AuthorityType::MintTokens,
+        pool_ai.key,
+        &[],
+    )?;
+    invoke_signed(
+        &revoke_ix,
+        &[mint_ai.clone(), pool_ai.clone(), token_program_ai.clone()],
+        &[pool_seeds],
+    )?;
+
+    // Launch fee split: burn share -> BurnSink, remainder -> Treasury.
+    let (launch_burn, launch_treasury) =
+        split_share(config.launch_fee_lamports, config.burn_share_bps)?;
+    system_transfer(creator, burn_sink_ai, system_program_ai, launch_burn, None)?;
+    system_transfer(creator, treasury_ai, system_program_ai, launch_treasury, None)?;
+    let launch_fee = config.launch_fee_lamports;
+    apply_config_launch(&mut config, launch_fee, launch_burn)?;
+
+    let clock = Clock::get()?;
+    let mut name_arr = [0u8; 32];
+    name_arr[..args.name.len()].copy_from_slice(&args.name);
+    let mut symbol_arr = [0u8; 10];
+    symbol_arr[..args.symbol.len()].copy_from_slice(&args.symbol);
+    let mut uri_arr = [0u8; 128];
+    uri_arr[..args.uri.len()].copy_from_slice(&args.uri);
+
+    let mut pool = Box::new(Pool {
+        mint: mint_key,
+        creator: *creator.key,
+        token_vault: *token_vault_ai.key,
+        edge_vault: *edge_vault_ai.key,
+        virtual_edge_reserves: config.virtual_edge_lamports,
+        virtual_token_reserves: INITIAL_VIRTUAL_TOKEN_RESERVES,
+        real_edge_reserves: 0,
+        real_token_reserves: INITIAL_REAL_TOKEN_RESERVES,
+        total_supply: TOTAL_SUPPLY,
+        created_slot: clock.slot,
+        graduated_slot: 0,
+        volume_edge: 0,
+        trade_count: 0,
+        graduated: 0,
+        decimals: TOKEN_DECIMALS,
+        pool_bump,
+        edge_vault_bump,
+        token_vault_bump,
+        name_len: args.name.len() as u8,
+        name: name_arr,
+        symbol_len: args.symbol.len() as u8,
+        symbol: symbol_arr,
+        uri_len: args.uri.len() as u8,
+        uri: uri_arr,
+        pad: [0u8; 10],
+    });
+
+    // Optional CreatorFeeConfig PDA creation.
+    let mut cf_state = if let Some((cf_ai, cf_bump, _cv_opt, cv_bump)) = creator_fee_opt.as_ref() {
+        let cf_seeds: &[&[u8]] = &[PQ_CREATOR_FEE_SEED, pool_ai.key.as_ref(), &[*cf_bump]];
+        create_program_account_signed(
+            creator,
+            cf_ai,
+            system_program_ai,
+            program_id,
+            CREATOR_FEE_SIZE,
+            cf_seeds,
+        )?;
+        Some(CreatorFeeConfig {
+            creator: *creator.key,
+            creator_fee_bps: args.creator_fee_bps,
+            accrued_lamports: 0,
+            bump: *cf_bump,
+            vault_bump: *cv_bump,
+            reserved: [0u8; 12],
+        })
+    } else {
+        None
+    };
+
+    // Optional atomic dev buy into PDA token account ["pq-creator-tok", creator, mint].
+    let mut graduated_now = false;
+    if args.initial_buy_edge_lamports > 0 {
+        let (expected_ct, ct_bump) = pq_creator_tok_pda(program_id, creator.key, &mint_key);
+        if creator_tok_ai.key != &expected_ct {
+            return Err(EdgeAmmError::BadPda.into());
+        }
+        if creator_tok_ai.key == token_vault_ai.key {
+            return Err(EdgeAmmError::BadTokenAccount.into());
+        }
+        if creator_tok_ai.owner == &spl_token::ID {
+            check_token_account(creator_tok_ai, &mint_key, creator.key)?;
+        } else {
+            let ct_seeds: &[&[u8]] = &[
+                PQ_CREATOR_TOK_SEED,
+                creator.key.as_ref(),
+                &mint_bytes,
+                &[ct_bump],
+            ];
+            create_program_account_signed(
+                creator,
+                creator_tok_ai,
+                system_program_ai,
+                token_program_ai.key,
+                TokenAccount::LEN,
+                ct_seeds,
+            )?;
+            let init_ct_ix = token_ix::initialize_account(
+                token_program_ai.key,
+                creator_tok_ai.key,
+                mint_ai.key,
+                creator.key,
+            )?;
+            invoke(
+                &init_ct_ix,
+                &[
+                    creator_tok_ai.clone(),
+                    mint_ai.clone(),
+                    creator.clone(),
+                    rent_ai.clone(),
+                    token_program_ai.clone(),
+                ],
+            )?;
+        }
+
+        if let Some((_cf_ai, _cf_bump, Some(cv_ai), _cv_bump)) = creator_fee_opt.as_ref() {
+            let (e_res, t_res) = active_reserves(&pool);
+            let q = buy_quote(
+                args.initial_buy_edge_lamports,
+                config.trade_fee_bps,
+                config.burn_share_bps,
+                e_res,
+                t_res,
+                pool.real_token_reserves,
+            )?;
+            ensure_min_output(q.tokens_out, args.min_tokens_out)?;
+            let split = split_creator_fee(
+                args.initial_buy_edge_lamports,
+                config.trade_fee_bps,
+                config.burn_share_bps,
+                args.creator_fee_bps,
+            )?;
+            system_transfer(creator, cv_ai, system_program_ai, split.creator_fee, None)?;
+            system_transfer(creator, burn_sink_ai, system_program_ai, split.burn_fee, None)?;
+            system_transfer(creator, treasury_ai, system_program_ai, split.treasury_fee, None)?;
+            system_transfer(creator, edge_vault_ai, system_program_ai, q.net_edge, None)?;
+            spl_transfer(
+                token_vault_ai,
+                creator_tok_ai,
+                pool_ai,
+                token_program_ai,
+                q.tokens_out,
+                Some(pool_seeds),
+            )?;
+            apply_buy(&mut pool, q.net_edge, q.tokens_out, args.initial_buy_edge_lamports)?;
+            apply_config_trade(&mut config, args.initial_buy_edge_lamports, split.fee, split.burn_fee)?;
+            if let Some(ref mut cf) = cf_state {
+                cf.accrued_lamports = cf
+                    .accrued_lamports
+                    .checked_add(split.creator_fee)
+                    .ok_or(EdgeAmmError::MathOverflow)?;
+            }
+            graduated_now = advance_graduation(&mut pool, config.graduation_edge_lamports, clock.slot);
+        } else {
+            let (_q, did_grad) = execute_buy_inner(
+                &mint_key,
+                pool_bump,
+                creator,
+                pool_ai,
+                &mut config,
+                burn_sink_ai,
+                treasury_ai,
+                edge_vault_ai,
+                token_vault_ai,
+                creator_tok_ai,
+                token_program_ai,
+                system_program_ai,
+                &mut pool,
+                args.initial_buy_edge_lamports,
+                args.min_tokens_out,
+            )?;
+            graduated_now = did_grad;
+        }
+    }
+
+    if let (Some((cf_ai, _, _, _)), Some(cf)) = (creator_fee_opt.as_ref(), cf_state.as_ref()) {
+        cf.pack(&mut cf_ai.data.borrow_mut())?;
+        solana_program::msg!(
+            "EDGE_CREATOR_FEE_CONFIG:{}:{}:{}",
+            pool_ai.key,
+            creator.key,
+            args.creator_fee_bps
+        );
+    }
+
+    write_pool(pool_ai, &pool)?;
+    write_config(config_ai, &config)?;
+
+    let symbol = core::str::from_utf8(&args.symbol).unwrap_or("");
+    solana_program::msg!("EDGE_MARKET_CREATE:{}:{}:{}", mint_key, creator.key, symbol);
+    if graduated_now {
+        solana_program::msg!(
+            "EDGE_GRADUATE:{}:{}:{}",
+            mint_key,
+            pool.real_edge_reserves,
+            pool.real_token_reserves
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 8 - CollectCreatorFee (Pump.fun collect_creator_fee, off-curve ML-DSA-44 safe)
+// ---------------------------------------------------------------------------
+
+fn collect_creator_fee(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    parse_collect_creator_fee(rest)?;
+
+    let creator = account(accounts, 0)?;
+    let creator_vault_ai = account(accounts, 1)?;
+    let system_program_ai = account(accounts, 2)?;
+
+    if !creator.is_signer {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+    require_system_program(system_program_ai)?;
+
+    let (expected_cv, cv_bump) = creator_vault_pda(program_id, creator.key);
+    if creator_vault_ai.key != &expected_cv {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    if creator_vault_ai.owner != &system_program::ID || !creator_vault_ai.data_is_empty() {
+        return Err(EdgeAmmError::InvalidVault.into());
+    }
+    let lamports = creator_vault_ai.lamports();
+    if lamports == 0 {
+        return Err(EdgeAmmError::InsufficientVault.into());
+    }
+
+    let seeds: &[&[u8]] = &[CREATOR_VAULT_SEED, creator.key.as_ref(), &[cv_bump]];
+    system_transfer(creator_vault_ai, creator, system_program_ai, lamports, Some(seeds))?;
+
+    solana_program::msg!("EDGE_CREATOR_FEE_COLLECTED:{}:{}", creator.key, lamports);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 9 - CreateAmmPool (PumpSwap create_pool, 1 ML-DSA-44 signer)
+// ---------------------------------------------------------------------------
+
+#[inline(never)]
+fn create_amm_pool(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_create_amm_pool(rest)?;
+
+    let creator = account(accounts, 0)?;
+    let config_ai = account(accounts, 1)?;
+    let mint_ai = account(accounts, 2)?;
+    let amm_pool_ai = account(accounts, 3)?;
+    let lp_mint_ai = account(accounts, 4)?;
+    let amm_edge_vault_ai = account(accounts, 5)?;
+    let amm_token_vault_ai = account(accounts, 6)?;
+    let creator_base_tok_ai = account(accounts, 7)?;
+    let creator_lp_tok_ai = account(accounts, 8)?;
+    let token_program_ai = account(accounts, 9)?;
+    let system_program_ai = account(accounts, 10)?;
+    let rent_ai = account(accounts, 11)?;
+
+    if !creator.is_signer {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+    check_token_program(token_program_ai)?;
+    require_system_program(system_program_ai)?;
+    if !Rent::check_id(rent_ai.key) {
+        return Err(EdgeAmmError::InvalidInstruction.into());
+    }
+
+    let config = load_config(program_id, config_ai)?;
+    ensure_not_paused(&config)?;
+
+    if mint_ai.owner != &spl_token::ID {
+        return Err(EdgeAmmError::BadMint.into());
+    }
+    let mint_state =
+        Mint::unpack_from_slice(&mint_ai.data.borrow()).map_err(|_| EdgeAmmError::BadMint)?;
+    if !mint_state.is_initialized {
+        return Err(EdgeAmmError::BadMint.into());
+    }
+    check_token_account(creator_base_tok_ai, mint_ai.key, creator.key)?;
+    if creator_base_tok_ai.key == amm_token_vault_ai.key {
+        return Err(EdgeAmmError::BadTokenAccount.into());
+    }
+
+    let (total_lp, user_lp) = initial_lp_tokens(args.base_amount_in, args.quote_edge_in)?;
+
+    let idx_le = args.pool_index.to_le_bytes();
+    let (expected_pool, pool_bump) = amm_pool_pda(program_id, mint_ai.key, args.pool_index);
+    if amm_pool_ai.key != &expected_pool {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    let (expected_lp_mint, lp_mint_bump) = lp_mint_pda(program_id, amm_pool_ai.key);
+    if lp_mint_ai.key != &expected_lp_mint {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    let (expected_edge_vault, edge_vault_bump) = amm_edge_vault_pda(program_id, amm_pool_ai.key);
+    if amm_edge_vault_ai.key != &expected_edge_vault {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    if amm_edge_vault_ai.owner != &system_program::ID || !amm_edge_vault_ai.data_is_empty() {
+        return Err(EdgeAmmError::InvalidVault.into());
+    }
+    let (expected_token_vault, token_vault_bump) =
+        amm_token_vault_pda(program_id, amm_pool_ai.key);
+    if amm_token_vault_ai.key != &expected_token_vault {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+
+    let pool_seeds: &[&[u8]] = &[
+        PQ_AMM_POOL_SEED,
+        mint_ai.key.as_ref(),
+        &idx_le,
+        &[pool_bump],
+    ];
+    create_program_account_signed(
+        creator,
+        amm_pool_ai,
+        system_program_ai,
+        program_id,
+        AMM_POOL_SIZE,
+        pool_seeds,
+    )?;
+
+    let lp_mint_seeds: &[&[u8]] = &[PQ_LP_MINT_SEED, amm_pool_ai.key.as_ref(), &[lp_mint_bump]];
+    create_program_account_signed(
+        creator,
+        lp_mint_ai,
+        system_program_ai,
+        token_program_ai.key,
+        Mint::LEN,
+        lp_mint_seeds,
+    )?;
+    let init_lp_mint_ix = token_ix::initialize_mint(
+        token_program_ai.key,
+        lp_mint_ai.key,
+        amm_pool_ai.key,
+        None,
+        AMM_LP_DECIMALS,
+    )?;
+    invoke(
+        &init_lp_mint_ix,
+        &[lp_mint_ai.clone(), rent_ai.clone(), token_program_ai.clone()],
+    )?;
+
+    let tv_seeds: &[&[u8]] = &[
+        PQ_AMM_TOKEN_VAULT_SEED,
+        amm_pool_ai.key.as_ref(),
+        &[token_vault_bump],
+    ];
+    create_program_account_signed(
+        creator,
+        amm_token_vault_ai,
+        system_program_ai,
+        token_program_ai.key,
+        TokenAccount::LEN,
+        tv_seeds,
+    )?;
+    let init_tv_ix = token_ix::initialize_account(
+        token_program_ai.key,
+        amm_token_vault_ai.key,
+        mint_ai.key,
+        amm_pool_ai.key,
+    )?;
+    invoke(
+        &init_tv_ix,
+        &[
+            amm_token_vault_ai.clone(),
+            mint_ai.clone(),
+            amm_pool_ai.clone(),
+            rent_ai.clone(),
+            token_program_ai.clone(),
+        ],
+    )?;
+
+    // Support 1-signer PDA LP token account ["pq-creator-tok", creator, lp_mint]
+    // OR an existing SPL token account for lp_mint owned by creator.
+    if creator_lp_tok_ai.owner == &spl_token::ID {
+        check_token_account(creator_lp_tok_ai, lp_mint_ai.key, creator.key)?;
+    } else {
+        let (expected_lp_tok, lp_tok_bump) =
+            pq_creator_tok_pda(program_id, creator.key, lp_mint_ai.key);
+        if creator_lp_tok_ai.key != &expected_lp_tok {
+            return Err(EdgeAmmError::BadPda.into());
+        }
+        let lp_tok_seeds: &[&[u8]] = &[
+            PQ_CREATOR_TOK_SEED,
+            creator.key.as_ref(),
+            lp_mint_ai.key.as_ref(),
+            &[lp_tok_bump],
+        ];
+        create_program_account_signed(
+            creator,
+            creator_lp_tok_ai,
+            system_program_ai,
+            token_program_ai.key,
+            TokenAccount::LEN,
+            lp_tok_seeds,
+        )?;
+        let init_lp_tok_ix = token_ix::initialize_account(
+            token_program_ai.key,
+            creator_lp_tok_ai.key,
+            lp_mint_ai.key,
+            creator.key,
+        )?;
+        invoke(
+            &init_lp_tok_ix,
+            &[
+                creator_lp_tok_ai.clone(),
+                lp_mint_ai.clone(),
+                creator.clone(),
+                rent_ai.clone(),
+                token_program_ai.clone(),
+            ],
+        )?;
+    }
+
+    // Deposit initial base tokens and native $PQSOL into vaults.
+    spl_transfer(
+        creator_base_tok_ai,
+        amm_token_vault_ai,
+        creator,
+        token_program_ai,
+        args.base_amount_in,
+        None,
+    )?;
+    // Seed 0-byte system edge vault with rent-exempt minimum so final LP withdrawal
+    // or swaps can never leave 1..rent_min-1 lamports and hit InsufficientFundsForRent.
+    let vault_rent_min = Rent::get()?.minimum_balance(0);
+    let current_vault_lamports = amm_edge_vault_ai.lamports();
+    let rent_topup = vault_rent_min.saturating_sub(current_vault_lamports);
+    let total_edge_in = args
+        .quote_edge_in
+        .checked_add(rent_topup)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    system_transfer(
+        creator,
+        amm_edge_vault_ai,
+        system_program_ai,
+        total_edge_in,
+        None,
+    )?;
+
+    // Mint (isqrt(base * quote) - MINIMUM_LIQUIDITY) LP tokens to creator.
+    let mint_lp_ix = token_ix::mint_to(
+        token_program_ai.key,
+        lp_mint_ai.key,
+        creator_lp_tok_ai.key,
+        amm_pool_ai.key,
+        &[],
+        user_lp,
+    )?;
+    invoke_signed(
+        &mint_lp_ix,
+        &[
+            lp_mint_ai.clone(),
+            creator_lp_tok_ai.clone(),
+            amm_pool_ai.clone(),
+            token_program_ai.clone(),
+        ],
+        &[pool_seeds],
+    )?;
+
+    let pool = AmmPool {
+        mint: *mint_ai.key,
+        creator: *creator.key,
+        lp_mint: *lp_mint_ai.key,
+        edge_vault: *amm_edge_vault_ai.key,
+        token_vault: *amm_token_vault_ai.key,
+        pool_index: args.pool_index,
+        lp_fee_bps: args.lp_fee_bps,
+        protocol_fee_bps: PUMPSWAP_DEFAULT_PROTOCOL_FEE_BPS,
+        creator_fee_bps: 0,
+        base_reserves: args.base_amount_in,
+        quote_edge_reserves: args.quote_edge_in,
+        lp_supply: total_lp,
+        volume_edge: 0,
+        trade_count: 0,
+        created_slot: Clock::get()?.slot,
+        accrued_creator_fees: 0,
+        accrued_protocol_fees: 0,
+        is_graduated_locked: 0,
+        decimals: mint_state.decimals,
+        pool_bump,
+        lp_mint_bump,
+        edge_vault_bump,
+        token_vault_bump,
+        reserved: [0u8; 42],
+    };
+    write_amm_pool(amm_pool_ai, &pool)?;
+
+    solana_program::msg!(
+        "PQ_AMM_POOL_CREATE:{}:{}:{}:{}:{}:{}",
+        amm_pool_ai.key,
+        mint_ai.key,
+        args.pool_index,
+        args.base_amount_in,
+        args.quote_edge_in,
+        user_lp
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 10 - DepositLiquidity (PumpSwap deposit)
+// ---------------------------------------------------------------------------
+
+#[inline(never)]
+fn deposit_liquidity(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_deposit_liquidity(rest)?;
+
+    let user = account(accounts, 0)?;
+    let config_ai = account(accounts, 1)?;
+    let mint_ai = account(accounts, 2)?;
+    let amm_pool_ai = account(accounts, 3)?;
+    let lp_mint_ai = account(accounts, 4)?;
+    let amm_edge_vault_ai = account(accounts, 5)?;
+    let amm_token_vault_ai = account(accounts, 6)?;
+    let user_base_tok_ai = account(accounts, 7)?;
+    let user_lp_tok_ai = account(accounts, 8)?;
+    let token_program_ai = account(accounts, 9)?;
+    let system_program_ai = account(accounts, 10)?;
+
+    if !user.is_signer {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+    check_token_program(token_program_ai)?;
+    require_system_program(system_program_ai)?;
+
+    let config = load_config(program_id, config_ai)?;
+    ensure_not_paused(&config)?;
+
+    let mut pool = load_amm_pool(program_id, amm_pool_ai, mint_ai.key)?;
+    if lp_mint_ai.key != &pool.lp_mint {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    validate_amm_vaults(
+        program_id,
+        amm_pool_ai,
+        &pool,
+        amm_edge_vault_ai,
+        amm_token_vault_ai,
+    )?;
+    check_token_account(user_base_tok_ai, mint_ai.key, user.key)?;
+
+    let quote = amm_deposit_quote(
+        &pool,
+        args.lp_tokens_out,
+        args.max_base_in,
+        args.max_quote_edge_in,
+    )?;
+
+    if user_lp_tok_ai.owner == &spl_token::ID {
+        check_token_account(user_lp_tok_ai, lp_mint_ai.key, user.key)?;
+    } else {
+        let rent_ai = account(accounts, 11)?;
+        if !Rent::check_id(rent_ai.key) {
+            return Err(EdgeAmmError::InvalidInstruction.into());
+        }
+        let (expected_lp_tok, lp_tok_bump) =
+            pq_creator_tok_pda(program_id, user.key, lp_mint_ai.key);
+        if user_lp_tok_ai.key != &expected_lp_tok {
+            return Err(EdgeAmmError::BadPda.into());
+        }
+        let lp_tok_seeds: &[&[u8]] = &[
+            PQ_CREATOR_TOK_SEED,
+            user.key.as_ref(),
+            lp_mint_ai.key.as_ref(),
+            &[lp_tok_bump],
+        ];
+        create_program_account_signed(
+            user,
+            user_lp_tok_ai,
+            system_program_ai,
+            token_program_ai.key,
+            TokenAccount::LEN,
+            lp_tok_seeds,
+        )?;
+        let init_lp_tok_ix = token_ix::initialize_account(
+            token_program_ai.key,
+            user_lp_tok_ai.key,
+            lp_mint_ai.key,
+            user.key,
+        )?;
+        invoke(
+            &init_lp_tok_ix,
+            &[
+                user_lp_tok_ai.clone(),
+                lp_mint_ai.clone(),
+                user.clone(),
+                rent_ai.clone(),
+                token_program_ai.clone(),
+            ],
+        )?;
+    }
+
+    spl_transfer(
+        user_base_tok_ai,
+        amm_token_vault_ai,
+        user,
+        token_program_ai,
+        quote.base_in,
+        None,
+    )?;
+    system_transfer(
+        user,
+        amm_edge_vault_ai,
+        system_program_ai,
+        quote.quote_edge_in,
+        None,
+    )?;
+
+    let idx_le = pool.pool_index.to_le_bytes();
+    let pool_seeds: &[&[u8]] = &[
+        PQ_AMM_POOL_SEED,
+        mint_ai.key.as_ref(),
+        &idx_le,
+        &[pool.pool_bump],
+    ];
+    let mint_lp_ix = token_ix::mint_to(
+        token_program_ai.key,
+        lp_mint_ai.key,
+        user_lp_tok_ai.key,
+        amm_pool_ai.key,
+        &[],
+        quote.lp_tokens_out,
+    )?;
+    invoke_signed(
+        &mint_lp_ix,
+        &[
+            lp_mint_ai.clone(),
+            user_lp_tok_ai.clone(),
+            amm_pool_ai.clone(),
+            token_program_ai.clone(),
+        ],
+        &[pool_seeds],
+    )?;
+
+    pool.base_reserves = pool
+        .base_reserves
+        .checked_add(quote.base_in)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    pool.quote_edge_reserves = pool
+        .quote_edge_reserves
+        .checked_add(quote.quote_edge_in)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    pool.lp_supply = pool
+        .lp_supply
+        .checked_add(quote.lp_tokens_out)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    write_amm_pool(amm_pool_ai, &pool)?;
+
+    solana_program::msg!(
+        "PQ_AMM_DEPOSIT:{}:{}:{}:{}:{}",
+        amm_pool_ai.key,
+        user.key,
+        quote.lp_tokens_out,
+        quote.base_in,
+        quote.quote_edge_in
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 11 - WithdrawLiquidity (PumpSwap withdraw)
+// ---------------------------------------------------------------------------
+
+#[inline(never)]
+fn withdraw_liquidity(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_withdraw_liquidity(rest)?;
+
+    let user = account(accounts, 0)?;
+    let config_ai = account(accounts, 1)?;
+    let mint_ai = account(accounts, 2)?;
+    let amm_pool_ai = account(accounts, 3)?;
+    let lp_mint_ai = account(accounts, 4)?;
+    let amm_edge_vault_ai = account(accounts, 5)?;
+    let amm_token_vault_ai = account(accounts, 6)?;
+    let user_base_tok_ai = account(accounts, 7)?;
+    let user_lp_tok_ai = account(accounts, 8)?;
+    let token_program_ai = account(accounts, 9)?;
+    let system_program_ai = account(accounts, 10)?;
+
+    if !user.is_signer {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+    check_token_program(token_program_ai)?;
+    require_system_program(system_program_ai)?;
+
+    let config = load_config(program_id, config_ai)?;
+    ensure_not_paused(&config)?;
+
+    let mut pool = load_amm_pool(program_id, amm_pool_ai, mint_ai.key)?;
+    if lp_mint_ai.key != &pool.lp_mint {
+        return Err(EdgeAmmError::BadPda.into());
+    }
+    validate_amm_vaults(
+        program_id,
+        amm_pool_ai,
+        &pool,
+        amm_edge_vault_ai,
+        amm_token_vault_ai,
+    )?;
+    check_token_account(user_base_tok_ai, mint_ai.key, user.key)?;
+    if user_base_tok_ai.key == amm_token_vault_ai.key {
+        return Err(EdgeAmmError::BadTokenAccount.into());
+    }
+    check_token_account(user_lp_tok_ai, lp_mint_ai.key, user.key)?;
+
+    let quote = amm_withdraw_quote(
+        &pool,
+        args.lp_tokens_in,
+        args.min_base_out,
+        args.min_quote_edge_out,
+    )?;
+    let vault_rent_min = Rent::get()?.minimum_balance(0);
+    if amm_edge_vault_ai.lamports().saturating_sub(vault_rent_min) < quote.quote_edge_out {
+        return Err(EdgeAmmError::InsufficientVault.into());
+    }
+
+    // Burn LP tokens from user first.
+    let burn_ix = token_ix::burn(
+        token_program_ai.key,
+        user_lp_tok_ai.key,
+        lp_mint_ai.key,
+        user.key,
+        &[],
+        quote.lp_tokens_in,
+    )?;
+    invoke(
+        &burn_ix,
+        &[
+            user_lp_tok_ai.clone(),
+            lp_mint_ai.clone(),
+            user.clone(),
+            token_program_ai.clone(),
+        ],
+    )?;
+
+    let idx_le = pool.pool_index.to_le_bytes();
+    let pool_seeds: &[&[u8]] = &[
+        PQ_AMM_POOL_SEED,
+        mint_ai.key.as_ref(),
+        &idx_le,
+        &[pool.pool_bump],
+    ];
+    spl_transfer(
+        amm_token_vault_ai,
+        user_base_tok_ai,
+        amm_pool_ai,
+        token_program_ai,
+        quote.base_out,
+        Some(pool_seeds),
+    )?;
+
+    let edge_seeds: &[&[u8]] = &[
+        PQ_AMM_EDGE_VAULT_SEED,
+        amm_pool_ai.key.as_ref(),
+        &[pool.edge_vault_bump],
+    ];
+    system_transfer(
+        amm_edge_vault_ai,
+        user,
+        system_program_ai,
+        quote.quote_edge_out,
+        Some(edge_seeds),
+    )?;
+
+    pool.base_reserves = pool
+        .base_reserves
+        .checked_sub(quote.base_out)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    pool.quote_edge_reserves = pool
+        .quote_edge_reserves
+        .checked_sub(quote.quote_edge_out)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    pool.lp_supply = pool
+        .lp_supply
+        .checked_sub(quote.lp_tokens_in)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    write_amm_pool(amm_pool_ai, &pool)?;
+
+    solana_program::msg!(
+        "PQ_AMM_WITHDRAW:{}:{}:{}:{}:{}",
+        amm_pool_ai.key,
+        user.key,
+        quote.lp_tokens_in,
+        quote.base_out,
+        quote.quote_edge_out
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 12 - MultiHopSwap (Token A -> $PQSOL -> Token B, 1 ML-DSA-44 signer)
+// ---------------------------------------------------------------------------
+
+enum LoadedPool {
+    Curve(Box<Pool>),
+    Amm(Box<AmmPool>),
+}
+
+fn load_any_pool(
+    program_id: &Pubkey,
+    pool_ai: &AccountInfo,
+    mint_ai: &AccountInfo,
+    edge_vault_ai: &AccountInfo,
+    token_vault_ai: &AccountInfo,
+) -> Result<LoadedPool, ProgramError> {
+    if pool_ai.owner != program_id {
+        return Err(EdgeAmmError::BadPool.into());
+    }
+    let disc: [u8; 8] = {
+        let d = pool_ai.data.borrow();
+        if d.len() < 8 {
+            return Err(EdgeAmmError::BadPool.into());
+        }
+        d[0..8].try_into().unwrap()
+    };
+    if disc == POOL_DISCRIMINATOR {
+        let pool = load_pool(program_id, pool_ai, mint_ai.key)?;
+        check_mint_account(mint_ai, &pool)?;
+        validate_pool_vaults(program_id, pool_ai, &pool, mint_ai.key, edge_vault_ai, token_vault_ai)?;
+        Ok(LoadedPool::Curve(Box::new(pool)))
+    } else if disc == AMM_POOL_DISCRIMINATOR {
+        let pool = load_amm_pool(program_id, pool_ai, mint_ai.key)?;
+        if mint_ai.owner != &spl_token::ID {
+            return Err(EdgeAmmError::BadMint.into());
+        }
+        validate_amm_vaults(program_id, pool_ai, &pool, edge_vault_ai, token_vault_ai)?;
+        Ok(LoadedPool::Amm(Box::new(pool)))
+    } else {
+        Err(EdgeAmmError::BadPool.into())
+    }
+}
+
+#[inline(never)]
+fn multi_hop_swap(
+    program_id: &Pubkey,
+    accounts: &[AccountInfo],
+    rest: &[u8],
+) -> ProgramResult {
+    let args = parse_multi_hop_swap(rest)?;
+
+    let user = account(accounts, 0)?;
+    let config_ai = account(accounts, 1)?;
+    let burn_sink_ai = account(accounts, 2)?;
+    let treasury_ai = account(accounts, 3)?;
+    let mint_a_ai = account(accounts, 4)?;
+    let pool_a_ai = account(accounts, 5)?;
+    let edge_vault_a_ai = account(accounts, 6)?;
+    let token_vault_a_ai = account(accounts, 7)?;
+    let user_tok_a_ai = account(accounts, 8)?;
+    let mint_b_ai = account(accounts, 9)?;
+    let pool_b_ai = account(accounts, 10)?;
+    let edge_vault_b_ai = account(accounts, 11)?;
+    let token_vault_b_ai = account(accounts, 12)?;
+    let user_tok_b_ai = account(accounts, 13)?;
+    let token_program_ai = account(accounts, 14)?;
+    let system_program_ai = account(accounts, 15)?;
+
+    if !user.is_signer {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+    if mint_a_ai.key == mint_b_ai.key || pool_a_ai.key == pool_b_ai.key {
+        return Err(EdgeAmmError::SameMintRoute.into());
+    }
+    check_token_program(token_program_ai)?;
+    require_system_program(system_program_ai)?;
+
+    let mut config = load_config(program_id, config_ai)?;
+    ensure_not_paused(&config)?;
+    check_burn_treasury(program_id, &config, burn_sink_ai, treasury_ai)?;
+
+    let mut pool_a = load_any_pool(program_id, pool_a_ai, mint_a_ai, edge_vault_a_ai, token_vault_a_ai)?;
+    let mut pool_b = load_any_pool(program_id, pool_b_ai, mint_b_ai, edge_vault_b_ai, token_vault_b_ai)?;
+    check_token_account(user_tok_a_ai, mint_a_ai.key, user.key)?;
+    check_token_account(user_tok_b_ai, mint_b_ai.key, user.key)?;
+
+    // Hop 1: Sell Token A -> $PQSOL (mid_edge_out).
+    let (mid_edge_out, burn_a, treasury_a, fee_a, vault_a_delta) = match &mut pool_a {
+        LoadedPool::Curve(p) => {
+            let (e_res, t_res) = active_reserves(p);
+            let q = sell_quote(
+                args.amount_in,
+                config.trade_fee_bps,
+                config.burn_share_bps,
+                e_res,
+                t_res,
+                p.real_edge_reserves,
+            )?;
+            apply_sell(p, q.gross_edge_out, args.amount_in)?;
+            (q.net_edge_out, q.burn_fee, q.treasury_fee, q.fee, q.gross_edge_out)
+        }
+        LoadedPool::Amm(p) => {
+            let q = amm_sell_quote(p, args.amount_in, config.burn_share_bps, false)?;
+            p.base_reserves = p
+                .base_reserves
+                .checked_add(args.amount_in)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            p.quote_edge_reserves = p
+                .quote_edge_reserves
+                .checked_sub(q.vault_edge_delta)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            p.volume_edge = p
+                .volume_edge
+                .checked_add(q.gross_quote)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            p.trade_count = p
+                .trade_count
+                .checked_add(1)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            p.accrued_protocol_fees = p
+                .accrued_protocol_fees
+                .checked_add(q.protocol_fee)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            (q.amount_out, q.burn_fee, q.treasury_fee, q.protocol_fee, q.vault_edge_delta)
+        }
+    };
+    if edge_vault_a_ai.lamports() < vault_a_delta {
+        return Err(EdgeAmmError::InsufficientVault.into());
+    }
+
+    // Hop 2: Buy $PQSOL (mid_edge_out) -> Token B.
+    let slot = Clock::get()?.slot;
+    let (tokens_b_out, burn_b, treasury_b, fee_b, edge_to_vault_b, graduated_b) = match &mut pool_b {
+        LoadedPool::Curve(p) => {
+            let (e_res, t_res) = active_reserves(p);
+            let q = buy_quote(
+                mid_edge_out,
+                config.trade_fee_bps,
+                config.burn_share_bps,
+                e_res,
+                t_res,
+                p.real_token_reserves,
+            )?;
+            apply_buy(p, q.net_edge, q.tokens_out, mid_edge_out)?;
+            let did_grad = advance_graduation(p, config.graduation_edge_lamports, slot);
+            (q.tokens_out, q.burn_fee, q.treasury_fee, q.fee, q.net_edge, did_grad)
+        }
+        LoadedPool::Amm(p) => {
+            let q = amm_buy_quote(p, mid_edge_out, config.burn_share_bps, false)?;
+            p.base_reserves = p
+                .base_reserves
+                .checked_sub(q.amount_out)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            p.quote_edge_reserves = p
+                .quote_edge_reserves
+                .checked_add(q.vault_edge_delta)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            p.volume_edge = p
+                .volume_edge
+                .checked_add(mid_edge_out)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            p.trade_count = p
+                .trade_count
+                .checked_add(1)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            p.accrued_protocol_fees = p
+                .accrued_protocol_fees
+                .checked_add(q.protocol_fee)
+                .ok_or(EdgeAmmError::MathOverflow)?;
+            (q.amount_out, q.burn_fee, q.treasury_fee, q.protocol_fee, q.vault_edge_delta, false)
+        }
+    };
+    ensure_min_output(tokens_b_out, args.min_amount_out)?;
+
+    // Transfer Token A in from user -> Pool A token vault.
+    spl_transfer(
+        user_tok_a_ai,
+        token_vault_a_ai,
+        user,
+        token_program_ai,
+        args.amount_in,
+        None,
+    )?;
+
+    // Route native $PQSOL directly from EdgeVault A -> BurnSink / Treasury / EdgeVault B.
+    let total_burn = burn_a
+        .checked_add(burn_b)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+    let total_treasury = treasury_a
+        .checked_add(treasury_b)
+        .ok_or(EdgeAmmError::MathOverflow)?;
+
+    let mint_a_bytes = mint_a_ai.key.to_bytes();
+    match &pool_a {
+        LoadedPool::Curve(p) => {
+            let seeds: &[&[u8]] = &[EDGE_VAULT_SEED, &mint_a_bytes, &[p.edge_vault_bump]];
+            system_transfer(edge_vault_a_ai, burn_sink_ai, system_program_ai, total_burn, Some(seeds))?;
+            system_transfer(edge_vault_a_ai, treasury_ai, system_program_ai, total_treasury, Some(seeds))?;
+            system_transfer(edge_vault_a_ai, edge_vault_b_ai, system_program_ai, edge_to_vault_b, Some(seeds))?;
+        }
+        LoadedPool::Amm(p) => {
+            let seeds: &[&[u8]] = &[PQ_AMM_EDGE_VAULT_SEED, pool_a_ai.key.as_ref(), &[p.edge_vault_bump]];
+            system_transfer(edge_vault_a_ai, burn_sink_ai, system_program_ai, total_burn, Some(seeds))?;
+            system_transfer(edge_vault_a_ai, treasury_ai, system_program_ai, total_treasury, Some(seeds))?;
+            system_transfer(edge_vault_a_ai, edge_vault_b_ai, system_program_ai, edge_to_vault_b, Some(seeds))?;
+        }
+    }
+
+    // Transfer Token B out from Pool B token vault -> user.
+    let mint_b_bytes = mint_b_ai.key.to_bytes();
+    match &pool_b {
+        LoadedPool::Curve(p) => {
+            let seeds: &[&[u8]] = &[POOL_SEED, &mint_b_bytes, &[p.pool_bump]];
+            spl_transfer(token_vault_b_ai, user_tok_b_ai, pool_b_ai, token_program_ai, tokens_b_out, Some(seeds))?;
+            write_pool(pool_b_ai, p)?;
+        }
+        LoadedPool::Amm(p) => {
+            let idx_le = p.pool_index.to_le_bytes();
+            let seeds: &[&[u8]] = &[PQ_AMM_POOL_SEED, &mint_b_bytes, &idx_le, &[p.pool_bump]];
+            spl_transfer(token_vault_b_ai, user_tok_b_ai, pool_b_ai, token_program_ai, tokens_b_out, Some(seeds))?;
+            write_amm_pool(pool_b_ai, p)?;
+        }
+    }
+
+    match &pool_a {
+        LoadedPool::Curve(p) => write_pool(pool_a_ai, p)?,
+        LoadedPool::Amm(p) => write_amm_pool(pool_a_ai, p)?,
+    }
+
+    apply_config_trade(&mut config, vault_a_delta, fee_a, burn_a)?;
+    apply_config_trade(&mut config, mid_edge_out, fee_b, burn_b)?;
+    write_config(config_ai, &config)?;
+
+    solana_program::msg!(
+        "PQ_MULTIHOP_SWAP:{}:{}:{}:{}:{}:{}",
+        user.key,
+        mint_a_ai.key,
+        mint_b_ai.key,
+        args.amount_in,
+        mid_edge_out,
+        tokens_b_out
+    );
+    if graduated_b {
+        if let LoadedPool::Curve(p) = &pool_b {
+            solana_program::msg!(
+                "EDGE_GRADUATE:{}:{}:{}",
+                mint_b_ai.key,
+                p.real_edge_reserves,
+                p.real_token_reserves
+            );
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 13 - AmmSwap (single-hop buy/sell on PQPSWP01 PumpSwap pool)
+// ---------------------------------------------------------------------------
+
+#[inline(never)]
+fn amm_swap(program_id: &Pubkey, accounts: &[AccountInfo], rest: &[u8]) -> ProgramResult {
+    let args = parse_amm_swap(rest)?;
+
+    let user = account(accounts, 0)?;
+    let config_ai = account(accounts, 1)?;
+    let burn_sink_ai = account(accounts, 2)?;
+    let treasury_ai = account(accounts, 3)?;
+    let mint_ai = account(accounts, 4)?;
+    let amm_pool_ai = account(accounts, 5)?;
+    let amm_edge_vault_ai = account(accounts, 6)?;
+    let amm_token_vault_ai = account(accounts, 7)?;
+    let user_base_tok_ai = account(accounts, 8)?;
+    let token_program_ai = account(accounts, 9)?;
+    let system_program_ai = account(accounts, 10)?;
+
+    if !user.is_signer {
+        return Err(EdgeAmmError::Unauthorized.into());
+    }
+    check_token_program(token_program_ai)?;
+    require_system_program(system_program_ai)?;
+
+    let mut config = load_config(program_id, config_ai)?;
+    ensure_not_paused(&config)?;
+    check_burn_treasury(program_id, &config, burn_sink_ai, treasury_ai)?;
+
+    let mut pool = load_amm_pool(program_id, amm_pool_ai, mint_ai.key)?;
+    if mint_ai.owner != &spl_token::ID {
+        return Err(EdgeAmmError::BadMint.into());
+    }
+    validate_amm_vaults(
+        program_id,
+        amm_pool_ai,
+        &pool,
+        amm_edge_vault_ai,
+        amm_token_vault_ai,
+    )?;
+    check_token_account(user_base_tok_ai, mint_ai.key, user.key)?;
+
+    let creator_vault_opt = if pool.creator_fee_bps > 0 && accounts.len() > 11 {
+        let cv_ai = account(accounts, 11)?;
+        let (expected_cv, _) = creator_vault_pda(program_id, &pool.creator);
+        if cv_ai.key != &expected_cv
+            || cv_ai.owner != &system_program::ID
+            || !cv_ai.data_is_empty()
+        {
+            return Err(EdgeAmmError::BadPda.into());
+        }
+        Some(cv_ai)
+    } else {
+        None
+    };
+
+    let idx_le = pool.pool_index.to_le_bytes();
+    let pool_seeds: &[&[u8]] = &[
+        PQ_AMM_POOL_SEED,
+        mint_ai.key.as_ref(),
+        &idx_le,
+        &[pool.pool_bump],
+    ];
+    let edge_seeds: &[&[u8]] = &[
+        PQ_AMM_EDGE_VAULT_SEED,
+        amm_pool_ai.key.as_ref(),
+        &[pool.edge_vault_bump],
+    ];
+
+    if args.is_buy {
+        let q = amm_buy_quote(
+            &pool,
+            args.amount_in,
+            config.burn_share_bps,
+            creator_vault_opt.is_some(),
+        )?;
+        ensure_min_output(q.amount_out, args.min_out)?;
+        system_transfer(user, burn_sink_ai, system_program_ai, q.burn_fee, None)?;
+        system_transfer(user, treasury_ai, system_program_ai, q.treasury_fee, None)?;
+        if let Some(cv_ai) = creator_vault_opt {
+            system_transfer(user, cv_ai, system_program_ai, q.creator_fee, None)?;
+        }
+        system_transfer(user, amm_edge_vault_ai, system_program_ai, q.vault_edge_delta, None)?;
+        spl_transfer(
+            amm_token_vault_ai,
+            user_base_tok_ai,
+            amm_pool_ai,
+            token_program_ai,
+            q.amount_out,
+            Some(pool_seeds),
+        )?;
+        pool.base_reserves = pool
+            .base_reserves
+            .checked_sub(q.amount_out)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        pool.quote_edge_reserves = pool
+            .quote_edge_reserves
+            .checked_add(q.vault_edge_delta)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        pool.volume_edge = pool
+            .volume_edge
+            .checked_add(args.amount_in)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        pool.trade_count = pool
+            .trade_count
+            .checked_add(1)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        pool.accrued_protocol_fees = pool
+            .accrued_protocol_fees
+            .checked_add(q.protocol_fee)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        pool.accrued_creator_fees = pool
+            .accrued_creator_fees
+            .checked_add(q.creator_fee)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        apply_config_trade(&mut config, args.amount_in, q.protocol_fee, q.burn_fee)?;
+        solana_program::msg!(
+            "PQ_AMM_SWAP:buy:{}:{}:{}:{}:{}:{}",
+            amm_pool_ai.key,
+            mint_ai.key,
+            user.key,
+            args.amount_in,
+            q.amount_out,
+            q.total_fee
+        );
+    } else {
+        let q = amm_sell_quote(
+            &pool,
+            args.amount_in,
+            config.burn_share_bps,
+            creator_vault_opt.is_some(),
+        )?;
+        ensure_min_output(q.amount_out, args.min_out)?;
+        if amm_edge_vault_ai.lamports() < q.vault_edge_delta {
+            return Err(EdgeAmmError::InsufficientVault.into());
+        }
+        spl_transfer(
+            user_base_tok_ai,
+            amm_token_vault_ai,
+            user,
+            token_program_ai,
+            args.amount_in,
+            None,
+        )?;
+        system_transfer(
+            amm_edge_vault_ai,
+            burn_sink_ai,
+            system_program_ai,
+            q.burn_fee,
+            Some(edge_seeds),
+        )?;
+        system_transfer(
+            amm_edge_vault_ai,
+            treasury_ai,
+            system_program_ai,
+            q.treasury_fee,
+            Some(edge_seeds),
+        )?;
+        if let Some(cv_ai) = creator_vault_opt {
+            system_transfer(
+                amm_edge_vault_ai,
+                cv_ai,
+                system_program_ai,
+                q.creator_fee,
+                Some(edge_seeds),
+            )?;
+        }
+        system_transfer(
+            amm_edge_vault_ai,
+            user,
+            system_program_ai,
+            q.amount_out,
+            Some(edge_seeds),
+        )?;
+        pool.base_reserves = pool
+            .base_reserves
+            .checked_add(args.amount_in)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        pool.quote_edge_reserves = pool
+            .quote_edge_reserves
+            .checked_sub(q.vault_edge_delta)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        pool.volume_edge = pool
+            .volume_edge
+            .checked_add(q.gross_quote)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        pool.trade_count = pool
+            .trade_count
+            .checked_add(1)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        pool.accrued_protocol_fees = pool
+            .accrued_protocol_fees
+            .checked_add(q.protocol_fee)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        pool.accrued_creator_fees = pool
+            .accrued_creator_fees
+            .checked_add(q.creator_fee)
+            .ok_or(EdgeAmmError::MathOverflow)?;
+        apply_config_trade(&mut config, q.gross_quote, q.protocol_fee, q.burn_fee)?;
+        solana_program::msg!(
+            "PQ_AMM_SWAP:sell:{}:{}:{}:{}:{}:{}",
+            amm_pool_ai.key,
+            mint_ai.key,
+            user.key,
+            args.amount_in,
+            q.amount_out,
+            q.total_fee
+        );
+    }
+
+    write_amm_pool(amm_pool_ai, &pool)?;
+    write_config(config_ai, &config)?;
     Ok(())
 }
 
@@ -1636,6 +3550,126 @@ mod tests {
             parse_rotate_authority(&[1u8; 31]),
             Err(EdgeAmmError::InvalidInstruction.into())
         );
+    }
+
+    #[test]
+    fn parse_create_market_pq_valid_and_rejects_excess_fee() {
+        let mut d = Vec::new();
+        d.extend_from_slice(&42u64.to_le_bytes());
+        d.push(4);
+        d.extend_from_slice(b"Pump");
+        d.push(3);
+        d.extend_from_slice(b"PMP");
+        d.push(11);
+        d.extend_from_slice(b"https://x/1");
+        d.extend_from_slice(&1_000_000u64.to_le_bytes());
+        d.extend_from_slice(&500u64.to_le_bytes());
+        d.extend_from_slice(&30u16.to_le_bytes());
+        let p = parse_create_market_pq(&d).unwrap();
+        assert_eq!(p.salt, 42);
+        assert_eq!(p.name, b"Pump");
+        assert_eq!(p.symbol, b"PMP");
+        assert_eq!(p.uri, b"https://x/1");
+        assert_eq!(p.initial_buy_edge_lamports, 1_000_000);
+        assert_eq!(p.min_tokens_out, 500);
+        assert_eq!(p.creator_fee_bps, 30);
+
+        // Max allowed 100 bps passes; 101 bps fails.
+        let mut max_ok = d.clone();
+        let tail = max_ok.len() - 2;
+        max_ok[tail..].copy_from_slice(&100u16.to_le_bytes());
+        assert_eq!(parse_create_market_pq(&max_ok).unwrap().creator_fee_bps, 100);
+        max_ok[tail..].copy_from_slice(&101u16.to_le_bytes());
+        assert_eq!(
+            parse_create_market_pq(&max_ok),
+            Err(EdgeAmmError::CreatorFeeExceeded.into())
+        );
+        // Truncated or trailing bytes rejected.
+        assert!(parse_create_market_pq(&d[..d.len() - 1]).is_err());
+        let mut extra = d;
+        extra.push(0);
+        assert!(parse_create_market_pq(&extra).is_err());
+    }
+
+    #[test]
+    fn parse_collect_create_amm_lp_multihop_and_amm_swap() {
+        assert_eq!(parse_collect_creator_fee(&[]), Ok(()));
+        assert!(parse_collect_creator_fee(&[0]).is_err());
+
+        let mut cp = Vec::new();
+        cp.extend_from_slice(&2u16.to_le_bytes());
+        cp.extend_from_slice(&1_000_000u64.to_le_bytes());
+        cp.extend_from_slice(&2_000_000u64.to_le_bytes());
+        cp.extend_from_slice(&20u16.to_le_bytes());
+        assert_eq!(
+            parse_create_amm_pool(&cp).unwrap(),
+            CreateAmmPoolArgs {
+                pool_index: 2,
+                base_amount_in: 1_000_000,
+                quote_edge_in: 2_000_000,
+                lp_fee_bps: 20,
+            }
+        );
+        // lp_fee_bps > 300 rejected.
+        let mut bad_cp = cp.clone();
+        bad_cp[18..20].copy_from_slice(&301u16.to_le_bytes());
+        assert_eq!(parse_create_amm_pool(&bad_cp), Err(EdgeAmmError::InvalidConfig.into()));
+        // Zero base rejected.
+        let mut zero_cp = cp;
+        zero_cp[2..10].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(parse_create_amm_pool(&zero_cp), Err(EdgeAmmError::InvalidAmount.into()));
+
+        let mut dep = Vec::new();
+        dep.extend_from_slice(&100u64.to_le_bytes());
+        dep.extend_from_slice(&200u64.to_le_bytes());
+        dep.extend_from_slice(&300u64.to_le_bytes());
+        assert_eq!(
+            parse_deposit_liquidity(&dep).unwrap(),
+            DepositLiquidityArgs {
+                lp_tokens_out: 100,
+                max_base_in: 200,
+                max_quote_edge_in: 300,
+            }
+        );
+        assert_eq!(
+            parse_withdraw_liquidity(&dep).unwrap(),
+            WithdrawLiquidityArgs {
+                lp_tokens_in: 100,
+                min_base_out: 200,
+                min_quote_edge_out: 300,
+            }
+        );
+        assert!(parse_deposit_liquidity(&dep[..23]).is_err());
+        assert!(parse_withdraw_liquidity(&dep[..23]).is_err());
+
+        let mut mh = Vec::new();
+        mh.extend_from_slice(&500u64.to_le_bytes());
+        mh.extend_from_slice(&1u64.to_le_bytes());
+        assert_eq!(
+            parse_multi_hop_swap(&mh).unwrap(),
+            MultiHopSwapArgs {
+                amount_in: 500,
+                min_amount_out: 1,
+            }
+        );
+        mh[8..16].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(parse_multi_hop_swap(&mh), Err(EdgeAmmError::InvalidAmount.into()));
+
+        let mut sw = vec![1u8];
+        sw.extend_from_slice(&1_000u64.to_le_bytes());
+        sw.extend_from_slice(&50u64.to_le_bytes());
+        assert_eq!(
+            parse_amm_swap(&sw).unwrap(),
+            AmmSwapArgs {
+                is_buy: true,
+                amount_in: 1_000,
+                min_out: 50,
+            }
+        );
+        sw[0] = 0;
+        assert!(!parse_amm_swap(&sw).unwrap().is_buy);
+        sw[0] = 2;
+        assert!(parse_amm_swap(&sw).is_err());
     }
 }
 

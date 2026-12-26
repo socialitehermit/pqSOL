@@ -59,13 +59,28 @@ pub const POOL_SEED: &[u8] = b"pool";
 pub const EDGE_VAULT_SEED: &[u8] = b"edge-vault";
 pub const TOKEN_VAULT_SEED: &[u8] = b"token-vault";
 
+// PQ Pump.fun + PumpSwap seeds (1-signer ML-DSA-44 compatible)
+pub const PQ_MINT_SEED: &[u8] = b"pq-mint";
+pub const PQ_CREATOR_TOK_SEED: &[u8] = b"pq-creator-tok";
+pub const PQ_CREATOR_FEE_SEED: &[u8] = b"pq-creator-fee";
+pub const CREATOR_VAULT_SEED: &[u8] = b"creator-vault";
+pub const PQ_AMM_POOL_SEED: &[u8] = b"pq-amm-pool";
+pub const PQ_LP_MINT_SEED: &[u8] = b"pq-lp-mint";
+pub const PQ_AMM_EDGE_VAULT_SEED: &[u8] = b"pq-amm-edge";
+pub const PQ_AMM_TOKEN_VAULT_SEED: &[u8] = b"pq-amm-tok";
+
 pub const CONFIG_DISCRIMINATOR: [u8; 8] = *b"EDGAMM01";
 pub const POOL_DISCRIMINATOR: [u8; 8] = *b"EDGPOL01";
+pub const CREATOR_FEE_DISCRIMINATOR: [u8; 8] = *b"PQCFEE01";
+pub const AMM_POOL_DISCRIMINATOR: [u8; 8] = *b"PQPSWP01";
 
 pub const CONFIG_SIZE: usize = 146;
 pub const POOL_SIZE: usize = 396;
+pub const CREATOR_FEE_SIZE: usize = 64;
+pub const AMM_POOL_SIZE: usize = 288;
 
 pub const TOKEN_DECIMALS: u8 = 6;
+pub const AMM_LP_DECIMALS: u8 = 6;
 /// Fixed supply: 1_000_000_000 tokens * 10^6 raw units.
 pub const TOTAL_SUPPLY: u64 = 1_000_000_000_000_000;
 /// Curve virtual token reserves at launch (real reserves + 73B virtual).
@@ -74,6 +89,10 @@ pub const INITIAL_REAL_TOKEN_RESERVES: u64 = 1_000_000_000_000_000;
 
 pub const MAX_TRADE_FEE_BPS: u16 = 500;
 pub const MAX_BURN_SHARE_BPS: u16 = 10_000;
+pub const MAX_CREATOR_FEE_BPS: u16 = 100; // 1% cap matching Pump.fun creator fees
+pub const MAX_LP_FEE_BPS: u16 = 300; // 3% cap
+pub const PUMPSWAP_DEFAULT_PROTOCOL_FEE_BPS: u16 = 5; // 5 bps matching PumpSwap GlobalConfig
+pub const MINIMUM_LIQUIDITY: u64 = 1_000; // Uniswap V2 / PumpSwap inflation-attack lock
 pub const BPS_DENOMINATOR: u16 = 10_000;
 
 pub const MAX_NAME_LEN: usize = 32;
@@ -278,6 +297,212 @@ pub fn token_vault_pda(program_id: &Pubkey, mint: &Pubkey) -> (Pubkey, u8) {
     Pubkey::find_program_address(&[TOKEN_VAULT_SEED, mint.as_ref()], program_id)
 }
 
+/// `CreatorFeeConfig` (64 bytes, discriminator `PQCFEE01`)
+///   [0..8]   discriminator
+///   [8..40]  creator
+///   [40..42] creator_fee_bps (u16 LE, <= 100)
+///   [42..50] accrued_lamports (u64 LE)
+///   [50]     bump
+///   [51]     vault_bump
+///   [52..64] reserved ([u8; 12])
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatorFeeConfig {
+    pub creator: Pubkey,
+    pub creator_fee_bps: u16,
+    pub accrued_lamports: u64,
+    pub bump: u8,
+    pub vault_bump: u8,
+    pub reserved: [u8; 12],
+}
+
+impl CreatorFeeConfig {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < CREATOR_FEE_SIZE || d[0..8] != CREATOR_FEE_DISCRIMINATOR {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            creator: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            creator_fee_bps: u16::from_le_bytes(d[40..42].try_into().unwrap()),
+            accrued_lamports: u64::from_le_bytes(d[42..50].try_into().unwrap()),
+            bump: d[50],
+            vault_bump: d[51],
+            reserved: d[52..64].try_into().unwrap(),
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < CREATOR_FEE_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        d[0..8].copy_from_slice(&CREATOR_FEE_DISCRIMINATOR);
+        d[8..40].copy_from_slice(self.creator.as_ref());
+        d[40..42].copy_from_slice(&self.creator_fee_bps.to_le_bytes());
+        d[42..50].copy_from_slice(&self.accrued_lamports.to_le_bytes());
+        d[50] = self.bump;
+        d[51] = self.vault_bump;
+        d[52..64].copy_from_slice(&self.reserved);
+        Ok(())
+    }
+}
+
+/// `AmmPool` (288 bytes, discriminator `PQPSWP01`) — PumpSwap constant-product pool
+/// paired to native `$PQSOL`.
+///   [0..8]     discriminator
+///   [8..40]    mint (base SPL mint)
+///   [40..72]   creator
+///   [72..104]  lp_mint
+///   [104..136] edge_vault (native $PQSOL quote vault)
+///   [136..168] token_vault (base SPL token vault)
+///   [168..170] pool_index (u16 LE)
+///   [170..172] lp_fee_bps (u16 LE)
+///   [172..174] protocol_fee_bps (u16 LE)
+///   [174..176] creator_fee_bps (u16 LE)
+///   [176..184] base_reserves (u64 LE)
+///   [184..192] quote_edge_reserves (u64 LE)
+///   [192..200] lp_supply (u64 LE, includes permanently locked MINIMUM_LIQUIDITY)
+///   [200..208] volume_edge (u64 LE)
+///   [208..216] trade_count (u64 LE)
+///   [216..224] created_slot (u64 LE)
+///   [224..232] accrued_creator_fees (u64 LE)
+///   [232..240] accrued_protocol_fees (u64 LE)
+///   [240]      is_graduated_locked (1 = LP locked forever)
+///   [241]      decimals
+///   [242]      pool_bump
+///   [243]      lp_mint_bump
+///   [244]      edge_vault_bump
+///   [245]      token_vault_bump
+///   [246..288] reserved ([u8; 42])
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AmmPool {
+    pub mint: Pubkey,
+    pub creator: Pubkey,
+    pub lp_mint: Pubkey,
+    pub edge_vault: Pubkey,
+    pub token_vault: Pubkey,
+    pub pool_index: u16,
+    pub lp_fee_bps: u16,
+    pub protocol_fee_bps: u16,
+    pub creator_fee_bps: u16,
+    pub base_reserves: u64,
+    pub quote_edge_reserves: u64,
+    pub lp_supply: u64,
+    pub volume_edge: u64,
+    pub trade_count: u64,
+    pub created_slot: u64,
+    pub accrued_creator_fees: u64,
+    pub accrued_protocol_fees: u64,
+    pub is_graduated_locked: u8,
+    pub decimals: u8,
+    pub pool_bump: u8,
+    pub lp_mint_bump: u8,
+    pub edge_vault_bump: u8,
+    pub token_vault_bump: u8,
+    pub reserved: [u8; 42],
+}
+
+impl AmmPool {
+    pub fn unpack(d: &[u8]) -> Result<Self, ProgramError> {
+        if d.len() < AMM_POOL_SIZE || d[0..8] != AMM_POOL_DISCRIMINATOR {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self {
+            mint: Pubkey::new_from_array(d[8..40].try_into().unwrap()),
+            creator: Pubkey::new_from_array(d[40..72].try_into().unwrap()),
+            lp_mint: Pubkey::new_from_array(d[72..104].try_into().unwrap()),
+            edge_vault: Pubkey::new_from_array(d[104..136].try_into().unwrap()),
+            token_vault: Pubkey::new_from_array(d[136..168].try_into().unwrap()),
+            pool_index: u16::from_le_bytes(d[168..170].try_into().unwrap()),
+            lp_fee_bps: u16::from_le_bytes(d[170..172].try_into().unwrap()),
+            protocol_fee_bps: u16::from_le_bytes(d[172..174].try_into().unwrap()),
+            creator_fee_bps: u16::from_le_bytes(d[174..176].try_into().unwrap()),
+            base_reserves: u64::from_le_bytes(d[176..184].try_into().unwrap()),
+            quote_edge_reserves: u64::from_le_bytes(d[184..192].try_into().unwrap()),
+            lp_supply: u64::from_le_bytes(d[192..200].try_into().unwrap()),
+            volume_edge: u64::from_le_bytes(d[200..208].try_into().unwrap()),
+            trade_count: u64::from_le_bytes(d[208..216].try_into().unwrap()),
+            created_slot: u64::from_le_bytes(d[216..224].try_into().unwrap()),
+            accrued_creator_fees: u64::from_le_bytes(d[224..232].try_into().unwrap()),
+            accrued_protocol_fees: u64::from_le_bytes(d[232..240].try_into().unwrap()),
+            is_graduated_locked: d[240],
+            decimals: d[241],
+            pool_bump: d[242],
+            lp_mint_bump: d[243],
+            edge_vault_bump: d[244],
+            token_vault_bump: d[245],
+            reserved: d[246..288].try_into().unwrap(),
+        })
+    }
+
+    pub fn pack(&self, d: &mut [u8]) -> Result<(), ProgramError> {
+        if d.len() < AMM_POOL_SIZE {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        d[0..8].copy_from_slice(&AMM_POOL_DISCRIMINATOR);
+        d[8..40].copy_from_slice(self.mint.as_ref());
+        d[40..72].copy_from_slice(self.creator.as_ref());
+        d[72..104].copy_from_slice(self.lp_mint.as_ref());
+        d[104..136].copy_from_slice(self.edge_vault.as_ref());
+        d[136..168].copy_from_slice(self.token_vault.as_ref());
+        d[168..170].copy_from_slice(&self.pool_index.to_le_bytes());
+        d[170..172].copy_from_slice(&self.lp_fee_bps.to_le_bytes());
+        d[172..174].copy_from_slice(&self.protocol_fee_bps.to_le_bytes());
+        d[174..176].copy_from_slice(&self.creator_fee_bps.to_le_bytes());
+        d[176..184].copy_from_slice(&self.base_reserves.to_le_bytes());
+        d[184..192].copy_from_slice(&self.quote_edge_reserves.to_le_bytes());
+        d[192..200].copy_from_slice(&self.lp_supply.to_le_bytes());
+        d[200..208].copy_from_slice(&self.volume_edge.to_le_bytes());
+        d[208..216].copy_from_slice(&self.trade_count.to_le_bytes());
+        d[216..224].copy_from_slice(&self.created_slot.to_le_bytes());
+        d[224..232].copy_from_slice(&self.accrued_creator_fees.to_le_bytes());
+        d[232..240].copy_from_slice(&self.accrued_protocol_fees.to_le_bytes());
+        d[240] = self.is_graduated_locked;
+        d[241] = self.decimals;
+        d[242] = self.pool_bump;
+        d[243] = self.lp_mint_bump;
+        d[244] = self.edge_vault_bump;
+        d[245] = self.token_vault_bump;
+        d[246..288].copy_from_slice(&self.reserved);
+        Ok(())
+    }
+}
+
+pub fn pq_mint_pda(program_id: &Pubkey, creator: &Pubkey, salt: u64) -> (Pubkey, u8) {
+    let salt_le = salt.to_le_bytes();
+    Pubkey::find_program_address(&[PQ_MINT_SEED, creator.as_ref(), &salt_le], program_id)
+}
+
+pub fn pq_creator_tok_pda(program_id: &Pubkey, creator: &Pubkey, mint: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[PQ_CREATOR_TOK_SEED, creator.as_ref(), mint.as_ref()],
+        program_id,
+    )
+}
+
+pub fn creator_fee_pda(program_id: &Pubkey, pool: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[PQ_CREATOR_FEE_SEED, pool.as_ref()], program_id)
+}
+
+pub fn creator_vault_pda(program_id: &Pubkey, creator: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[CREATOR_VAULT_SEED, creator.as_ref()], program_id)
+}
+
+pub fn amm_pool_pda(program_id: &Pubkey, mint: &Pubkey, pool_index: u16) -> (Pubkey, u8) {
+    let idx_le = pool_index.to_le_bytes();
+    Pubkey::find_program_address(&[PQ_AMM_POOL_SEED, mint.as_ref(), &idx_le], program_id)
+}
+
+pub fn lp_mint_pda(program_id: &Pubkey, amm_pool: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[PQ_LP_MINT_SEED, amm_pool.as_ref()], program_id)
+}
+
+pub fn amm_edge_vault_pda(program_id: &Pubkey, amm_pool: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[PQ_AMM_EDGE_VAULT_SEED, amm_pool.as_ref()], program_id)
+}
+
+pub fn amm_token_vault_pda(program_id: &Pubkey, amm_pool: &Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[PQ_AMM_TOKEN_VAULT_SEED, amm_pool.as_ref()], program_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,6 +691,116 @@ mod tests {
         assert_ne!(edge_vault_pda(&pid, &mint).0, edge_vault_pda(&pid, &other_mint).0);
         assert_ne!(token_vault_pda(&pid, &mint).0, token_vault_pda(&pid, &other_mint).0);
         assert_ne!(pool_pda(&pid, &mint).0, edge_vault_pda(&pid, &mint).0);
+    }
+
+    #[test]
+    fn creator_fee_config_and_amm_pool_roundtrip_exact() {
+        assert_eq!(CREATOR_FEE_SIZE, 64);
+        let cf = CreatorFeeConfig {
+            creator: Pubkey::new_from_array([7u8; 32]),
+            creator_fee_bps: 30,
+            accrued_lamports: 123_456_789,
+            bump: 249,
+            vault_bump: 248,
+            reserved: [0x55; 12],
+        };
+        let mut cf_buf = vec![0u8; CREATOR_FEE_SIZE];
+        cf.pack(&mut cf_buf).unwrap();
+        assert_eq!(&cf_buf[0..8], b"PQCFEE01");
+        assert_eq!(&cf_buf[8..40], &[7u8; 32]);
+        assert_eq!(&cf_buf[40..42], &30u16.to_le_bytes());
+        assert_eq!(&cf_buf[42..50], &123_456_789u64.to_le_bytes());
+        assert_eq!(cf_buf[50], 249);
+        assert_eq!(cf_buf[51], 248);
+        assert_eq!(CreatorFeeConfig::unpack(&cf_buf).unwrap(), cf);
+        assert_eq!(CreatorFeeConfig::unpack(&cf_buf[..63]), Err(ProgramError::InvalidAccountData));
+
+        assert_eq!(AMM_POOL_SIZE, 288);
+        let ap = AmmPool {
+            mint: Pubkey::new_from_array([1u8; 32]),
+            creator: Pubkey::new_from_array([2u8; 32]),
+            lp_mint: Pubkey::new_from_array([3u8; 32]),
+            edge_vault: Pubkey::new_from_array([4u8; 32]),
+            token_vault: Pubkey::new_from_array([5u8; 32]),
+            pool_index: 3,
+            lp_fee_bps: 20,
+            protocol_fee_bps: 5,
+            creator_fee_bps: 10,
+            base_reserves: 1_000_000_000,
+            quote_edge_reserves: 50_000_000_000,
+            lp_supply: 7_071_067_811,
+            volume_edge: 999,
+            trade_count: 42,
+            created_slot: 777,
+            accrued_creator_fees: 111,
+            accrued_protocol_fees: 222,
+            is_graduated_locked: 1,
+            decimals: 6,
+            pool_bump: 255,
+            lp_mint_bump: 254,
+            edge_vault_bump: 253,
+            token_vault_bump: 252,
+            reserved: [0xAB; 42],
+        };
+        let mut ap_buf = vec![0u8; AMM_POOL_SIZE];
+        ap.pack(&mut ap_buf).unwrap();
+        assert_eq!(&ap_buf[0..8], b"PQPSWP01");
+        assert_eq!(&ap_buf[168..170], &3u16.to_le_bytes());
+        assert_eq!(&ap_buf[170..172], &20u16.to_le_bytes());
+        assert_eq!(&ap_buf[172..174], &5u16.to_le_bytes());
+        assert_eq!(&ap_buf[174..176], &10u16.to_le_bytes());
+        assert_eq!(&ap_buf[192..200], &7_071_067_811u64.to_le_bytes());
+        assert_eq!(ap_buf[240], 1);
+        assert_eq!(ap_buf[241], 6);
+        assert_eq!(AmmPool::unpack(&ap_buf).unwrap(), ap);
+        assert_eq!(AmmPool::unpack(&ap_buf[..287]), Err(ProgramError::InvalidAccountData));
+        ap_buf[0] = b'X';
+        assert_eq!(AmmPool::unpack(&ap_buf), Err(ProgramError::InvalidAccountData));
+    }
+
+    #[test]
+    fn pq_pump_pda_derivations_match() {
+        let pid = Pubkey::new_from_array([9u8; 32]);
+        let creator = Pubkey::new_from_array([2u8; 32]);
+        let mint = Pubkey::new_from_array([3u8; 32]);
+        let pool = Pubkey::new_from_array([4u8; 32]);
+        let salt = 42u64;
+
+        assert_eq!(
+            pq_mint_pda(&pid, &creator, salt),
+            Pubkey::find_program_address(&[b"pq-mint", creator.as_ref(), &salt.to_le_bytes()], &pid)
+        );
+        assert_ne!(pq_mint_pda(&pid, &creator, 1).0, pq_mint_pda(&pid, &creator, 2).0);
+        assert_eq!(
+            pq_creator_tok_pda(&pid, &creator, &mint),
+            Pubkey::find_program_address(&[b"pq-creator-tok", creator.as_ref(), mint.as_ref()], &pid)
+        );
+        assert_eq!(
+            creator_fee_pda(&pid, &pool),
+            Pubkey::find_program_address(&[b"pq-creator-fee", pool.as_ref()], &pid)
+        );
+        assert_eq!(
+            creator_vault_pda(&pid, &creator),
+            Pubkey::find_program_address(&[b"creator-vault", creator.as_ref()], &pid)
+        );
+        let (amm, _) = amm_pool_pda(&pid, &mint, 0);
+        assert_eq!(
+            amm_pool_pda(&pid, &mint, 0),
+            Pubkey::find_program_address(&[b"pq-amm-pool", mint.as_ref(), &0u16.to_le_bytes()], &pid)
+        );
+        assert_ne!(amm_pool_pda(&pid, &mint, 0).0, amm_pool_pda(&pid, &mint, 1).0);
+        assert_eq!(
+            lp_mint_pda(&pid, &amm),
+            Pubkey::find_program_address(&[b"pq-lp-mint", amm.as_ref()], &pid)
+        );
+        assert_eq!(
+            amm_edge_vault_pda(&pid, &amm),
+            Pubkey::find_program_address(&[b"pq-amm-edge", amm.as_ref()], &pid)
+        );
+        assert_eq!(
+            amm_token_vault_pda(&pid, &amm),
+            Pubkey::find_program_address(&[b"pq-amm-tok", amm.as_ref()], &pid)
+        );
     }
 }
 

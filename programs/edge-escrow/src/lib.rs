@@ -31,9 +31,14 @@ use solana_program::{
 };
 
 pub mod state;
+pub mod streams;
 use state::{
     escrow_pda, vault_pda, EscrowAccount, ESCROW_SEED, ESCROW_SIZE, MAX_MEMO_LEN, STATUS_CANCELLED,
     STATUS_CLAIMED, STATUS_LOCKED, VAULT_SEED,
+};
+pub use streams::{
+    TAG_CANCEL_STREAM, TAG_CREATE_STREAM, TAG_TOGGLE_PAUSE_STREAM, TAG_TOPUP_STREAM,
+    TAG_TRANSFER_STREAM, TAG_WITHDRAW_STREAM,
 };
 
 pub const TAG_CREATE_SCHEDULE: u8 = 0;
@@ -55,6 +60,17 @@ pub enum EdgeEscrowError {
     InvalidConditions = 6209,
     InvalidArgument = 6210,
     AlreadyInitialized = 6211,
+    TransferNotAllowed = 6212,
+    TopupNotAllowed = 6213,
+    NotPausable = 6214,
+    AlreadyPaused = 6215,
+    NotPaused = 6216,
+    MathOverflow = 6217,
+    InvalidTokenAccount = 6218,
+    InvalidTokenProgram = 6219,
+    NothingWithdrawable = 6220,
+    AmountExceedsWithdrawable = 6221,
+    SelfTransfer = 6222,
 }
 
 impl From<EdgeEscrowError> for ProgramError {
@@ -77,6 +93,12 @@ pub fn process_instruction(
         TAG_CREATE_SCHEDULE => create_schedule(program_id, accounts, rest),
         TAG_CLAIM_SCHEDULE => claim_schedule(program_id, accounts, rest),
         TAG_CANCEL_SCHEDULE => cancel_schedule(program_id, accounts, rest),
+        TAG_CREATE_STREAM => streams::create_stream(program_id, accounts, rest),
+        TAG_WITHDRAW_STREAM => streams::withdraw_stream(program_id, accounts, rest),
+        TAG_CANCEL_STREAM => streams::cancel_stream(program_id, accounts, rest),
+        TAG_TRANSFER_STREAM => streams::transfer_stream(program_id, accounts, rest),
+        TAG_TOPUP_STREAM => streams::topup_stream(program_id, accounts, rest),
+        TAG_TOGGLE_PAUSE_STREAM => streams::toggle_pause_stream(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -247,21 +269,21 @@ pub fn validate_create_recipient(
 // account helpers
 // ---------------------------------------------------------------------------
 
-fn account<'a, 'info>(
+pub(crate) fn account<'a, 'info>(
     accounts: &'a [AccountInfo<'info>],
     i: usize,
 ) -> Result<&'a AccountInfo<'info>, ProgramError> {
     accounts.get(i).ok_or(ProgramError::NotEnoughAccountKeys)
 }
 
-fn require_system_program(ai: &AccountInfo) -> ProgramResult {
+pub(crate) fn require_system_program(ai: &AccountInfo) -> ProgramResult {
     if ai.key != &system_program::ID {
         return Err(EdgeEscrowError::BadPda.into());
     }
     Ok(())
 }
 
-fn require_empty_rest(rest: &[u8]) -> ProgramResult {
+pub(crate) fn require_empty_rest(rest: &[u8]) -> ProgramResult {
     if !rest.is_empty() {
         return Err(EdgeEscrowError::InvalidInstruction.into());
     }
@@ -310,7 +332,7 @@ fn check_vault(
 /// Dust-safe PDA initialization: top up any pre-funded lamports to rent, then
 /// allocate and assign with the PDA signer seeds. Unlike `create_account`, this
 /// tolerates a third party pre-funding the PDA with 1 lamport.
-fn create_program_account<'a>(
+pub(crate) fn create_program_account<'a>(
     payer: &AccountInfo<'a>,
     target: &AccountInfo<'a>,
     system_program_ai: &AccountInfo<'a>,
@@ -344,7 +366,7 @@ fn create_program_account<'a>(
     )
 }
 
-fn system_transfer<'a>(
+pub(crate) fn system_transfer<'a>(
     from: &AccountInfo<'a>,
     to: &AccountInfo<'a>,
     system_program_ai: &AccountInfo<'a>,
@@ -1048,7 +1070,7 @@ mod tests {
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(
-            process_instruction(&program_id(), &[], &[3u8]),
+            process_instruction(&program_id(), &[], &[9u8]),
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(require_empty_rest(&[]), Ok(()));
