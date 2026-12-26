@@ -21,7 +21,7 @@ DEACTIVATE_FILE="$CHAIN_DIR/deactivate.txt"
 
 SYSTEM_PROGRAM_ID="11111111111111111111111111111111"
 VAULT_LAMPORTS="1000000000000000000"   # 1,000,000,000 PQSOL (9 decimals)
-AUTHORITY_LAMPORTS="20000000000"       # 20 PQSOL (init txs + initial bridge operator gas)
+AUTHORITY_LAMPORTS="3000000000"        # 3 PQSOL (ML-DSA-44 Slot-0 init txs + operator gas)
 LAMPORTS_PER_SIGNATURE="100000000"     # 0.1 PQSOL flat uniform L1 gas per signature
 FEE_BURN_PERCENT="50"                  # 50% burned at protocol level / 50% block producer
 VALIDATOR_LAMPORTS="1000000000"        # 1 PQSOL bootstrap validator identity
@@ -79,6 +79,9 @@ KEY_NAMES=(
     bridge-program.json
     amm-program.json
     escrow-program.json
+    names-program.json
+    squads-program.json
+    stake-pool-program.json
     authority.json
     cosigner.json
     deployer.json
@@ -102,7 +105,7 @@ if [[ -f $LEDGER_DIR/genesis.bin && $FORCE -eq 0 && $RESET_LEDGER -eq 0 ]]; then
 fi
 
 mkdir -p "$KEYS_DIR"
-chmod 700 "$KEYS_DIR"
+chmod 711 "$KEYS_DIR"
 
 log "ensuring durable keypairs in $KEYS_DIR"
 for name in "${KEY_NAMES[@]}"; do
@@ -133,9 +136,22 @@ WITHDRAWER_PK=$(key_pubkey "$KEYS_DIR/withdrawer.json")
 BRIDGE_PROGRAM_ID=$(key_pubkey "$KEYS_DIR/bridge-program.json")
 AMM_PROGRAM_ID=$(key_pubkey "$KEYS_DIR/amm-program.json")
 ESCROW_PROGRAM_ID=$(key_pubkey "$KEYS_DIR/escrow-program.json")
+NAMES_PROGRAM_ID=$(key_pubkey "$KEYS_DIR/names-program.json")
+SQUADS_PROGRAM_ID=$(key_pubkey "$KEYS_DIR/squads-program.json")
+STAKE_POOL_PROGRAM_ID=$(key_pubkey "$KEYS_DIR/stake-pool-program.json")
 AUTHORITY_PK=$(key_pubkey "$KEYS_DIR/authority.json")
 COSIGNER_PK=$(key_pubkey "$KEYS_DIR/cosigner.json")
 DEPLOYER_PK=$(key_pubkey "$KEYS_DIR/deployer.json")
+if [[ -s "$KEYS_DIR/authority-pq.json" ]]; then
+    AUTHORITY_PQ_PK=$(node -e "const j=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); process.stdout.write(j.address);" "$KEYS_DIR/authority-pq.json")
+else
+    AUTHORITY_PQ_PK="$AUTHORITY_PK"
+fi
+if [[ -s "$KEYS_DIR/cosigner-pq.json" ]]; then
+    COSIGNER_PQ_PK=$(node -e "const j=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); process.stdout.write(j.address);" "$KEYS_DIR/cosigner-pq.json")
+else
+    COSIGNER_PQ_PK="$COSIGNER_PK"
+fi
 
 # Agave 5 derives the validator's BLS keypair from the identity keypair (the
 # default --authorized-voter in validator/src/commands/run/execute.rs and
@@ -165,14 +181,14 @@ AMM_BURN_SINK_PDA=$(pda_field ammBurnSinkPda)
 AMM_TREASURY_PDA=$(pda_field ammTreasuryPda)
 [[ $BRIDGE_VAULT_PDA != "$DEPLOYER_PK" ]] || die "vault PDA collides with deployer keypair"
 
-log "writing $PRIMORDIAL_FILE (vault ${VAULT_LAMPORTS} lamports, authority ${AUTHORITY_LAMPORTS} lamports; no faucet)"
+log "writing $PRIMORDIAL_FILE (vault ${VAULT_LAMPORTS} lamports, ML-DSA-44 authority ${AUTHORITY_PQ_PK} ${AUTHORITY_LAMPORTS} lamports; no faucet)"
 {
     node "$CHAIN_DIR/derive-pda.mjs" \
         --keypair "$KEYS_DIR/bridge-program.json" \
         --amount "$VAULT_LAMPORTS" \
         --format yaml
     printf '%s:\n  balance: %s\n  owner: "%s"\n  data: ""\n  executable: false\n' \
-        "$AUTHORITY_PK" "$AUTHORITY_LAMPORTS" "$SYSTEM_PROGRAM_ID"
+        "$AUTHORITY_PQ_PK" "$AUTHORITY_LAMPORTS" "$SYSTEM_PROGRAM_ID"
 } > "$PRIMORDIAL_FILE.tmp.$$"
 mv "$PRIMORDIAL_FILE.tmp.$$" "$PRIMORDIAL_FILE"
 chmod 600 "$PRIMORDIAL_FILE"
@@ -191,6 +207,9 @@ BPF_LOADER_UPGRADEABLE="BPFLoaderUpgradeab1e11111111111111111111111"
 BRIDGE_SO="${CHAIN_DIR}/../programs/edge-bridge/target/deploy/edge-bridge.so"
 AMM_SO="${CHAIN_DIR}/../programs/edge-amm/target/deploy/edge-amm.so"
 ESCROW_SO="${CHAIN_DIR}/../programs/edge-escrow/target/deploy/edge-escrow.so"
+NAMES_SO="${CHAIN_DIR}/../programs/edge-names/target/deploy/edge-names.so"
+SQUADS_SO="${CHAIN_DIR}/../programs/pq-squads/target/deploy/pq-squads.so"
+STAKE_POOL_SO="${CHAIN_DIR}/../programs/pq-stake-pool/target/deploy/pq-stake-pool.so"
 
 for f in \
     "$SPL_PROG_DIR/spl_p_token-1.0.0.so" \
@@ -201,7 +220,10 @@ for f in \
     "$SPL_PROG_DIR/spl_memo-4.0.0.so" \
     "$BRIDGE_SO" \
     "$AMM_SO" \
-    "$ESCROW_SO"
+    "$ESCROW_SO" \
+    "$NAMES_SO" \
+    "$SQUADS_SO" \
+    "$STAKE_POOL_SO"
 do
     [[ -s $f ]] || die "missing required genesis program binary: $f"
 done
@@ -226,9 +248,12 @@ GENESIS_ARGS=(
     --bpf-program Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo "$BPF_LOADER_2" "$SPL_PROG_DIR/spl_memo-1.0.0.so"
     --bpf-program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr "$BPF_LOADER_2" "$SPL_PROG_DIR/spl_memo-3.0.0.so"
     --upgradeable-program Memo4c2pN8afCj432Lb7RMVKi9PbQnnW7ewFFaV3oAH "$BPF_LOADER_UPGRADEABLE" "$SPL_PROG_DIR/spl_memo-4.0.0.so" none
-    --upgradeable-program "$BRIDGE_PROGRAM_ID" "$BPF_LOADER_UPGRADEABLE" "$BRIDGE_SO" "$AUTHORITY_PK"
-    --upgradeable-program "$AMM_PROGRAM_ID" "$BPF_LOADER_UPGRADEABLE" "$AMM_SO" "$AUTHORITY_PK"
-    --upgradeable-program "$ESCROW_PROGRAM_ID" "$BPF_LOADER_UPGRADEABLE" "$ESCROW_SO" "$AUTHORITY_PK"
+    --upgradeable-program "$BRIDGE_PROGRAM_ID" "$BPF_LOADER_UPGRADEABLE" "$BRIDGE_SO" "$AUTHORITY_PQ_PK"
+    --upgradeable-program "$AMM_PROGRAM_ID" "$BPF_LOADER_UPGRADEABLE" "$AMM_SO" "$AUTHORITY_PQ_PK"
+    --upgradeable-program "$ESCROW_PROGRAM_ID" "$BPF_LOADER_UPGRADEABLE" "$ESCROW_SO" "$AUTHORITY_PQ_PK"
+    --upgradeable-program "$NAMES_PROGRAM_ID" "$BPF_LOADER_UPGRADEABLE" "$NAMES_SO" "$AUTHORITY_PQ_PK"
+    --upgradeable-program "$SQUADS_PROGRAM_ID" "$BPF_LOADER_UPGRADEABLE" "$SQUADS_SO" "$AUTHORITY_PQ_PK"
+    --upgradeable-program "$STAKE_POOL_PROGRAM_ID" "$BPF_LOADER_UPGRADEABLE" "$STAKE_POOL_SO" "$AUTHORITY_PQ_PK"
 )
 for feature in "${DEACTIVATE[@]}"; do
     GENESIS_ARGS+=(--deactivate-feature "$feature")
@@ -258,9 +283,9 @@ INFO_TMP="$INFO_FILE.tmp.$$"
 export GENESIS_HASH SHRED_VERSION LEDGER_DIR KEYS_DIR PRIMORDIAL_FILE GENESIS_LOG DEACTIVATE_FILE
 export DEACTIVATE_COUNT="${#DEACTIVATE[@]}"
 export IDENTITY_PK VOTE_PK STAKE_PK WITHDRAWER_PK BLS_PK
-export BRIDGE_PROGRAM_ID AMM_PROGRAM_ID ESCROW_PROGRAM_ID BRIDGE_CONFIG_PDA BRIDGE_VAULT_PDA
-export AMM_CONFIG_PDA AMM_BURN_SINK_PDA AMM_TREASURY_PDA
-export AUTHORITY_PK COSIGNER_PK DEPLOYER_PK SYSTEM_PROGRAM_ID
+export BRIDGE_PROGRAM_ID AMM_PROGRAM_ID ESCROW_PROGRAM_ID NAMES_PROGRAM_ID SQUADS_PROGRAM_ID STAKE_POOL_PROGRAM_ID
+export BRIDGE_CONFIG_PDA BRIDGE_VAULT_PDA AMM_CONFIG_PDA AMM_BURN_SINK_PDA AMM_TREASURY_PDA
+export AUTHORITY_PK COSIGNER_PK AUTHORITY_PQ_PK COSIGNER_PQ_PK DEPLOYER_PK SYSTEM_PROGRAM_ID
 export VAULT_LAMPORTS AUTHORITY_LAMPORTS LAMPORTS_PER_SIGNATURE FEE_BURN_PERCENT
 export CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 node - "$INFO_TMP" <<'NODE'
@@ -295,6 +320,9 @@ const info = {
         bridgeProgramId: e.BRIDGE_PROGRAM_ID,
         ammProgramId: e.AMM_PROGRAM_ID,
         escrowProgramId: e.ESCROW_PROGRAM_ID,
+        namesProgramId: e.NAMES_PROGRAM_ID,
+        squadsProgramId: e.SQUADS_PROGRAM_ID,
+        stakePoolProgramId: e.STAKE_POOL_PROGRAM_ID,
     },
     pdas: {
         bridgeConfig: e.BRIDGE_CONFIG_PDA,
@@ -314,9 +342,9 @@ const info = {
             owner: e.SYSTEM_PROGRAM_ID,
         },
         authorityGas: {
-            address: e.AUTHORITY_PK,
+            address: e.AUTHORITY_PQ_PK,
             lamports: e.AUTHORITY_LAMPORTS,
-            edge: '20',
+            edge: '3',
             owner: e.SYSTEM_PROGRAM_ID,
         },
     },

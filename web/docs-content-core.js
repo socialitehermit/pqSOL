@@ -6,8 +6,8 @@
   const C = {
     rpc: 'https://pqsol.xyz/rpc',
     ws: 'wss://pqsol.xyz/rpc',
-    genesis: '5CBW3bqeDjRyN49hdLoCycZGhUgTRcwBw3PZgkmd1yCF',
-    shred: '5209',
+    genesis: 'EekftZnZWiV9M782MKWGNGnJyzua3w2icCg3Y3iv3PjJ',
+    shred: '56003',
     entrypoint: 'pqsol.xyz:8201',
     knownVal: 'CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb',
     mainnetMint: 'kDSSosY1N6kYikrfgfLUnE587xqgXKZtdKjeXAupump',
@@ -209,6 +209,9 @@ console.log('Wire size:', sent.wireBytes.length, 'bytes'); // ~3,898 bytes</pre>
                   </tbody>
                 </table>
               </div>
+
+              <h2>Post-quantum consensus finality (SIMD-0772)</h2>
+              <p>In addition to ML-DSA-44 user transactions, PQSOL validators enforce an auxiliary <strong>SIMD-0772 ML-DSA-44 finality gate</strong>. Validators refuse to root a slot until at least 66.67% of active epoch stake signs that slot's <code>(block_id, bank_hash)</code> with FIPS-204 ML-DSA-44. You can watch certified slots and quorum percentages live on <a href="/network">Network</a>.</p>
 
               <h2>How larger post-quantum transactions fit on the wire</h2>
               <p>A classical Ed25519 transfer is ~215 bytes and fits inside a single network packet (shred). An ML-DSA-44 transfer is <strong>3,898 bytes</strong> because it carries a 1,312-byte public key and a 2,420-byte signature.</p>

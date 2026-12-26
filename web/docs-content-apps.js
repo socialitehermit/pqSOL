@@ -5,8 +5,8 @@
 
   const C = {
     rpc: 'https://pqsol.xyz/rpc',
-    genesis: '5CBW3bqeDjRyN49hdLoCycZGhUgTRcwBw3PZgkmd1yCF',
-    shred: '5209',
+    genesis: 'EekftZnZWiV9M782MKWGNGnJyzua3w2icCg3Y3iv3PjJ',
+    shred: '56003',
     agaveCommit: 'e06f5f3c071417afe930072b3552606fe4b0cddf',
     entrypoint: 'pqsol.xyz:8201',
     knownVal: 'CMb8QN7oyKTwBVbF6Z3hbEFxjhNYjNa7h3EhJHpH8LPb',
