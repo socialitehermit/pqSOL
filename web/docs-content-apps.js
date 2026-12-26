@@ -194,9 +194,8 @@ const [address, bump] = PublicKey.findProgramAddressSync(
 const lamports = splRaw * 1000n;
 const splRaw   = lamports / 1000n; // Return amounts must be divisible by 1,000
 
-// Minimum transfer amounts:
-// Deposit (Mainnet -> PQSOL): 0.001 PQSOL (1,000 SPL raw = 1,000,000 lamports)
-// Return  (PQSOL -> Mainnet): 10 PQSOL (10,000,000,000 lamports)</pre>
+// Minimum transfer amount (both directions):
+// 1 PQSOL (1,000,000 SPL raw = 1,000,000,000 lamports)</pre>
               `,
             },
             {
@@ -269,7 +268,7 @@ const splRaw   = lamports / 1000n; // Return amounts must be divisible by 1,000
                   <li><code>ExecuteUnlock</code> verifies both signatures against the stored Merkle roots, marks both one-time leaf indices as spent in on-chain bitmaps, creates a permanent <code>ProcessedReturn</code> PDA, and transfers SPL PQSOL to the recipient.</li>
                   <li><code>CloseProposal</code> closes the staging account and reclaims its rent.</li>
                 </ol>
-                <p>Before either 1,024-leaf tree runs low, both signers authorize <code>ExecuteRotateRoots</code> to roll over to fresh Merkle roots for unlimited lifetime.</p>
+                <p>Each 1,024-leaf tree reserves leaves <code>0..1015</code> for unlocks and leaves <code>1016..1023</code> strictly for <code>ExecuteRotateRoots</code> so normal withdrawals can never exhaust rotation capacity. Both signers rotate to fresh distinct roots and seeds for unlimited lifetime.</p>
 
                 <h2>Accounts &amp; PDAs</h2>
                 <div class="docs-table-wrap">
@@ -289,11 +288,11 @@ const splRaw   = lamports / 1000n; // Return amounts must be divisible by 1,000
                   <table class="docs-table">
                     <thead><tr><th>Tag</th><th>Instruction</th><th>Data Layout</th></tr></thead>
                     <tbody>
-                      <tr><td><code>0</code></td><td><code>InitVault</code></td><td><code>[0, root_a(32), seed_a(32), root_b(32), seed_b(32), max_unlock_raw(u64), mint_decimals(u8)]</code></td></tr>
-                      <tr><td><code>1</code></td><td><code>OpenProposal</code></td><td><code>[1, proposal_id(32), kind(1=Unlock, 2=Rotate), payload_len(u8), payload]</code></td></tr>
+                      <tr><td><code>0</code></td><td><code>InitVault</code></td><td><code>[0, root_a(32), seed_a(32), root_b(32), seed_b(32), max_unlock_raw(u64), mint_decimals(u8)]</code> (upgrade-authority only; verifies mint decimals &amp; no freeze authority)</td></tr>
+                      <tr><td><code>1</code></td><td><code>OpenProposal</code></td><td><code>[1, proposal_id(32), kind(1=Unlock, 2=Rotate), payload_len(u8), payload]</code> (72 B unlock: owner + ATA + amount; 128 B rotate)</td></tr>
                       <tr><td><code>2</code></td><td><code>WriteSig</code></td><td><code>[2, signer_slot(0=A, 1=B), offset(u16 LE), chunk_bytes]</code></td></tr>
-                      <tr><td><code>3</code></td><td><code>ExecuteUnlock</code></td><td><code>[3]</code> (verifies both XMSS signatures over domain <code>PQSOL_MAINNET_UNLOCK_V1</code>)</td></tr>
-                      <tr><td><code>4</code></td><td><code>ExecuteRotateRoots</code></td><td><code>[4]</code> (verifies both XMSS signatures over domain <code>PQSOL_MAINNET_ROTATE_V1</code>)</td></tr>
+                      <tr><td><code>3</code></td><td><code>ExecuteUnlock</code></td><td><code>[3]</code> (verifies both XMSS sigs over <code>PQSOL_MAINNET_UNLOCK_V1</code> binding mint + recipient ATA; rejects delegated ATAs &amp; leaves &ge; 1016)</td></tr>
+                      <tr><td><code>4</code></td><td><code>ExecuteRotateRoots</code></td><td><code>[4]</code> (verifies both XMSS sigs over <code>PQSOL_MAINNET_ROTATE_V1</code>; forbids reusing previous roots/seeds)</td></tr>
                       <tr><td><code>5</code></td><td><code>CloseProposal</code></td><td><code>[5]</code> (reclaims rent from staging proposal)</td></tr>
                     </tbody>
                   </table>
@@ -1083,12 +1082,13 @@ curl -s 'https://pqsol.xyz/api/pq/recent?limit=10'</pre>
               keywords: 'agave-validator flags entrypoint known-validator expected-genesis-hash shred-version commit',
               body: `
                 <h2>Network build constants</h2>
-                <p>If you prefer compiling Agave manually instead of using <code>join.sh</code>, build <code>agave-validator</code> <code>5.0.0-alpha.2</code> from commit <code>${C.agaveCommit}</code> and verify these parameters:</p>
+                <p>If you prefer compiling manually instead of using <code>join.sh</code>, build <code>agave-validator</code> from our open-source fork <a href="https://github.com/socialitehermit/pqsol-agave/commit/${C.agaveCommit}" target="_blank" rel="noopener"><code>socialitehermit/pqsol-agave@${C.agaveCommit}</code></a> (Agave <code>5.0.0-alpha.2</code> + SIMD-0772 ML-DSA-44 consensus finality gate) and verify these parameters:</p>
                 <ul>
                   <li><strong>Gossip entrypoint:</strong> <code data-live="entrypoint">${C.entrypoint}</code></li>
                   <li><strong>Known bootstrap validator:</strong> <code data-live="knownValidator">${C.knownVal}</code></li>
                   <li><strong>Expected genesis hash:</strong> <code data-live="genesis">${C.genesis}</code></li>
                   <li><strong>Expected shred version:</strong> <code data-live="shred">${C.shred}</code></li>
+                  <li><strong>PQ finality env vars:</strong> <code>PQSOL_PQ_FINALITY=1 PQSOL_PQ_FINALITY_THRESHOLD_BPS=6667</code></li>
                 </ul>
 
                 <div class="docs-code-group" data-code-tabs>

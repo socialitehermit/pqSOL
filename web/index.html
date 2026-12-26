@@ -15,13 +15,16 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://pqsol.xyz/assets/og.png" />
     <link rel="icon" href="/assets/edge-mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/fonts.css" />
-    <link rel="stylesheet" href="/style.css?v=20261226c" />
-    <script defer src="/shared.js?v=20261226c"></script>
+    <link rel="preload" href="/assets/fonts/heros-regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/heros-bold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/chivo-mono.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/fonts.css?v=20261226g" />
+    <link rel="stylesheet" href="/style.css?v=20261226g" />
+    <script defer src="/shared.js?v=20261226g"></script>
     <script defer src="/pq-bundle.js"></script>
-    <script defer src="/wallet-core.js?v=20261226c"></script>
-    <script defer src="/pq-lab.js?v=20261226c"></script>
-    <script defer src="/home.js?v=20261226c"></script>
+    <script defer src="/wallet-core.js?v=20261226g"></script>
+    <script defer src="/pq-lab.js?v=20261226g"></script>
+    <script defer src="/home.js?v=20261226g"></script>
   </head>
   <body class="page-home">
     <div class="site">
@@ -31,7 +34,7 @@
           <div class="wrap hero-inner">
             <div class="hero-copy">
               <h1 id="hero-title">Post-quantum Solana.</h1>
-              <p class="hero-lede">A live Agave 5 L1 testing native FIPS-204 ML-DSA-44 transactions (SIMD-0759) at 200ms slots. Bridge $PQSOL 1:1 from Solana Mainnet to launch, trade, or schedule conditional payments.</p>
+              <p class="hero-lede">A live post-quantum Agave 5 L1 at 200ms slots: native FIPS-204 ML-DSA-44 transactions (SIMD-0759), an open-source ML-DSA-44 consensus finality gate (&ge; 66.67% stake), and a 1:1 immutable 2-of-2 XMSS-SHA256 Solana Mainnet bridge.</p>
               <div id="homeBlockStrip"></div>
               <div id="mintStrip" class="mint-line"></div>
             </div>
@@ -143,7 +146,7 @@
                 </div>
                 <div class="cmp-col is-pq">
                   <span class="cmp-short">First-class for every app</span>
-                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Native ML-DSA-44 wallets sign transfers, bonding-curve swaps, token launches, .pq names, and Cadence escrows directly without wrappers.</p></div></div>
+                  <div class="cmp-detail-wrap"><div class="cmp-detail"><p>Native ML-DSA-44 wallets sign transfers, BasisDEX swaps, LocusPad launches, PQNS handles, and Latch escrows directly without wrappers.</p></div></div>
                 </div>
               </div>
               <div class="cmp-row" tabindex="0" role="button" aria-expanded="false" data-cmp-row>
@@ -345,7 +348,7 @@
           <h2 id="how-title">One supply across two chains</h2>
           <div>
             <p>At slot 0, the <a id="homeVault" href="/network#reserves">Bridge Vault PDA</a> held all 1 billion native $PQSOL. Each circulating $PQSOL is backed by one SPL $PQSOL locked on Mainnet. There’s no faucet.</p>
-            <p><a href="/docs#consensus">How Alpenglow/Votor consensus works on Agave 5.0.0-alpha.2</a></p>
+            <p><a href="/docs#consensus">How pqsol-agave ML-DSA-44 consensus finality works (&ge; 66.67% stake)</a></p>
           </div>
         </section>
       </main>
